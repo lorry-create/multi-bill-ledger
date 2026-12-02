@@ -40,6 +40,7 @@ from ..contracts import (
 from ..crypto import CryptoError, decrypt_json, encrypt_json
 from ..db import utcnow
 from ..errors import ApiError
+from . import reconciliation as reconciliation_service
 from . import rules as rule_service
 from .dedupe import day_key, flow_value, month_index
 
@@ -97,6 +98,7 @@ def to_contract(
     payload: dict,
     *,
     ingestion_method: str,
+    reconciliation_info: dict | None = None,
 ) -> Transaction:
     """库行 + 解密载荷 → 契约 Transaction。
 
@@ -104,6 +106,7 @@ def to_contract(
     真缺了就说明这条记录坏了，应当跳过而不是造一个时间出来。
     """
     source_raw = payload.get("classification_source") or ClassificationSource.pending.value
+    rec_info = reconciliation_info or {}
     return Transaction.model_validate(
         {
             "source_transaction_id": payload.get("source_transaction_id"),
@@ -127,6 +130,12 @@ def to_contract(
             "status": STATUS_CONFIRMED,
             "account_id": record.account_id,
             "time_precision": payload.get("time_precision"),
+            "reconciliation_status": rec_info.get("status_code"),
+            "reconciliation_relation_type": rec_info.get("relation_type"),
+            "reconciliation_link_id": rec_info.get("link_id"),
+            "excluded_from_stats": rec_info.get("excluded_from_stats")
+            if rec_info
+            else None,
         }
     )
 
@@ -183,6 +192,7 @@ def filtered_rows(
     source: object = None,
     account_id: str | None = None,
     flow_type: object = None,
+    exclude_reconciled: bool = False,
 ) -> list[tuple[models.Transaction, dict, datetime]]:
     """筛选 + 解密 + 倒序。**列表页与 CSV 导出共用这一份实现。**
 
@@ -202,11 +212,18 @@ def filtered_rows(
         account_id=account_id,
         flow_type=flow_type,
     )
+    excluded_ids = (
+        reconciliation_service.excluded_txn_ids_for_user(db, user_id)
+        if exclude_reconciled
+        else set()
+    )
 
     lower = date_from.isoformat() if date_from else None
     upper = date_to.isoformat() if date_to else None
     kept: list[tuple[models.Transaction, dict, datetime]] = []
     for record, payload in decoded:
+        if excluded_ids and record.id in excluded_ids:
+            continue
         occurred = _parse_occurred_at(payload.get("occurred_at"))
         assert occurred is not None  # _decoded_rows 已保证
         local_day = day_key(occurred)
@@ -232,6 +249,7 @@ def list_transactions(
     source: object = None,
     account_id: str | None = None,
     flow_type: object = None,
+    exclude_reconciled: bool = False,
     page: int = 1,
     page_size: int = 50,
 ) -> TransactionPage:
@@ -246,6 +264,7 @@ def list_transactions(
         source=source,
         account_id=account_id,
         flow_type=flow_type,
+        exclude_reconciled=exclude_reconciled,
     )
 
     total = len(kept)
@@ -253,12 +272,14 @@ def list_transactions(
     window = kept[start : start + page_size]
 
     methods = _batch_methods(db, {r.import_batch_id for r, _, _ in window if r.import_batch_id})
+    rec_index = reconciliation_service.confirmed_reconciliation_index(db, user_id)
     items = [
         to_contract(
             record,
             payload,
             ingestion_method=payload.get("ingestion_method")
             or methods.get(record.import_batch_id or "", "file"),
+            reconciliation_info=rec_index.get(record.id),
         )
         for record, payload, _ in window
     ]

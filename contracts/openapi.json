@@ -2063,6 +2063,16 @@
               "default": 50
             },
             "description": "默认50，最大100。"
+          },
+          {
+            "name": "exclude_reconciled",
+            "in": "query",
+            "required": false,
+            "description": "可选：是否按统计口径剔除已确认对账中的重复扣款或内部转账记录",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
           }
         ],
         "description": "只返回本人已确认交易。默认page=1、page_size=50；按occurred_at倒序再id倒序。日期两端均为上海自然日包含边界；不传日期则查本人全部记录。",
@@ -3321,6 +3331,16 @@
               "$ref": "#/components/schemas/FlowType"
             },
             "description": "可选资金事件性质。"
+          },
+          {
+            "name": "exclude_reconciled",
+            "in": "query",
+            "required": false,
+            "description": "可选：是否按统计口径剔除已确认对账中的重复扣款或内部转账记录",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
           }
         ],
         "description": "导出所有筛选结果，不限当前分页，不接受page/page_size。UTF-8 CSV，文本单元格防公式注入，金额字段明确amount_fen。",
@@ -4023,6 +4043,34 @@
               null
             ],
             "description": "可选：原始账单时间精度（datetime 精确到分秒，date 仅有记账日期）。"
+          },
+          "reconciliation_status": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "可选：已确认跨来源对账状态码（r1_primary/r1_excluded/r3_excluded/r4_primary/r4_excluded）"
+          },
+          "reconciliation_relation_type": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "可选：已确认对账场景（r1_same_expense/r3_internal_transfer/r4_refund_dedupe）"
+          },
+          "reconciliation_link_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "可选：已确认对账链接 ID"
+          },
+          "excluded_from_stats": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "可选：是否在月报与预算统计中排除"
           }
         },
         "required": [

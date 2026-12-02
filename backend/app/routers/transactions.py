@@ -34,7 +34,14 @@ router = APIRouter(prefix="/api/transactions", tags=["账单页"])
 # 前端只能按 status code 猜——那等于契约白写。
 _ERR = {"model": Error, "description": "统一错误结构"}
 
-_OPTIONAL_TXN_KEYS = ("account_id", "time_precision")
+_OPTIONAL_TXN_KEYS = (
+    "account_id",
+    "time_precision",
+    "reconciliation_status",
+    "reconciliation_relation_type",
+    "reconciliation_link_id",
+    "excluded_from_stats",
+)
 
 
 def _strip_optional_none(item: dict) -> dict:
@@ -54,6 +61,10 @@ def list_transactions(
     source: Source | None = Query(default=None),
     account_id: str | None = Query(default=None, description="可选：按个人银行账户 ID 筛选"),
     flow_type: FlowType | None = Query(default=None),
+    exclude_reconciled: bool = Query(
+        default=False,
+        description="可选：是否按统计口径剔除已确认对账中的重复扣款或内部转账记录",
+    ),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=100),
     auth: AuthContext = Depends(require_session),
@@ -69,6 +80,7 @@ def list_transactions(
         source=source,
         account_id=account_id,
         flow_type=flow_type,
+        exclude_reconciled=exclude_reconciled,
         page=page,
         page_size=page_size,
     )

@@ -2,6 +2,7 @@
 import { computed, onMounted, onBeforeUnmount, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import {
+  ArrowLeftRight,
   BarChart3,
   BookOpenCheck,
   Check,
@@ -32,6 +33,7 @@ const compactNavigation = window.matchMedia("(max-width: 900px)");
 const nav = [
   { to: "/report", label: "月度报告", icon: BarChart3 },
   { to: "/transactions", label: "全部账单", icon: WalletCards },
+  { to: "/reconciliation", label: "待对账", icon: ArrowLeftRight },
   { to: "/accounts", label: "银行账户", icon: Landmark },
   { to: "/rules", label: "分类规则", icon: BookOpenCheck },
   { to: "/sync", label: "自动同步", icon: RefreshCw },

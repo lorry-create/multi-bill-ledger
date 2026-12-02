@@ -29,6 +29,7 @@ from sqlalchemy.orm import Session
 
 from ..contracts import ErrorDetails
 from ..errors import ApiError
+from . import reconciliation as reconciliation_service
 from . import reporting
 from .transactions import filtered_rows
 
@@ -49,6 +50,7 @@ CSV_COLUMNS = (
     "description",
     "classification_source",
     "source_transaction_id",
+    "reconciliation_status",
 )
 
 # Excel 视这些开头为公式（含制表符与回车：老漏洞会用它把内容推进下一个单元格）
@@ -101,6 +103,7 @@ def build_transactions_csv(
     source=None,
     account_id: str | None = None,
     flow_type=None,
+    exclude_reconciled: bool = False,
     max_rows: int = 50000,
 ) -> tuple[bytes, str]:
     """返回 (CSV 字节, 建议文件名)。行数超限报 422 而不是悄悄截断。"""
@@ -114,7 +117,9 @@ def build_transactions_csv(
         source=source,
         account_id=account_id,
         flow_type=flow_type,
+        exclude_reconciled=exclude_reconciled,
     )
+    rec_index = reconciliation_service.confirmed_reconciliation_index(db, user_id)
 
     if len(rows) > max_rows:
         raise ApiError(
@@ -128,6 +133,7 @@ def build_transactions_csv(
     writer = csv.writer(buffer, lineterminator="\r\n")
     writer.writerow(CSV_COLUMNS)
     for record, payload, _occurred in rows:
+        rec_status = rec_index.get(record.id, {}).get("status_code", "")
         writer.writerow(
             [
                 _safe_text(payload.get("occurred_at")),
@@ -141,6 +147,7 @@ def build_transactions_csv(
                 _safe_text(payload.get("description")),
                 _safe_text(payload.get("classification_source")),
                 _safe_text(payload.get("source_transaction_id")),
+                _safe_text(rec_status),
             ]
         )
 

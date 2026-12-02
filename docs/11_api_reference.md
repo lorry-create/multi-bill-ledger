@@ -999,6 +999,7 @@ Content-Type: application/json
 | `flow_type` | query | `FlowType` | 否 | 可选资金事件性质。 |
 | `page` | query | `integer` | 否 | 默认1。 |
 | `page_size` | query | `integer` | 否 | 默认50，最大100。 |
+| `exclude_reconciled` | query | `boolean` | 否 | 可选：是否按统计口径剔除已确认对账中的重复扣款或内部转账记录 |
 
 请求体：无。
 
@@ -1744,6 +1745,7 @@ Content-Type: application/json
 | `source` | query | `Source` | 否 | 可选平台代码。 |
 | `account_id` | query | `string` | 否 | 可选：按个人银行账户 ID 筛选。 |
 | `flow_type` | query | `FlowType` | 否 | 可选资金事件性质。 |
+| `exclude_reconciled` | query | `boolean` | 否 | 可选：是否按统计口径剔除已确认对账中的重复扣款或内部转账记录 |
 
 请求体：无。
 
@@ -2027,6 +2029,10 @@ Content-Disposition: attachment; filename="ledger-2026-11.pdf"
 | `status` | `"confirmed"` | 是 | BatchStatus为批次状态；交易status为confirmed，草稿不进入报表。 |
 | `account_id` | `string / null` | 否 | 可选：归属个人银行账户 ID，旧记录与非银行记录为 null。 |
 | `time_precision` | `datetime / date / None` | 否 | 可选：原始账单时间精度（datetime 精确到分秒，date 仅有记账日期）。 |
+| `reconciliation_status` | `string / null` | 否 | 可选：已确认跨来源对账状态码（r1_primary/r1_excluded/r3_excluded/r4_primary/r4_excluded） |
+| `reconciliation_relation_type` | `string / null` | 否 | 可选：已确认对账场景（r1_same_expense/r3_internal_transfer/r4_refund_dedupe） |
+| `reconciliation_link_id` | `string / null` | 否 | 可选：已确认对账链接 ID |
+| `excluded_from_stats` | `boolean / null` | 否 | 可选：是否在月报与预算统计中排除 |
 
 
 ### Batch

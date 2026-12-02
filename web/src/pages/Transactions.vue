@@ -34,6 +34,7 @@ import type {
 } from "../api";
 import { formatAccountLabel, listAccounts } from "../api/accounts";
 import type { AccountItem } from "../api/accounts";
+import { reconciliationBadgeText } from "../api/reconciliation";
 import {
   categories,
   dateTime,
@@ -73,6 +74,7 @@ type Filters = {
   source: "" | Source;
   account_id: string;
   flow_type: "" | FlowType;
+  exclude_reconciled: boolean;
   page: number;
 };
 const defaultFilters: Filters = {
@@ -82,6 +84,7 @@ const defaultFilters: Filters = {
   source: "",
   account_id: "",
   flow_type: "",
+  exclude_reconciled: false,
   page: 1,
 };
 
@@ -123,6 +126,7 @@ function readFilters(query: LocationQuery): Filters {
     source: validOption(query.source, platforms),
     account_id: typeof query.account_id === "string" ? query.account_id : "",
     flow_type: validOption(query.flow_type, Object.keys(flows) as FlowType[]),
+    exclude_reconciled: query.exclude_reconciled === "true",
     page: Number.isSafeInteger(page) && page > 0 ? page : 1,
   };
 }
@@ -171,6 +175,7 @@ const query = computed(() => ({
   source: filters.value.source || undefined,
   account_id: filters.value.account_id || undefined,
   flow_type: filters.value.flow_type || undefined,
+  exclude_reconciled: filters.value.exclude_reconciled || undefined,
 }));
 const advancedCount = computed(
   () =>
@@ -180,6 +185,7 @@ const advancedCount = computed(
       filters.value.category,
       filters.value.account_id,
       filters.value.flow_type,
+      filters.value.exclude_reconciled ? "1" : "",
     ].filter(Boolean).length,
 );
 const advancedOpen = ref(advancedCount.value > 0);
@@ -804,6 +810,23 @@ async function exportLedger(format: "csv" | "xlsx") {
                 </option>
               </select>
             </label>
+            <label
+              >对账口径
+              <select
+                :value="filters.exclude_reconciled ? 'true' : ''"
+                @change="
+                  navigateFilters({
+                    ...filters,
+                    exclude_reconciled:
+                      ($event.target as HTMLSelectElement).value === 'true',
+                    page: 1,
+                  })
+                "
+              >
+                <option value="">全部原始流水（附对账状态）</option>
+                <option value="true">仅月报统计口径（剔除重复项）</option>
+              </select>
+            </label>
           </div>
         </div>
       </div>
@@ -904,6 +927,13 @@ async function exportLedger(format: "csv" | "xlsx") {
                       <span class="ledger-row-category">{{
                         categories[t.category]
                       }}</span>
+                      <span
+                        v-if="t.reconciliation_status"
+                        class="ledger-rec-badge"
+                        :class="{ excluded: t.excluded_from_stats }"
+                      >
+                        {{ reconciliationBadgeText(t.reconciliation_status) }}
+                      </span>
                     </td>
                     <td class="ledger-row-amount" role="cell">
                       <strong class="money" :class="t.flow_type">{{

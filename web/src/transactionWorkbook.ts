@@ -13,6 +13,7 @@ const columns: Record<string, { label: string; width: number }> = {
   description: { label: "摘要与备注", width: 35 },
   classification_source: { label: "分类来源", width: 19 },
   source_transaction_id: { label: "平台交易号", width: 31 },
+  reconciliation_status: { label: "对账口径状态", width: 20 },
 };
 
 export async function transactionWorkbook(csv: Blob): Promise<Blob> {

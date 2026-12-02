@@ -271,6 +271,61 @@ class SyncRun(Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class ReconciliationLink(Base):
+    """跨来源对账候选与已确认关联（T04）。绝不删除原始交易，只记录关系。"""
+
+    __tablename__ = "reconciliation_links"
+    __table_args__ = (
+        UniqueConstraint("user_id", "pair_key", name="uq_reconciliation_user_pair"),
+        Index("ix_reconciliation_user_status", "user_id", "status"),
+        Index("ix_reconciliation_user_month", "user_id", "month_index"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    primary_txn_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("transactions.id", ondelete="CASCADE"), index=True
+    )
+    secondary_txn_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("transactions.id", ondelete="CASCADE"), index=True
+    )
+    pair_key: Mapped[str] = mapped_column(String(80))
+    relation_type: Mapped[str] = mapped_column(String(32), index=True)
+    status: Mapped[str] = mapped_column(String(16), default="pending", index=True)
+    match_source: Mapped[str] = mapped_column(String(16), default="rule", nullable=False)
+    confidence: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    month_index: Mapped[str] = mapped_column(String(7), index=True)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    encrypted_detail: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ReconciliationAuditLog(Base):
+    """跨来源对账操作审计日志（确认、忽略、撤销、手动关联）。"""
+
+    __tablename__ = "reconciliation_audit_logs"
+    __table_args__ = (Index("ix_reconciliation_audit_link", "link_id", "created_at"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    link_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("reconciliation_links.id", ondelete="CASCADE"), index=True
+    )
+    action: Mapped[str] = mapped_column(String(24))
+    from_status: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    to_status: Mapped[str] = mapped_column(String(16))
+    encrypted_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class SchemaMigration(Base):
     """已执行的建表版本。运维表，不含用户数据。"""
 

@@ -17,7 +17,7 @@ export type TransactionInput = { "source_transaction_id": string | null; "occurr
 export type TransactionDraft = { "source_transaction_id": string | null; "occurred_at": string | null; "amount_fen": number | null; "currency": "CNY"; "flow_type": "income" | "expense" | "refund" | "transfer" | "repayment" | null; "merchant": string; "description": string; "category": Category; "row_id": string; "classification_source": ClassificationSource; "classification_reason": string; "duplicate_status": "unique" | "duplicate" | "suspected"; "issues": Array<Issue>; "time_precision"?: "datetime" | "date" | null };
 export type ParseResult = { "rows": Array<TransactionDraft>; "issues": Array<Issue> };
 export type ClassificationResult = { "row_id": string; "category": Category; "classification_source": ClassificationSource; "classification_reason": string; "issues": Array<Issue> };
-export type Transaction = { "source_transaction_id": string | null; "occurred_at": string; "amount_fen": number; "currency": "CNY"; "flow_type": FlowType; "merchant": string; "description": string; "category": Category; "id": string; "version": number; "source": Source; "ingestion_method": IngestionMethod; "import_batch_id": string; "classification_source": ClassificationSource; "classification_reason": string; "status": "confirmed"; "account_id"?: string | null; "time_precision"?: "datetime" | "date" | null };
+export type Transaction = { "source_transaction_id": string | null; "occurred_at": string; "amount_fen": number; "currency": "CNY"; "flow_type": FlowType; "merchant": string; "description": string; "category": Category; "id": string; "version": number; "source": Source; "ingestion_method": IngestionMethod; "import_batch_id": string; "classification_source": ClassificationSource; "classification_reason": string; "status": "confirmed"; "account_id"?: string | null; "time_precision"?: "datetime" | "date" | null; "reconciliation_status"?: string | null; "reconciliation_relation_type"?: string | null; "reconciliation_link_id"?: string | null; "excluded_from_stats"?: boolean | null };
 export type Batch = { "id": string; "version": number; "source": Source; "ingestion_method": IngestionMethod; "status": BatchStatus; "rows": Array<TransactionDraft>; "issues": Array<Issue>; "progress": Progress; "file_name": string; "created_at": string; "updated_at": string; "duplicate_match"?: DuplicateBatchMatch; "account_id"?: string | null };
 export type DuplicateBatchMatch = { "batch_id": string; "file_name": string; "created_at": string; "status": BatchStatus; "created_count": number; "match_type": "exact_file" | "similar_image" };
 export type DuplicateCheckRowInput = { "row_id": string; "source_transaction_id": string | null; "occurred_at": string | null; "amount_fen": number | null; "flow_type": "income" | "expense" | "refund" | "transfer" | "repayment" | null; "merchant": string; "description": string };
@@ -57,14 +57,14 @@ export type OperationArgs = {
 "confirmImport": { path: { "id": string }; body: ConfirmInput };
 "resolveImportMissing": { path: { "id": string }; body: ResolveMissingInput };
 "checkImportDuplicates": { path: { "id": string }; body: CheckDuplicatesInput };
-"listTransactions": { query?: { "date_from"?: string; "date_to"?: string; "category"?: Category; "source"?: Source; "account_id"?: string; "flow_type"?: FlowType; "page"?: number; "page_size"?: number } };
+"listTransactions": { query?: { "date_from"?: string; "date_to"?: string; "category"?: Category; "source"?: Source; "account_id"?: string; "flow_type"?: FlowType; "page"?: number; "page_size"?: number; "exclude_reconciled"?: boolean } };
 "patchTransaction": { path: { "id": string }; body: TransactionPatch };
 "listRules": {  };
 "createRule": { body: RuleInput };
 "patchRule": { path: { "id": string }; body: RulePatch };
 "getMonthlyReport": { query: { "month": string } };
 "putBudget": { body: BudgetInput };
-"exportTransactions": { query?: { "date_from"?: string; "date_to"?: string; "category"?: Category; "source"?: Source; "account_id"?: string; "flow_type"?: FlowType } };
+"exportTransactions": { query?: { "date_from"?: string; "date_to"?: string; "category"?: Category; "source"?: Source; "account_id"?: string; "flow_type"?: FlowType; "exclude_reconciled"?: boolean } };
 "exportMonthlyPdf": { query: { "month": string } };
 };
 export type OperationResults = {
