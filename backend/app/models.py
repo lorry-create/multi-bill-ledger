@@ -167,6 +167,84 @@ class Budget(Base):
     )
 
 
+class SyncToken(Base):
+    """桌面端自动同步专用令牌表。只存摘要，绝不存明文。"""
+
+    __tablename__ = "sync_tokens"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(64))
+    token_prefix: Mapped[str] = mapped_column(String(24))
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class SyncConnector(Base):
+    """用户各支付平台的自动同步配置与在线状态。"""
+
+    __tablename__ = "sync_connectors"
+    __table_args__ = (
+        UniqueConstraint("user_id", "source", name="uq_sync_connectors_user_source"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    source: Mapped[str] = mapped_column(String(16))
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    auto_confirm: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    schedule_cron: Mapped[str] = mapped_column(String(64), default="0 10 1 * *", nullable=False)
+    agent_status: Mapped[str] = mapped_column(String(24), default="offline", nullable=False)
+    last_synced_month: Mapped[str | None] = mapped_column(String(7), nullable=True)
+    last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    encrypted_config: Mapped[str | None] = mapped_column(Text, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
+class SyncRun(Base):
+    """每一次自动/手动同步任务的执行状态与结果审计。"""
+
+    __tablename__ = "sync_runs"
+    __table_args__ = (
+        UniqueConstraint("user_id", "idempotency_key", name="uq_sync_runs_user_idempotency"),
+        Index("ix_sync_runs_user_created", "user_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    token_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("sync_tokens.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    source: Mapped[str] = mapped_column(String(16), index=True)
+    trigger_type: Mapped[str] = mapped_column(String(16), default="manual", nullable=False)
+    target_month: Mapped[str | None] = mapped_column(String(7), nullable=True)
+    status: Mapped[str] = mapped_column(String(24), default="queued", index=True)
+    auto_confirm: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    import_batch_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("import_batches.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    fetched_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    imported_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    skipped_duplicate_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    needs_review_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    encrypted_detail: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class SchemaMigration(Base):
     """已执行的建表版本。运维表，不含用户数据。"""
 

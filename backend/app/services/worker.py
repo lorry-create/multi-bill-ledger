@@ -31,7 +31,7 @@ from .. import models
 from ..config import Settings
 from ..db import as_utc, utcnow
 from ..intelligence.base import IntelligenceProvider
-from . import imports
+from . import imports, sync as sync_service
 
 logger = logging.getLogger("app.import_worker")
 
@@ -112,6 +112,7 @@ class ImportWorker:
             if batch is None:  # 认领后被删，没什么可做的
                 return True
             imports.process_batch(db, batch, self._provider, self._settings)
+            sync_service.finalize_sync_batch(db, batch, self._settings)
         except Exception:
             # process_batch 内部已兜住业务失败；这里兜的是"写库本身炸了"这类
             # 未预期异常，同样必须给批次终态
@@ -130,6 +131,7 @@ class ImportWorker:
                         "服务内部错误导致处理中断，请点击重试",
                         self._key,
                     )
+                    sync_service.finalize_sync_batch(db, batch, self._settings)
             except Exception:
                 logger.exception("写回批次 %s 的失败状态也失败了", batch_id)
         finally:

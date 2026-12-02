@@ -26,7 +26,7 @@ from .db import build_engine, build_session_factory
 from .errors import register_error_handlers
 from .intelligence.factory import build_intelligence
 from .middleware import ContractVersionMiddleware
-from .routers import auth, budgets, exports, health, reports, rules, transactions
+from .routers import auth, budgets, exports, health, reports, rules, sync, transactions
 from .routers import imports as imports_api
 from .services.worker import ImportWorker
 
@@ -138,7 +138,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_origins=list(settings.cors_origins),
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Content-Type", "X-CSRF-Token"],
+        allow_headers=["Content-Type", "X-CSRF-Token", "Authorization", "Idempotency-Key"],
         # 不给 expose，浏览器里的 JS 读不到这个响应头
         expose_headers=["X-Contract-Version", "Location", "Retry-After"],
     )
@@ -151,6 +151,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(budgets.router)
     app.include_router(rules.router)
     app.include_router(exports.router)
+    app.include_router(sync.router)
 
     # 后端的 /openapi.json 是"已实现部分"的自描述，得和权威契约对得上
     _original_openapi = app.openapi

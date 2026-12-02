@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bill-sync-agent"
+version = "0.1.0"
+description = "multi-bill-ledger 本地桌面自动同步引擎（支付宝 Playwright 导出 + PC 微信支付卡片采集 + 本地收件箱监听）"
+requires-python = ">=3.11"
+dependencies = [
+    "httpx>=0.27.0",
+    "apscheduler>=3.10.4",
+    "keyring>=25.0.0",
+    "playwright>=1.48.0",
+    "pyzipper>=0.3.6",
+    "watchdog>=5.0.0",
+]
+
+[project.optional-dependencies]
+windows = [
+    "uiautomation>=2.0.20",
+    "pystray>=0.19.5",
+    "pillow>=10.0.0",
+    "winotify>=1.1.0",
+]
+
+[project.scripts]
+bill-sync-agent = "bill_sync_agent.main:main"

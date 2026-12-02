@@ -1,0 +1,1147 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue";
+import {
+  AlertTriangle,
+  ArrowUpRight,
+  Check,
+  CheckCircle2,
+  Clock,
+  Copy,
+  KeyRound,
+  LoaderCircle,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  ShieldCheck,
+  Trash2,
+  Wifi,
+  WifiOff,
+  X,
+} from "@lucide/vue";
+import type { Source } from "../api";
+import {
+  createSyncRun,
+  createSyncToken,
+  listSyncConnectors,
+  listSyncRuns,
+  listSyncTokens,
+  patchSyncConnector,
+  revokeSyncToken,
+} from "../api/sync";
+import type {
+  SyncConnectorItem,
+  SyncRunItem,
+  SyncRunStatus,
+  SyncTokenCreated,
+  SyncTokenItem,
+} from "../api/sync";
+import PlatformLogo from "../components/PlatformLogo.vue";
+import { sources } from "../format";
+import { notify } from "../motion";
+import { errorText, withCsrfRetry } from "../session";
+
+function defaultPreviousMonth(): string {
+  const now = new Date();
+  const y = now.getMonth() === 0 ? now.getFullYear() - 1 : now.getFullYear();
+  const m = now.getMonth() === 0 ? 12 : now.getMonth();
+  return `${y}-${String(m).padStart(2, "0")}`;
+}
+
+function currentMonthStr(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+}
+
+function formatDateTime(iso: string | null): string {
+  if (!iso) return "暂无记录";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+const statusMeta: Record<SyncRunStatus, { label: string; tone: string }> = {
+  queued: { label: "等待助手认领", tone: "info" },
+  waiting_login: { label: "等待人工登录", tone: "warn" },
+  running: { label: "取件上传中", tone: "info" },
+  needs_review: { label: "待核对", tone: "warn" },
+  completed: { label: "已入账", tone: "ok" },
+  failed: { label: "失败", tone: "err" },
+};
+
+const triggerLabels = {
+  manual: "手动触发",
+  schedule: "定期任务",
+  realtime: "实时采集",
+} as const;
+
+const connectorStatusLabels = {
+  online: "已连接",
+  waiting_login: "等待登录",
+  offline: "离线",
+} as const;
+
+const loading = ref(true);
+const refreshing = ref(false);
+const error = ref("");
+const agentOnline = ref(false);
+const agentLastSeenAt = ref<string | null>(null);
+const connectors = ref<SyncConnectorItem[]>([]);
+const runs = ref<SyncRunItem[]>([]);
+const tokens = ref<SyncTokenItem[]>([]);
+
+const targetMonths = reactive<Record<Source, string>>({
+  alipay: defaultPreviousMonth(),
+  wechat: currentMonthStr(),
+});
+
+const filterSource = ref<"" | Source>("");
+const filterStatus = ref<"" | SyncRunStatus>("");
+
+const triggering = ref<string>("");
+const savingConnector = ref<string>("");
+
+// 设备令牌弹窗状态
+const showTokenModal = ref(false);
+const tokenName = ref("我的 Windows 电脑");
+const tokenExpiryDays = ref<string>("90");
+const creatingToken = ref(false);
+const tokenError = ref("");
+const revokingId = ref("");
+const newlyCreatedToken = ref<SyncTokenCreated | null>(null);
+const copiedKey = ref("");
+
+let pollTimer: number | undefined;
+
+const hasActiveRun = computed(() =>
+  runs.value.some((r) =>
+    r.status === "queued" || r.status === "waiting_login" || r.status === "running",
+  ),
+);
+
+const activeTokens = computed(() =>
+  tokens.value.filter((t) => !t.revoked_at && !t.expired),
+);
+
+const bindCommand = computed(() => {
+  if (!newlyCreatedToken.value) return "";
+  const origin = window.location.origin.includes("5173")
+    ? "http://127.0.0.1:8000"
+    : window.location.origin;
+  return `python -m bill_sync_agent.main --bind-token ${newlyCreatedToken.value.plain_token} --backend-url ${origin}`;
+});
+
+function schedulePolling() {
+  if (pollTimer !== undefined) {
+    window.clearTimeout(pollTimer);
+    pollTimer = undefined;
+  }
+  const interval = hasActiveRun.value ? 3000 : 15000;
+  pollTimer = window.setTimeout(() => {
+    void loadAll(true);
+  }, interval);
+}
+
+async function loadAll(silent = false) {
+  if (!silent) {
+    if (connectors.value.length) refreshing.value = true;
+    else loading.value = true;
+  }
+  try {
+    const [connRes, runRes, tokRes] = await Promise.all([
+      listSyncConnectors(),
+      listSyncRuns({
+        source: filterSource.value || undefined,
+        status: filterStatus.value || undefined,
+        limit: 40,
+      }),
+      listSyncTokens(),
+    ]);
+    agentOnline.value = connRes.agent_online;
+    agentLastSeenAt.value = connRes.agent_last_seen_at;
+    connectors.value = connRes.items;
+    runs.value = runRes.items;
+    tokens.value = tokRes.items;
+    error.value = "";
+  } catch (e) {
+    if (!silent) error.value = errorText(e);
+  } finally {
+    loading.value = false;
+    refreshing.value = false;
+    schedulePolling();
+  }
+}
+
+onMounted(() => {
+  void loadAll(false);
+});
+
+onBeforeUnmount(() => {
+  if (pollTimer !== undefined) {
+    window.clearTimeout(pollTimer);
+    pollTimer = undefined;
+  }
+});
+
+async function triggerSync(source: Source, monthOverride?: string | null) {
+  triggering.value = source;
+  error.value = "";
+  try {
+    const chosenMonth =
+      monthOverride !== undefined ? monthOverride : targetMonths[source] || null;
+    await withCsrfRetry((token) =>
+      createSyncRun({ source, target_month: chosenMonth }, token),
+    );
+    notify(
+      agentOnline.value
+        ? `已下发${sources[source]}同步任务，本地助手即将开始执行`
+        : `已创建${sources[source]}同步任务，请启动本机桌面助手以自动认领`,
+    );
+    await loadAll(true);
+  } catch (e) {
+    error.value = errorText(e);
+  } finally {
+    triggering.value = "";
+  }
+}
+
+async function updateConnector(
+  item: SyncConnectorItem,
+  patch: { enabled?: boolean; auto_confirm?: boolean },
+) {
+  savingConnector.value = item.source;
+  error.value = "";
+  try {
+    await withCsrfRetry((token) =>
+      patchSyncConnector(item.source, patch, token),
+    );
+    notify(
+      patch.auto_confirm !== undefined
+        ? patch.auto_confirm
+          ? `${sources[item.source]}已开启无异常自动入账`
+          : `${sources[item.source]}已改为导入后人工核对`
+        : patch.enabled
+          ? `${sources[item.source]}自动同步已启用`
+          : `${sources[item.source]}自动同步已停用`,
+    );
+    await loadAll(true);
+  } catch (e) {
+    error.value = errorText(e);
+  } finally {
+    savingConnector.value = "";
+  }
+}
+
+function openTokenModal() {
+  tokenError.value = "";
+  newlyCreatedToken.value = null;
+  copiedKey.value = "";
+  showTokenModal.value = true;
+}
+
+function closeTokenModal() {
+  if (creatingToken.value) return;
+  showTokenModal.value = false;
+}
+
+async function submitCreateToken() {
+  const cleaned = tokenName.value.trim();
+  if (!cleaned) {
+    tokenError.value = "请输入设备名称，例如「我的 Windows 电脑」。";
+    return;
+  }
+  creatingToken.value = true;
+  tokenError.value = "";
+  try {
+    const days = tokenExpiryDays.value ? Number(tokenExpiryDays.value) : null;
+    const created = await withCsrfRetry((token) =>
+      createSyncToken(cleaned, token, days),
+    );
+    newlyCreatedToken.value = created;
+    notify("已生成新的设备同步令牌，请及时复制保存");
+    await loadAll(true);
+  } catch (e) {
+    tokenError.value = errorText(e);
+  } finally {
+    creatingToken.value = false;
+  }
+}
+
+async function handleRevokeToken(tok: SyncTokenItem) {
+  revokingId.value = tok.id;
+  tokenError.value = "";
+  try {
+    await withCsrfRetry((token) => revokeSyncToken(tok.id, token));
+    notify(`已吊销设备令牌「${tok.name}」`);
+    await loadAll(true);
+  } catch (e) {
+    tokenError.value = errorText(e);
+  } finally {
+    revokingId.value = "";
+  }
+}
+
+async function copyText(text: string, key: string) {
+  try {
+    await navigator.clipboard.writeText(text);
+    copiedKey.value = key;
+    notify("已复制到剪贴板");
+    window.setTimeout(() => {
+      if (copiedKey.value === key) copiedKey.value = "";
+    }, 2000);
+  } catch {
+    notify("复制失败，请手动选中文本复制");
+  }
+}
+</script>
+
+<template>
+  <section class="sync-center">
+    <header class="page-head">
+      <div>
+        <h1>自动同步与导入历史</h1>
+        <p>电脑端登录支付宝或 PC 微信后，由本地桌面助手自动取件、校验、判重并同步入账。</p>
+      </div>
+      <div class="sync-head-actions">
+        <span class="agent-pill" :class="{ online: agentOnline }">
+          <Wifi v-if="agentOnline" :size="15" />
+          <WifiOff v-else :size="15" />
+          <span>{{ agentOnline ? "桌面助手在线" : "桌面助手未连接" }}</span>
+          <small v-if="agentLastSeenAt">· {{ formatDateTime(agentLastSeenAt) }}</small>
+        </span>
+        <button
+          type="button"
+          class="secondary-btn"
+          :disabled="refreshing"
+          @click="loadAll(false)"
+        >
+          <RefreshCw :size="15" :class="{ spinning: refreshing }" /> 刷新
+        </button>
+        <button type="button" class="primary-btn" @click="openTokenModal">
+          <KeyRound :size="16" /> 设备令牌
+          <span v-if="activeTokens.length" class="token-badge">{{ activeTokens.length }}</span>
+        </button>
+      </div>
+    </header>
+
+    <div v-if="error" class="alert error" role="alert">{{ error }}</div>
+
+    <!-- T01: 平台自动获取卡片 -->
+    <div v-if="loading" class="empty-state">正在读取同步状态…</div>
+    <template v-else>
+      <section v-reveal class="connector-grid" aria-label="电脑账单助手连接器">
+        <article
+          v-for="item in connectors"
+          :key="item.source"
+          class="connector-card"
+          :class="{ disabled: !item.enabled }"
+        >
+          <div class="connector-top">
+            <div class="connector-title">
+              <PlatformLogo :source="item.source" :size="36" />
+              <div>
+                <h2>{{ sources[item.source] }}</h2>
+                <small>
+                  {{
+                    item.source === "alipay"
+                      ? "Playwright 持久化浏览器 · 按月自动导出 CSV"
+                      : "PC 微信「微信支付」卡片只读采集 · 实时/补录"
+                  }}
+                </small>
+              </div>
+            </div>
+            <span class="status-chip" :class="item.agent_status">
+              {{ connectorStatusLabels[item.agent_status] }}
+            </span>
+          </div>
+
+          <div class="connector-meta">
+            <div>
+              <span>最近同步账期</span>
+              <strong>{{ item.last_synced_month || "尚未同步" }}</strong>
+            </div>
+            <div>
+              <span>最近完成时间</span>
+              <strong>{{ formatDateTime(item.last_synced_at) }}</strong>
+            </div>
+          </div>
+
+          <div class="connector-controls">
+            <label class="month-picker">
+              <span>目标账期</span>
+              <input
+                v-model="targetMonths[item.source]"
+                type="month"
+                :aria-label="`${sources[item.source]}目标账期`"
+              />
+            </label>
+            <button
+              type="button"
+              class="primary-btn trigger-btn"
+              :disabled="!item.enabled || triggering === item.source"
+              @click="triggerSync(item.source)"
+            >
+              <LoaderCircle
+                v-if="triggering === item.source"
+                :size="16"
+                class="spinning"
+              />
+              <Play v-else :size="15" />
+              <span>{{ triggering === item.source ? "派发中…" : "获取账单" }}</span>
+            </button>
+          </div>
+
+          <div class="connector-switches">
+            <label class="toggle-row">
+              <span>
+                <strong>启用自动同步</strong>
+                <small>{{ item.source === "alipay" ? "每月 1 日自动拉取上月账单" : "定时检查 PC 微信支付新通知" }}</small>
+              </span>
+              <span class="switch">
+                <input
+                  type="checkbox"
+                  :checked="item.enabled"
+                  :disabled="savingConnector === item.source"
+                  @change="
+                    updateConnector(item, {
+                      enabled: ($event.target as HTMLInputElement).checked,
+                    })
+                  "
+                />
+                <span></span>
+              </span>
+            </label>
+            <label class="toggle-row">
+              <span>
+                <strong>无异常自动入账</strong>
+                <small>检测到重复文件、疑似重复或字段缺失时自动转待核对</small>
+              </span>
+              <span class="switch">
+                <input
+                  type="checkbox"
+                  :checked="item.auto_confirm"
+                  :disabled="savingConnector === item.source"
+                  @change="
+                    updateConnector(item, {
+                      auto_confirm: ($event.target as HTMLInputElement).checked,
+                    })
+                  "
+                />
+                <span></span>
+              </span>
+            </label>
+          </div>
+        </article>
+      </section>
+
+      <!-- 离线引导提示 -->
+      <div v-if="!agentOnline" class="helper-banner">
+        <ShieldCheck :size="18" />
+        <div>
+          <strong>尚未检测到本机桌面助手心跳</strong>
+          <p>
+            请先点击右上角「设备令牌」生成绑定命令并在电脑终端启动
+            <code>bill-sync-agent</code>；支付账号登录态仅保留在你本机，归账服务端不保存支付密码或 Cookie。
+          </p>
+        </div>
+      </div>
+
+      <!-- T02: 导入历史与恢复 -->
+      <section v-reveal class="history-section" aria-label="同步与导入历史">
+        <div class="history-head">
+          <div>
+            <h2>同步与导入历史</h2>
+            <p>追踪每次采集的账期、阶段与失败原因；受阻或待核对任务可直接接续处理。</p>
+          </div>
+          <div class="history-filters">
+            <select
+              v-model="filterSource"
+              aria-label="按平台筛选同步记录"
+              @change="loadAll(false)"
+            >
+              <option value="">全部平台</option>
+              <option value="alipay">支付宝</option>
+              <option value="wechat">微信支付</option>
+            </select>
+            <select
+              v-model="filterStatus"
+              aria-label="按状态筛选同步记录"
+              @change="loadAll(false)"
+            >
+              <option value="">全部状态</option>
+              <option value="queued">等待助手认领</option>
+              <option value="waiting_login">等待人工登录</option>
+              <option value="running">取件上传中</option>
+              <option value="needs_review">待核对</option>
+              <option value="completed">已入账</option>
+              <option value="failed">失败</option>
+            </select>
+          </div>
+        </div>
+
+        <div v-if="!runs.length" class="empty-state history-empty">
+          <strong>暂无自动同步记录</strong>
+          <span>选择上方平台与账期点击「获取账单」，或将账单文件放入本机 MultiBillInbox 目录。</span>
+        </div>
+
+        <ul v-else class="run-list">
+          <li v-for="run in runs" :key="run.id" class="run-row">
+            <PlatformLogo :source="run.source" :size="30" />
+            <div class="run-main">
+              <div class="run-title-line">
+                <strong>{{ sources[run.source] }}</strong>
+                <span class="run-month">{{ run.target_month || "实时流水" }}</span>
+                <span class="run-trigger">{{ triggerLabels[run.trigger_type] }}</span>
+                <span class="run-status" :class="statusMeta[run.status].tone">
+                  <LoaderCircle
+                    v-if="run.status === 'running' || run.status === 'queued'"
+                    :size="13"
+                    class="spinning"
+                  />
+                  <Clock v-else-if="run.status === 'waiting_login'" :size="13" />
+                  <AlertTriangle
+                    v-else-if="run.status === 'needs_review' || run.status === 'failed'"
+                    :size="13"
+                  />
+                  <CheckCircle2 v-else :size="13" />
+                  {{ statusMeta[run.status].label }}
+                </span>
+              </div>
+              <p class="run-detail">
+                <span v-if="run.fetched_count > 0" class="run-counts">
+                  拉取 {{ run.fetched_count }} 笔 · 新增 {{ run.imported_count }} 笔 · 跳过重复
+                  {{ run.skipped_duplicate_count }} 笔
+                  <template v-if="run.needs_review_count > 0">
+                    · 待核对 {{ run.needs_review_count }} 笔
+                  </template>
+                </span>
+                <span v-if="run.message" class="run-msg">{{ run.message }}</span>
+                <span v-else-if="run.error_code" class="run-msg">错误码：{{ run.error_code }}</span>
+              </p>
+              <small class="run-time">
+                发起于 {{ formatDateTime(run.created_at) }}
+                <template v-if="run.finished_at"> · 结束于 {{ formatDateTime(run.finished_at) }}</template>
+              </small>
+            </div>
+            <div class="run-actions">
+              <RouterLink
+                v-if="run.import_batch_id && run.status === 'needs_review'"
+                :to="`/import/${run.import_batch_id}`"
+                class="primary-btn compact-btn"
+              >
+                前往核对 <ArrowUpRight :size="15" />
+              </RouterLink>
+              <RouterLink
+                v-else-if="run.import_batch_id"
+                :to="`/import/${run.import_batch_id}`"
+                class="secondary-btn compact-btn"
+              >
+                查看批次 <ArrowUpRight :size="15" />
+              </RouterLink>
+              <button
+                v-if="run.status === 'failed'"
+                type="button"
+                class="secondary-btn compact-btn"
+                :disabled="triggering === run.source"
+                @click="triggerSync(run.source, run.target_month)"
+              >
+                <RotateCcw :size="14" /> 重试
+              </button>
+            </div>
+          </li>
+        </ul>
+      </section>
+    </template>
+  </section>
+
+  <!-- 设备令牌管理弹窗 -->
+  <div
+    v-if="showTokenModal"
+    class="modal-backdrop"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="sync-token-title"
+    @click.self="closeTokenModal"
+  >
+    <section class="edit-dialog token-dialog">
+      <div class="dialog-head">
+        <div>
+          <h2 id="sync-token-title">桌面助手设备令牌</h2>
+          <p>令牌仅用于本地助手上报与投递账单，可随时吊销；服务端仅保存加密哈希。</p>
+        </div>
+        <button type="button" class="icon-btn" aria-label="关闭弹窗" @click="closeTokenModal">
+          <X :size="18" />
+        </button>
+      </div>
+
+      <form class="token-create-form" @submit.prevent="submitCreateToken">
+        <input
+          v-model="tokenName"
+          type="text"
+          maxlength="64"
+          placeholder="设备名称，例如：我的 Windows 电脑"
+          :disabled="creatingToken"
+          required
+        />
+        <select
+          v-model="tokenExpiryDays"
+          aria-label="令牌有效期"
+          :disabled="creatingToken"
+        >
+          <option value="30">30 天有效</option>
+          <option value="90">90 天有效</option>
+          <option value="365">365 天有效</option>
+          <option value="">永不过期</option>
+        </select>
+        <button type="submit" class="primary-btn" :disabled="creatingToken">
+          {{ creatingToken ? "生成中…" : "生成新令牌" }}
+        </button>
+      </form>
+
+      <p v-if="tokenError" class="form-error" role="alert">{{ tokenError }}</p>
+
+      <div v-if="newlyCreatedToken" class="new-token-box">
+        <div class="new-token-head">
+          <strong>请立即复制保存（关闭后将无法再次查看明文）</strong>
+          <button
+            type="button"
+            class="text-btn"
+            @click="copyText(newlyCreatedToken.plain_token, 'plain')"
+          >
+            <Check v-if="copiedKey === 'plain'" :size="14" />
+            <Copy v-else :size="14" />
+            {{ copiedKey === "plain" ? "已复制" : "复制令牌" }}
+          </button>
+        </div>
+        <code class="token-code">{{ newlyCreatedToken.plain_token }}</code>
+        <div class="new-token-head cmd-head">
+          <span>在本地 <code>agent/</code> 目录执行绑定命令：</span>
+          <button type="button" class="text-btn" @click="copyText(bindCommand, 'cmd')">
+            <Check v-if="copiedKey === 'cmd'" :size="14" />
+            <Copy v-else :size="14" />
+            {{ copiedKey === "cmd" ? "已复制" : "复制命令" }}
+          </button>
+        </div>
+        <code class="token-code cmd-code">{{ bindCommand }}</code>
+      </div>
+
+      <div class="token-list-wrap">
+        <h3>已创建设备（{{ tokens.length }}）</h3>
+        <div v-if="!tokens.length" class="token-empty">还没有创建桌面同步令牌。</div>
+        <ul v-else class="token-list">
+          <li
+            v-for="tok in tokens"
+            :key="tok.id"
+            class="token-item"
+            :class="{ revoked: Boolean(tok.revoked_at) || tok.expired }"
+          >
+            <div>
+              <strong>
+                {{ tok.name }}
+                <span v-if="tok.online" class="dot-online">在线</span>
+                <span v-else-if="tok.revoked_at" class="dot-revoked">已吊销</span>
+                <span v-else-if="tok.expired" class="dot-revoked">已过期</span>
+              </strong>
+              <small>
+                前缀 <code>{{ tok.token_prefix }}…</code> · 有效期：{{
+                  tok.expires_at ? formatDateTime(tok.expires_at) : "永不过期"
+                }}
+                · 最近活跃：{{ formatDateTime(tok.last_seen_at) }}
+              </small>
+            </div>
+            <button
+              v-if="!tok.revoked_at && !tok.expired"
+              type="button"
+              class="danger-text-btn"
+              :disabled="revokingId === tok.id"
+              @click="handleRevokeToken(tok)"
+            >
+              <Trash2 :size="14" /> {{ revokingId === tok.id ? "吊销中…" : "吊销" }}
+            </button>
+          </li>
+        </ul>
+      </div>
+    </section>
+  </div>
+</template>
+
+<style scoped>
+.sync-center {
+  width: min(100%, 1040px);
+  margin: 0 auto;
+}
+.sync-head-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.agent-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-radius: 999px;
+  font-size: 13px;
+  background: #eef4fa;
+  color: #516b84;
+  border: 1px solid #cddceb;
+}
+.agent-pill.online {
+  background: #e7f6ef;
+  color: #166534;
+  border-color: #b7e4cc;
+}
+.agent-pill small {
+  color: inherit;
+  opacity: 0.78;
+}
+.token-badge {
+  display: inline-grid;
+  place-items: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.24);
+  font-size: 12px;
+}
+.connector-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+  margin-top: 18px;
+}
+.connector-card {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 20px;
+  border-radius: 16px;
+  background: #ffffff;
+  border: 1px solid #d7e4f1;
+  box-shadow: 0 8px 24px rgba(20, 48, 82, 0.04);
+}
+.connector-card.disabled {
+  opacity: 0.76;
+}
+.connector-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.connector-title {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.connector-title h2 {
+  margin: 0;
+  font-size: 17px;
+  color: #16304b;
+}
+.connector-title small {
+  display: block;
+  margin-top: 3px;
+  font-size: 12px;
+  color: #5b748e;
+}
+.status-chip {
+  flex: none;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  background: #eef4fa;
+  color: #55708a;
+}
+.status-chip.online {
+  background: #e7f6ef;
+  color: #166534;
+}
+.status-chip.waiting_login {
+  background: #fef3c7;
+  color: #92400e;
+}
+.connector-meta {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: #f5f9fd;
+  border: 1px solid #e4eef7;
+}
+.connector-meta span {
+  display: block;
+  font-size: 12px;
+  color: #5d7690;
+}
+.connector-meta strong {
+  display: block;
+  margin-top: 4px;
+  font-size: 14px;
+  color: #18324e;
+}
+.connector-controls {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+}
+.month-picker {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.month-picker span {
+  font-size: 12px;
+  color: #536e89;
+}
+.month-picker input {
+  height: 42px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid #c9daec;
+  background: #fff;
+  color: #17304a;
+}
+.trigger-btn {
+  height: 42px;
+  white-space: nowrap;
+}
+.connector-switches {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid #e6eff8;
+}
+.toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  cursor: pointer;
+}
+.toggle-row strong {
+  display: block;
+  font-size: 13px;
+  color: #1c3652;
+}
+.toggle-row small {
+  display: block;
+  font-size: 12px;
+  color: #617a94;
+}
+.toggle-row .switch {
+  flex: none;
+  display: grid;
+  position: relative;
+  place-items: center;
+  width: 44px;
+  height: 36px;
+}
+.helper-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin-top: 18px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: #f2f7fc;
+  border: 1px solid #cfe0f1;
+  color: #26486b;
+}
+.helper-banner strong {
+  display: block;
+  font-size: 14px;
+}
+.helper-banner p {
+  margin: 4px 0 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: #496581;
+}
+.helper-banner code {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: #e4effa;
+  font-size: 12px;
+}
+.history-section {
+  margin-top: 24px;
+  border-top: 1px solid #cddceb;
+  padding-top: 20px;
+}
+.history-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.history-head h2 {
+  margin: 0;
+  font-size: 18px;
+  color: #16304b;
+}
+.history-head p {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: #57718b;
+}
+.history-filters {
+  display: flex;
+  gap: 10px;
+}
+.history-filters select {
+  height: 38px;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid #c9daec;
+  background: #fff;
+  color: #193450;
+}
+.history-empty {
+  border-block: 1px solid #dfebf6;
+}
+.run-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  border-top: 1px solid #dfebf6;
+}
+.run-row {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 10px;
+  border-bottom: 1px solid #e3eef8;
+}
+.run-main {
+  min-width: 0;
+}
+.run-title-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.run-title-line strong {
+  color: #16304b;
+}
+.run-month,
+.run-trigger {
+  font-size: 12px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #eef4fa;
+  color: #4d6782;
+}
+.run-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 2px 9px;
+  border-radius: 999px;
+}
+.run-status.ok {
+  background: #e7f6ef;
+  color: #166534;
+}
+.run-status.warn {
+  background: #fef3c7;
+  color: #92400e;
+}
+.run-status.err {
+  background: #fee2e2;
+  color: #991b1b;
+}
+.run-status.info {
+  background: #e6f0fb;
+  color: #1d4ed8;
+}
+.run-detail {
+  margin: 6px 0 4px;
+  font-size: 13px;
+  color: #36526f;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.run-counts {
+  font-weight: 500;
+}
+.run-msg {
+  color: #546f89;
+}
+.run-time {
+  font-size: 12px;
+  color: #6b839b;
+}
+.run-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.compact-btn {
+  height: 34px;
+  padding: 0 12px;
+  font-size: 13px;
+}
+.token-dialog {
+  width: min(94vw, 600px);
+}
+.token-create-form {
+  display: flex;
+  gap: 10px;
+  margin-top: 14px;
+}
+.token-create-form input,
+.token-create-form select {
+  height: 42px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid #c9daec;
+  background: #fff;
+}
+.token-create-form input {
+  flex: 1;
+}
+.new-token-box {
+  margin-top: 14px;
+  padding: 14px;
+  border-radius: 12px;
+  background: #f4f9ff;
+  border: 1px solid #bfd7f1;
+}
+.new-token-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: #1e4268;
+}
+.cmd-head {
+  margin-top: 10px;
+}
+.token-code {
+  display: block;
+  margin-top: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #10243a;
+  color: #e6f2ff;
+  font-size: 12px;
+  word-break: break-all;
+}
+.cmd-code {
+  font-size: 11px;
+}
+.token-list-wrap {
+  margin-top: 18px;
+}
+.token-list-wrap h3 {
+  margin: 0 0 10px;
+  font-size: 14px;
+  color: #1b3653;
+}
+.token-empty {
+  font-size: 13px;
+  color: #617a94;
+  padding: 12px 0;
+}
+.token-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  border-top: 1px solid #e4eef7;
+}
+.token-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 4px;
+  border-bottom: 1px solid #e4eef7;
+}
+.token-item.revoked {
+  opacity: 0.6;
+}
+.token-item strong {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  color: #17304a;
+}
+.token-item small {
+  display: block;
+  margin-top: 3px;
+  font-size: 12px;
+  color: #5b748e;
+}
+.dot-online,
+.dot-revoked {
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-weight: 600;
+}
+.dot-online {
+  background: #e7f6ef;
+  color: #166534;
+}
+.dot-revoked {
+  background: #f1f5f9;
+  color: #64748b;
+}
+.danger-text-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 0;
+  background: transparent;
+  color: #b91c1c;
+  font-size: 13px;
+  cursor: pointer;
+  padding: 6px 8px;
+  border-radius: 8px;
+}
+.danger-text-btn:hover {
+  background: #fee2e2;
+}
+.spinning {
+  animation: spin 1s linear infinite;
+}
+@keyframes spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (max-width: 780px) {
+  .connector-grid {
+    grid-template-columns: 1fr;
+  }
+  .run-row {
+    grid-template-columns: 28px minmax(0, 1fr);
+  }
+  .run-actions {
+    grid-column: 1 / -1;
+    justify-content: flex-end;
+  }
+  .token-create-form {
+    flex-direction: column;
+  }
+}
+</style>

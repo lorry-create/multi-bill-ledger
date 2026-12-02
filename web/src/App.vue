@@ -10,6 +10,7 @@ import {
   Menu,
   X,
   Plus,
+  RefreshCw,
   WalletCards,
 } from "@lucide/vue";
 import { auth, restoreSession, signOut } from "./session";
@@ -31,6 +32,7 @@ const nav = [
   { to: "/report", label: "月度报告", icon: BarChart3 },
   { to: "/transactions", label: "全部账单", icon: WalletCards },
   { to: "/rules", label: "分类规则", icon: BookOpenCheck },
+  { to: "/sync", label: "自动同步", icon: RefreshCw },
 ];
 const importLink = { to: "/import", label: "导入账单", icon: Plus };
 const mobileNav = [...nav, importLink];

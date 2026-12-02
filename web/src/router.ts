@@ -5,6 +5,7 @@ import ImportConfirm from "./pages/ImportConfirm.vue";
 import Transactions from "./pages/Transactions.vue";
 import Report from "./pages/Report.vue";
 import Rules from "./pages/Rules.vue";
+import SyncCenter from "./pages/SyncCenter.vue";
 
 const router = createRouter({
   history: createWebHistory(),
@@ -43,6 +44,7 @@ const router = createRouter({
     { path: "/transactions", component: Transactions },
     { path: "/report", component: Report },
     { path: "/rules", component: Rules },
+    { path: "/sync", component: SyncCenter },
     { path: "/:pathMatch(.*)*", redirect: "/report" },
   ],
 });

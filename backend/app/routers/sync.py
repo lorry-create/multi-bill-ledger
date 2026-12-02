@@ -1,0 +1,278 @@
+"""自动同步路由：Web 管理侧（令牌/连接器/任务）+ 本地 Agent 通信侧（心跳/上报/文件与流水投递）。"""
+
+from __future__ import annotations
+
+from typing import Optional
+
+from fastapi import APIRouter, Depends, File, Form, Header, Query, Request, Response, UploadFile
+from sqlalchemy.orm import Session
+
+from ..contracts import Error, Source
+from ..deps import (
+    AuthContext,
+    SyncAuthContext,
+    get_db,
+    require_csrf,
+    require_session,
+    require_sync_token,
+)
+from ..intelligence import build_intelligence
+from ..services import sync as sync_service
+from ..sync_schemas import (
+    AgentFileIngestResult,
+    AgentHeartbeatInput,
+    AgentHeartbeatOutput,
+    AgentRecordsIngestInput,
+    AgentRecordsIngestResult,
+    AgentRunUpdateInput,
+    SyncConnectorItem,
+    SyncConnectorList,
+    SyncConnectorPatch,
+    SyncRunCreateInput,
+    SyncRunItem,
+    SyncRunList,
+    SyncRunStatus,
+    SyncTokenCreateInput,
+    SyncTokenCreated,
+    SyncTokenList,
+)
+
+router = APIRouter(prefix="/api/sync", tags=["sync"])
+
+_ERR = {"model": Error, "description": "统一错误结构"}
+
+
+# ---------------------------------------------------------------- Web 管理侧
+
+
+@router.post(
+    "/tokens",
+    status_code=201,
+    response_model=SyncTokenCreated,
+    responses={401: _ERR, 403: _ERR, 422: _ERR},
+)
+def create_sync_token(
+    payload: SyncTokenCreateInput,
+    auth: AuthContext = Depends(require_csrf),
+    db: Session = Depends(get_db),
+) -> SyncTokenCreated:
+    return sync_service.create_token(
+        db,
+        auth.user.id,
+        payload.name,
+        expires_in_days=payload.expires_in_days,
+    )
+
+
+@router.get(
+    "/tokens",
+    response_model=SyncTokenList,
+    responses={401: _ERR},
+)
+def list_sync_tokens(
+    auth: AuthContext = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> SyncTokenList:
+    return sync_service.list_tokens(db, auth.user.id)
+
+
+@router.delete(
+    "/tokens/{token_id}",
+    status_code=204,
+    responses={401: _ERR, 403: _ERR, 404: _ERR},
+)
+def revoke_sync_token(
+    token_id: str,
+    auth: AuthContext = Depends(require_csrf),
+    db: Session = Depends(get_db),
+) -> Response:
+    sync_service.revoke_token(db, auth.user.id, token_id)
+    return Response(status_code=204)
+
+
+@router.get(
+    "/connectors",
+    response_model=SyncConnectorList,
+    responses={401: _ERR},
+)
+def list_sync_connectors(
+    auth: AuthContext = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> SyncConnectorList:
+    return sync_service.list_connectors(db, auth.user.id)
+
+
+@router.patch(
+    "/connectors/{source}",
+    response_model=SyncConnectorItem,
+    responses={401: _ERR, 403: _ERR, 422: _ERR},
+)
+def patch_sync_connector(
+    source: Source,
+    payload: SyncConnectorPatch,
+    auth: AuthContext = Depends(require_csrf),
+    db: Session = Depends(get_db),
+) -> SyncConnectorItem:
+    return sync_service.patch_connector(db, auth.user.id, source, payload)
+
+
+@router.post(
+    "/runs",
+    status_code=202,
+    response_model=SyncRunItem,
+    responses={401: _ERR, 403: _ERR, 409: _ERR, 422: _ERR},
+)
+def create_sync_run(
+    payload: SyncRunCreateInput,
+    request: Request,
+    auth: AuthContext = Depends(require_csrf),
+    db: Session = Depends(get_db),
+) -> SyncRunItem:
+    return sync_service.create_run(
+        db, auth.user.id, payload, request.app.state.settings.data_encryption_key
+    )
+
+
+@router.get(
+    "/runs",
+    response_model=SyncRunList,
+    responses={401: _ERR},
+)
+def list_sync_runs(
+    request: Request,
+    source: Optional[Source] = Query(default=None),
+    status: Optional[SyncRunStatus] = Query(default=None),
+    limit: int = Query(default=20, ge=1, le=100),
+    auth: AuthContext = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> SyncRunList:
+    return sync_service.list_runs(
+        db,
+        auth.user.id,
+        request.app.state.settings.data_encryption_key,
+        source=source,
+        status=status,
+        limit=limit,
+    )
+
+
+@router.get(
+    "/runs/{run_id}",
+    response_model=SyncRunItem,
+    responses={401: _ERR, 404: _ERR},
+)
+def get_sync_run(
+    run_id: str,
+    request: Request,
+    auth: AuthContext = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> SyncRunItem:
+    return sync_service.get_run(
+        db, auth.user.id, run_id, request.app.state.settings.data_encryption_key
+    )
+
+
+# ---------------------------------------------------------------- 本地 Agent 通信侧
+
+
+@router.post(
+    "/agent/heartbeat",
+    response_model=AgentHeartbeatOutput,
+    responses={401: _ERR, 422: _ERR},
+)
+def agent_heartbeat(
+    payload: AgentHeartbeatInput,
+    auth: SyncAuthContext = Depends(require_sync_token),
+    db: Session = Depends(get_db),
+) -> AgentHeartbeatOutput:
+    return sync_service.agent_heartbeat(db, auth, payload)
+
+
+@router.patch(
+    "/agent/runs/{run_id}",
+    response_model=SyncRunItem,
+    responses={401: _ERR, 404: _ERR, 422: _ERR},
+)
+def agent_update_run(
+    run_id: str,
+    payload: AgentRunUpdateInput,
+    request: Request,
+    auth: SyncAuthContext = Depends(require_sync_token),
+    db: Session = Depends(get_db),
+) -> SyncRunItem:
+    return sync_service.agent_update_run(
+        db, auth, run_id, payload, request.app.state.settings.data_encryption_key
+    )
+
+
+@router.get(
+    "/agent/runs/{run_id}",
+    response_model=SyncRunItem,
+    responses={401: _ERR, 404: _ERR},
+)
+def agent_get_run(
+    run_id: str,
+    request: Request,
+    auth: SyncAuthContext = Depends(require_sync_token),
+    db: Session = Depends(get_db),
+) -> SyncRunItem:
+    return sync_service.get_run(
+        db, auth.user.id, run_id, request.app.state.settings.data_encryption_key
+    )
+
+
+@router.post(
+    "/agent/ingest/file",
+    status_code=202,
+    response_model=AgentFileIngestResult,
+    responses={401: _ERR, 404: _ERR, 413: _ERR, 415: _ERR, 422: _ERR},
+)
+def agent_ingest_file(
+    request: Request,
+    source: Source = Form(...),
+    target_month: Optional[str] = Form(default=None),
+    run_id: Optional[str] = Form(default=None),
+    auto_confirm: Optional[bool] = Form(default=None),
+    file: UploadFile = File(...),
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
+    auth: SyncAuthContext = Depends(require_sync_token),
+    db: Session = Depends(get_db),
+) -> AgentFileIngestResult:
+    return sync_service.agent_ingest_file(
+        db,
+        auth,
+        source=source,
+        target_month=target_month,
+        run_id=run_id,
+        auto_confirm=auto_confirm,
+        idempotency_key=idempotency_key,
+        filename=file.filename,
+        file_stream=file.file,
+        settings=request.app.state.settings,
+    )
+
+
+@router.post(
+    "/agent/ingest/records",
+    response_model=AgentRecordsIngestResult,
+    responses={401: _ERR, 404: _ERR, 422: _ERR},
+)
+def agent_ingest_records(
+    payload: AgentRecordsIngestInput,
+    request: Request,
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
+    auth: SyncAuthContext = Depends(require_sync_token),
+    db: Session = Depends(get_db),
+) -> AgentRecordsIngestResult:
+    settings = request.app.state.settings
+    provider = request.app.state.intelligence_provider
+    if provider is None:
+        provider = build_intelligence(settings.intelligence_provider)
+    return sync_service.agent_ingest_records(
+        db,
+        auth,
+        payload,
+        idempotency_key=idempotency_key,
+        provider=provider,
+        settings=settings,
+    )

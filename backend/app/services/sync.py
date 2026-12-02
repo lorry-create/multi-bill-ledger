@@ -1,0 +1,1021 @@
+"""自动同步核心服务：同步令牌、平台连接器、任务调度、文件与结构化流水安全自动入账。"""
+
+from __future__ import annotations
+
+import json
+import logging
+import uuid
+from datetime import timedelta
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from .. import models
+from ..config import Settings
+from ..contracts import (
+    Category,
+    ClassificationSource,
+    ConfirmInput,
+    ConfirmRow,
+    ErrorDetails,
+    FieldError,
+    IngestionMethod,
+    Issue,
+    Source,
+    TransactionDraft,
+    TransactionInput,
+)
+from ..crypto import CryptoError, decrypt_json, encrypt_bytes, encrypt_json
+from ..db import as_utc, utcnow
+from ..deps import SyncAuthContext
+from ..errors import ApiError
+from ..intelligence.base import (
+    ISSUE_DUPLICATE_EXISTING,
+    IntelligenceFailure,
+    IntelligenceProvider,
+    assert_one_result_per_row,
+)
+from ..security import new_token, token_fingerprint
+from ..sync_schemas import (
+    AgentConnectorConfig,
+    AgentFileIngestResult,
+    AgentHeartbeatInput,
+    AgentHeartbeatOutput,
+    AgentPendingRun,
+    AgentRecordsIngestInput,
+    AgentRecordsIngestResult,
+    AgentRunUpdateInput,
+    SyncConnectorItem,
+    SyncConnectorList,
+    SyncConnectorPatch,
+    SyncConnectorStatus,
+    SyncRunCreateInput,
+    SyncRunItem,
+    SyncRunList,
+    SyncRunStatus,
+    SyncTokenCreated,
+    SyncTokenItem,
+    SyncTokenList,
+    SyncTriggerType,
+)
+from . import imports
+from .dedupe import CST, month_index
+
+logger = logging.getLogger("app.services.sync")
+
+SYNC_TOKEN_PREFIX = "mbl_sync_"
+AGENT_ONLINE_TTL_SECONDS = 90
+_ACTIVE_RUN_LOCK_MINUTES = 15
+
+_DEFAULT_CRONS = {
+    Source.alipay.value: "0 10 1 * *",
+    Source.wechat.value: "*/5 * * * *",
+}
+
+_ACTIVE_RUN_STATUSES = {
+    SyncRunStatus.queued.value,
+    SyncRunStatus.waiting_login.value,
+    SyncRunStatus.running.value,
+}
+
+_TERMINAL_RUN_STATUSES = {
+    SyncRunStatus.completed.value,
+    SyncRunStatus.needs_review.value,
+    SyncRunStatus.failed.value,
+}
+
+
+# ---------------------------------------------------------------- 辅助函数
+
+
+def _not_found(message: str = "资源不存在") -> ApiError:
+    return ApiError("RESOURCE_NOT_FOUND", 404, message, ErrorDetails())
+
+
+def _is_recent(ts, ttl_seconds: int = AGENT_ONLINE_TTL_SECONDS) -> bool:  # noqa: ANN001
+    utc_ts = as_utc(ts)
+    if utc_ts is None:
+        return False
+    return (utcnow() - utc_ts).total_seconds() <= ttl_seconds
+
+
+def _decode_detail(key: str, encrypted_detail: str | None) -> tuple[str | None, str | None]:
+    if not encrypted_detail:
+        return None, None
+    try:
+        data = decrypt_json(key, encrypted_detail)
+        if not isinstance(data, dict):
+            return None, None
+        return data.get("error_code"), data.get("message")
+    except CryptoError:
+        return None, None
+
+
+def _encode_detail(key: str, error_code: str | None, message: str | None) -> str | None:
+    if not error_code and not message:
+        return None
+    return encrypt_json(key, {"error_code": error_code, "message": message})
+
+
+def _to_token_item(row: models.SyncToken) -> SyncTokenItem:
+    exp = as_utc(row.expires_at)
+    expired = exp is not None and exp <= utcnow()
+    online = row.revoked_at is None and not expired and _is_recent(row.last_seen_at)
+    return SyncTokenItem(
+        id=row.id,
+        name=row.name,
+        token_prefix=row.token_prefix,
+        created_at=as_utc(row.created_at),
+        expires_at=exp,
+        last_seen_at=as_utc(row.last_seen_at),
+        revoked_at=as_utc(row.revoked_at),
+        expired=expired,
+        online=online,
+    )
+
+
+def _to_run_item(row: models.SyncRun, key: str) -> SyncRunItem:
+    error_code, message = _decode_detail(key, row.encrypted_detail)
+    return SyncRunItem(
+        id=row.id,
+        source=Source(row.source),
+        trigger_type=SyncTriggerType(row.trigger_type),
+        target_month=row.target_month,
+        status=SyncRunStatus(row.status),
+        import_batch_id=row.import_batch_id,
+        fetched_count=row.fetched_count,
+        imported_count=row.imported_count,
+        skipped_duplicate_count=row.skipped_duplicate_count,
+        needs_review_count=row.needs_review_count,
+        error_code=error_code,
+        message=message,
+        created_at=as_utc(row.created_at),
+        started_at=as_utc(row.started_at),
+        finished_at=as_utc(row.finished_at),
+    )
+
+
+# ---------------------------------------------------------------- 令牌管理
+
+
+def create_token(
+    db: Session,
+    user_id: str,
+    name: str,
+    *,
+    expires_in_days: int | None = None,
+) -> SyncTokenCreated:
+    cleaned = name.strip()
+    if not cleaned:
+        raise ApiError(
+            "VALIDATION_ERROR",
+            422,
+            "设备名称不能为空",
+            ErrorDetails(
+                fields=[FieldError(field="name", row_id=None, code="NAME_REQUIRED", message="设备名称不能为空")]
+            ),
+        )
+    now = utcnow()
+    expires_at = (
+        now + timedelta(days=expires_in_days) if expires_in_days is not None else None
+    )
+    plain = f"{SYNC_TOKEN_PREFIX}{new_token()}"
+    row = models.SyncToken(
+        id=str(uuid.uuid4()),
+        user_id=user_id,
+        name=cleaned,
+        token_prefix=plain[:16],
+        token_hash=token_fingerprint(plain),
+        created_at=now,
+        expires_at=expires_at,
+    )
+    db.add(row)
+    db.commit()
+    return SyncTokenCreated(
+        id=row.id,
+        name=row.name,
+        token_prefix=row.token_prefix,
+        plain_token=plain,
+        created_at=as_utc(row.created_at),
+        expires_at=as_utc(row.expires_at),
+        last_seen_at=None,
+        revoked_at=None,
+        expired=False,
+        online=False,
+    )
+
+
+def list_tokens(db: Session, user_id: str) -> SyncTokenList:
+    rows = db.scalars(
+        select(models.SyncToken)
+        .where(models.SyncToken.user_id == user_id)
+        .order_by(models.SyncToken.created_at.desc())
+    ).all()
+    return SyncTokenList(items=[_to_token_item(row) for row in rows])
+
+
+def revoke_token(db: Session, user_id: str, token_id: str) -> None:
+    row = db.get(models.SyncToken, token_id)
+    if row is None or row.user_id != user_id:
+        raise _not_found("同步令牌不存在")
+    if row.revoked_at is None:
+        row.revoked_at = utcnow()
+        db.commit()
+
+
+# ---------------------------------------------------------------- 连接器管理
+
+
+def ensure_connectors(db: Session, user_id: str) -> dict[str, models.SyncConnector]:
+    existing = db.scalars(
+        select(models.SyncConnector).where(models.SyncConnector.user_id == user_id)
+    ).all()
+    by_source = {row.source: row for row in existing}
+    changed = False
+    for source in (Source.alipay.value, Source.wechat.value):
+        if source not in by_source:
+            row = models.SyncConnector(
+                id=str(uuid.uuid4()),
+                user_id=user_id,
+                source=source,
+                enabled=True,
+                auto_confirm=True,
+                schedule_cron=_DEFAULT_CRONS[source],
+                agent_status=SyncConnectorStatus.offline.value,
+                updated_at=utcnow(),
+            )
+            db.add(row)
+            by_source[source] = row
+            changed = True
+    if changed:
+        db.commit()
+    return by_source
+
+
+def _agent_presence(db: Session, user_id: str) -> tuple[bool, object]:
+    now = utcnow()
+    tokens = db.scalars(
+        select(models.SyncToken).where(
+            models.SyncToken.user_id == user_id,
+            models.SyncToken.revoked_at.is_(None),
+        )
+    ).all()
+    last_seen = None
+    for tok in tokens:
+        exp = as_utc(tok.expires_at)
+        if exp is not None and exp <= now:
+            continue
+        ts = as_utc(tok.last_seen_at)
+        if ts is not None and (last_seen is None or ts > last_seen):
+            last_seen = ts
+    return _is_recent(last_seen), last_seen
+
+
+def list_connectors(db: Session, user_id: str) -> SyncConnectorList:
+    by_source = ensure_connectors(db, user_id)
+    agent_online, last_seen = _agent_presence(db, user_id)
+    items: list[SyncConnectorItem] = []
+    for source in (Source.alipay, Source.wechat):
+        row = by_source[source.value]
+        effective_status = (
+            SyncConnectorStatus(row.agent_status)
+            if agent_online
+            else SyncConnectorStatus.offline
+        )
+        items.append(
+            SyncConnectorItem(
+                source=source,
+                enabled=row.enabled,
+                auto_confirm=row.auto_confirm,
+                schedule_cron=row.schedule_cron,
+                agent_status=effective_status,
+                last_synced_month=row.last_synced_month,
+                last_synced_at=as_utc(row.last_synced_at),
+            )
+        )
+    return SyncConnectorList(
+        agent_online=agent_online,
+        agent_last_seen_at=last_seen,
+        items=items,
+    )
+
+
+def patch_connector(
+    db: Session, user_id: str, source: Source, payload: SyncConnectorPatch
+) -> SyncConnectorItem:
+    by_source = ensure_connectors(db, user_id)
+    row = by_source[source.value]
+    if payload.enabled is not None:
+        row.enabled = payload.enabled
+    if payload.auto_confirm is not None:
+        row.auto_confirm = payload.auto_confirm
+    if payload.schedule_cron is not None:
+        row.schedule_cron = payload.schedule_cron.strip()
+    row.updated_at = utcnow()
+    db.commit()
+
+    agent_online, _ = _agent_presence(db, user_id)
+    effective_status = (
+        SyncConnectorStatus(row.agent_status)
+        if agent_online
+        else SyncConnectorStatus.offline
+    )
+    return SyncConnectorItem(
+        source=source,
+        enabled=row.enabled,
+        auto_confirm=row.auto_confirm,
+        schedule_cron=row.schedule_cron,
+        agent_status=effective_status,
+        last_synced_month=row.last_synced_month,
+        last_synced_at=as_utc(row.last_synced_at),
+    )
+
+
+# ---------------------------------------------------------------- Web 同步任务管理
+
+
+def create_run(
+    db: Session, user_id: str, payload: SyncRunCreateInput, key: str
+) -> SyncRunItem:
+    ensure_connectors(db, user_id)
+    cutoff = utcnow() - timedelta(minutes=_ACTIVE_RUN_LOCK_MINUTES)
+    existing = db.scalars(
+        select(models.SyncRun).where(
+            models.SyncRun.user_id == user_id,
+            models.SyncRun.source == payload.source.value,
+            models.SyncRun.status.in_(_ACTIVE_RUN_STATUSES),
+        )
+    ).all()
+    for row in existing:
+        if row.target_month == payload.target_month and as_utc(row.created_at) >= cutoff:
+            raise ApiError(
+                "SYNC_RUN_IN_PROGRESS",
+                409,
+                "该平台已有正在进行的同步任务，请稍候查看结果",
+                ErrorDetails(),
+            )
+
+    run = models.SyncRun(
+        id=str(uuid.uuid4()),
+        user_id=user_id,
+        source=payload.source.value,
+        trigger_type=SyncTriggerType.manual.value,
+        target_month=payload.target_month,
+        status=SyncRunStatus.queued.value,
+        created_at=utcnow(),
+    )
+    db.add(run)
+    db.commit()
+    return _to_run_item(run, key)
+
+
+def list_runs(
+    db: Session,
+    user_id: str,
+    key: str,
+    *,
+    source: Source | None = None,
+    status: SyncRunStatus | None = None,
+    limit: int = 20,
+) -> SyncRunList:
+    stmt = select(models.SyncRun).where(models.SyncRun.user_id == user_id)
+    if source is not None:
+        stmt = stmt.where(models.SyncRun.source == source.value)
+    if status is not None:
+        stmt = stmt.where(models.SyncRun.status == status.value)
+    stmt = stmt.order_by(models.SyncRun.created_at.desc()).limit(max(1, min(limit, 100)))
+    rows = db.scalars(stmt).all()
+    return SyncRunList(items=[_to_run_item(row, key) for row in rows])
+
+
+def get_run(db: Session, user_id: str, run_id: str, key: str) -> SyncRunItem:
+    row = db.get(models.SyncRun, run_id)
+    if row is None or row.user_id != user_id:
+        raise _not_found("同步任务不存在")
+    return _to_run_item(row, key)
+
+
+# ---------------------------------------------------------------- Agent 心跳与状态回报
+
+
+def agent_heartbeat(
+    db: Session, auth: SyncAuthContext, payload: AgentHeartbeatInput
+) -> AgentHeartbeatOutput:
+    now = utcnow()
+    auth.token.last_seen_at = now
+    by_source = ensure_connectors(db, auth.user.id)
+
+    for src, report in payload.connectors.items():
+        connector = by_source[src.value]
+        connector.agent_status = report.status.value
+        connector.updated_at = now
+
+    queued_runs = db.scalars(
+        select(models.SyncRun)
+        .where(
+            models.SyncRun.user_id == auth.user.id,
+            models.SyncRun.status == SyncRunStatus.queued.value,
+        )
+        .order_by(models.SyncRun.created_at.asc())
+        .limit(10)
+    ).all()
+
+    pending: list[AgentPendingRun] = []
+    for run in queued_runs:
+        connector = by_source[run.source]
+        if not connector.enabled:
+            continue
+        run.status = SyncRunStatus.running.value
+        run.token_id = auth.token.id
+        run.started_at = now
+        pending.append(
+            AgentPendingRun(
+                run_id=run.id,
+                source=Source(run.source),
+                target_month=run.target_month,
+                auto_confirm=connector.auto_confirm,
+            )
+        )
+
+    db.commit()
+
+    configs = {
+        Source(src): AgentConnectorConfig(
+            enabled=row.enabled,
+            auto_confirm=row.auto_confirm,
+            schedule_cron=row.schedule_cron,
+        )
+        for src, row in by_source.items()
+    }
+    return AgentHeartbeatOutput(
+        server_time=now,
+        pending_runs=pending,
+        connector_configs=configs,
+    )
+
+
+def agent_update_run(
+    db: Session,
+    auth: SyncAuthContext,
+    run_id: str,
+    payload: AgentRunUpdateInput,
+    key: str,
+) -> SyncRunItem:
+    run = db.get(models.SyncRun, run_id)
+    if run is None or run.user_id != auth.user.id:
+        raise _not_found("同步任务不存在")
+
+    now = utcnow()
+    run.status = payload.status.value
+    run.token_id = auth.token.id
+    if run.started_at is None and payload.status.value in {
+        SyncRunStatus.running.value,
+        SyncRunStatus.waiting_login.value,
+    }:
+        run.started_at = now
+    if payload.status.value in _TERMINAL_RUN_STATUSES:
+        run.finished_at = now
+    if payload.error_code is not None or payload.message is not None:
+        run.encrypted_detail = _encode_detail(key, payload.error_code, payload.message)
+
+    by_source = ensure_connectors(db, auth.user.id)
+    connector = by_source[run.source]
+    if payload.status == SyncRunStatus.waiting_login:
+        connector.agent_status = SyncConnectorStatus.waiting_login.value
+    elif payload.status in {SyncRunStatus.running, SyncRunStatus.completed}:
+        connector.agent_status = SyncConnectorStatus.online.value
+    connector.updated_at = now
+
+    db.commit()
+    return _to_run_item(run, key)
+
+
+# ---------------------------------------------------------------- Safe Auto-Confirm 核心逻辑
+
+
+def _blocking_draft_issues(draft: TransactionDraft) -> list[Issue]:
+    """返回会阻止自动入账的行级问题（已精确去重跳过的不算阻塞）。"""
+    return [
+        issue
+        for issue in draft.issues
+        if not (
+            draft.duplicate_status == "duplicate"
+            and issue.code == ISSUE_DUPLICATE_EXISTING
+        )
+    ]
+
+
+def _can_auto_confirm_drafts(
+    drafts: list[TransactionDraft],
+    *,
+    has_duplicate_file: bool,
+    auto_confirm: bool,
+) -> tuple[bool, list[TransactionDraft], list[TransactionDraft], str]:
+    """判断是否满足 Safe Auto-Confirm 准入条件。
+
+    返回：(是否允许自动确认, 待新增的 clean 行, 精确重复行, 阻塞原因)。
+    """
+    if not auto_confirm:
+        return False, [], [], "用户已关闭自动入账，已生成待确认批次"
+    if has_duplicate_file:
+        return False, [], [], "检测到此前已上传过完全相同的账单文件，已转待复核"
+    if not drafts:
+        return False, [], [], "账单内未解析出有效交易行，已转待复核"
+
+    clean: list[TransactionDraft] = []
+    exact_dups: list[TransactionDraft] = []
+    for draft in drafts:
+        if draft.duplicate_status == "suspected":
+            return False, [], [], "检测到疑似重复交易，已转人工复核"
+        if draft.duplicate_status == "duplicate":
+            exact_dups.append(draft)
+            continue
+        if _blocking_draft_issues(draft):
+            return False, [], [], "存在字段缺失或解析异常行，已转人工复核"
+        if (
+            draft.occurred_at is None
+            or draft.occurred_at.tzinfo is None
+            or draft.amount_fen is None
+            or draft.amount_fen < 1
+            or draft.flow_type is None
+            or not (draft.merchant or "").strip()
+            or draft.category is None
+        ):
+            return False, [], [], "部分交易缺少必填字段，已转人工复核"
+        clean.append(draft)
+
+    return True, clean, exact_dups, ""
+
+
+def _build_confirm_input(batch: models.ImportBatch, clean_drafts: list[TransactionDraft]) -> ConfirmInput:
+    rows = [
+        ConfirmRow(
+            row_id=draft.row_id,
+            transaction=TransactionInput(
+                source_transaction_id=draft.source_transaction_id,
+                occurred_at=draft.occurred_at,  # type: ignore[arg-type]
+                amount_fen=draft.amount_fen,  # type: ignore[arg-type]
+                currency="CNY",
+                flow_type=draft.flow_type,  # type: ignore[arg-type]
+                merchant=draft.merchant,
+                description=draft.description,
+                category=draft.category or Category.pending,
+            ),
+            allow_suspected_duplicate=False,
+        )
+        for draft in clean_drafts
+    ]
+    return ConfirmInput(
+        request_id=f"autosync-{batch.id}",
+        expected_version=batch.version,
+        rows=rows,
+    )
+
+
+def _update_connector_cursor(
+    db: Session,
+    user_id: str,
+    source: str,
+    target_month: str | None,
+    drafts: list[TransactionDraft],
+) -> None:
+    by_source = ensure_connectors(db, user_id)
+    connector = by_source[source]
+    now = utcnow()
+    connector.last_synced_at = now
+    months = [
+        month_index(draft.occurred_at)
+        for draft in drafts
+        if draft.occurred_at is not None
+    ]
+    best_month = target_month or (max(months) if months else None)
+    if best_month and (
+        connector.last_synced_month is None or best_month >= connector.last_synced_month
+    ):
+        connector.last_synced_month = best_month
+    connector.updated_at = now
+
+
+def finalize_sync_batch(
+    db: Session,
+    batch: models.ImportBatch,
+    settings: Settings,
+) -> None:
+    """在 ImportWorker 处理完批次后，若该批次来自自动同步则执行 Safe Auto-Confirm 并回写 SyncRun。"""
+    run = db.scalar(
+        select(models.SyncRun).where(models.SyncRun.import_batch_id == batch.id)
+    )
+    if run is None:
+        return
+
+    key = settings.data_encryption_key
+    now = utcnow()
+
+    if batch.status == imports.STATUS_FAILED:
+        _, issues = imports.load_drafts(batch, key)
+        err_code = issues[0].code if issues else "BATCH_FAILED"
+        err_msg = issues[0].message if issues else "账单解析失败"
+        run.status = SyncRunStatus.failed.value
+        run.finished_at = now
+        run.encrypted_detail = _encode_detail(key, err_code, err_msg)
+        db.commit()
+        return
+
+    if batch.status != imports.STATUS_PENDING_REVIEW:
+        return
+
+    contract_batch = imports.to_contract(batch, key, db=db)
+    drafts = contract_batch.rows
+    run.fetched_count = len(drafts)
+
+    allowed, clean, exact_dups, reason = _can_auto_confirm_drafts(
+        drafts,
+        has_duplicate_file=contract_batch.duplicate_match is not None,
+        auto_confirm=bool(run.auto_confirm),
+    )
+
+    if not allowed:
+        run.status = SyncRunStatus.needs_review.value
+        run.needs_review_count = len(drafts)
+        run.finished_at = now
+        run.encrypted_detail = _encode_detail(key, "NEEDS_REVIEW", reason)
+        db.commit()
+        return
+
+    if not clean:
+        # 全部行均为已入账的精确重复：直接标记完成，跳过 0 条新增
+        batch.status = imports.STATUS_COMPLETED
+        batch.version += 1
+        batch.updated_at = now
+        run.status = SyncRunStatus.completed.value
+        run.imported_count = 0
+        run.skipped_duplicate_count = len(exact_dups)
+        run.needs_review_count = 0
+        run.finished_at = now
+        run.encrypted_detail = _encode_detail(
+            key, None, f"账单中的 {len(exact_dups)} 笔交易此前均已入账，本次自动跳过"
+        )
+        _update_connector_cursor(db, run.user_id, run.source, run.target_month, drafts)
+        db.commit()
+        return
+
+    confirm_payload = _build_confirm_input(batch, clean)
+    try:
+        result = imports.confirm_batch(db, batch, confirm_payload, settings)
+    except ApiError as exc:
+        run.status = SyncRunStatus.needs_review.value
+        run.needs_review_count = len(clean)
+        run.finished_at = now
+        run.encrypted_detail = _encode_detail(key, exc.code, exc.message)
+        db.commit()
+        return
+
+    run.status = SyncRunStatus.completed.value
+    run.imported_count = result.created_count
+    run.skipped_duplicate_count = result.duplicate_count + len(exact_dups)
+    run.needs_review_count = 0
+    run.finished_at = now
+    run.encrypted_detail = _encode_detail(
+        key,
+        None,
+        f"自动入账完成：新增 {result.created_count} 笔，跳过重复 {run.skipped_duplicate_count} 笔",
+    )
+    _update_connector_cursor(db, run.user_id, run.source, run.target_month, drafts)
+    db.commit()
+
+
+# ---------------------------------------------------------------- Agent 投递通道
+
+
+def _require_idempotency_key(raw: str | None) -> str:
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        raise ApiError(
+            "IDEMPOTENCY_KEY_REQUIRED",
+            422,
+            "自动投递接口必须提供 Idempotency-Key 请求头",
+            ErrorDetails(
+                fields=[
+                    FieldError(
+                        field="Idempotency-Key",
+                        row_id=None,
+                        code="IDEMPOTENCY_KEY_REQUIRED",
+                        message="缺少 Idempotency-Key 请求头",
+                    )
+                ]
+            ),
+        )
+    return cleaned[:128]
+
+
+def agent_ingest_file(
+    db: Session,
+    auth: SyncAuthContext,
+    *,
+    source: Source,
+    target_month: str | None,
+    run_id: str | None,
+    auto_confirm: bool | None,
+    idempotency_key: str | None,
+    filename: str | None,
+    file_stream,  # noqa: ANN001
+    settings: Settings,
+) -> AgentFileIngestResult:
+    idem = _require_idempotency_key(idempotency_key)
+    existing_run = db.scalar(
+        select(models.SyncRun).where(
+            models.SyncRun.user_id == auth.user.id,
+            models.SyncRun.idempotency_key == idem,
+        )
+    )
+    if existing_run is not None and existing_run.import_batch_id:
+        batch = db.get(models.ImportBatch, existing_run.import_batch_id)
+        return AgentFileIngestResult(
+            run_id=existing_run.id,
+            batch_id=existing_run.import_batch_id,
+            batch_status=batch.status if batch is not None else imports.STATUS_UPLOADED,
+            run_status=SyncRunStatus(existing_run.status),
+            poll_url=f"/api/sync/runs/{existing_run.id}",
+        )
+
+    target = imports.resolve_target(IngestionMethod.file, filename, settings)
+    data = imports.read_limited(file_stream, target)
+    imports.check_content(target, data)
+
+    by_source = ensure_connectors(db, auth.user.id)
+    connector = by_source[source.value]
+    effective_auto_confirm = (
+        connector.auto_confirm if auto_confirm is None else bool(auto_confirm)
+    )
+
+    now = utcnow()
+    if run_id:
+        run = db.get(models.SyncRun, run_id)
+        if run is None or run.user_id != auth.user.id:
+            raise _not_found("同步任务不存在")
+        run.token_id = auth.token.id
+        run.idempotency_key = idem
+        run.auto_confirm = effective_auto_confirm
+        if target_month:
+            run.target_month = target_month
+        if run.started_at is None:
+            run.started_at = now
+        run.status = SyncRunStatus.running.value
+    else:
+        run = models.SyncRun(
+            id=str(uuid.uuid4()),
+            user_id=auth.user.id,
+            token_id=auth.token.id,
+            source=source.value,
+            trigger_type=SyncTriggerType.schedule.value,
+            target_month=target_month,
+            status=SyncRunStatus.running.value,
+            auto_confirm=effective_auto_confirm,
+            idempotency_key=idem,
+            created_at=now,
+            started_at=now,
+        )
+        db.add(run)
+        db.flush()
+
+    batch = imports.create_batch(
+        db,
+        user_id=auth.user.id,
+        source=source,
+        method=IngestionMethod.file,
+        target=target,
+        data=data,
+        settings=settings,
+    )
+    run.import_batch_id = batch.id
+    db.commit()
+
+    return AgentFileIngestResult(
+        run_id=run.id,
+        batch_id=batch.id,
+        batch_status=batch.status,
+        run_status=SyncRunStatus(run.status),
+        poll_url=f"/api/sync/runs/{run.id}",
+    )
+
+
+def agent_ingest_records(
+    db: Session,
+    auth: SyncAuthContext,
+    payload: AgentRecordsIngestInput,
+    *,
+    idempotency_key: str | None,
+    provider: IntelligenceProvider,
+    settings: Settings,
+) -> AgentRecordsIngestResult:
+    """PC 微信支付通知卡片等结构化流水的批量投递、分类、判重与安全自动入账。"""
+    idem = _require_idempotency_key(idempotency_key)
+    existing_run = db.scalar(
+        select(models.SyncRun).where(
+            models.SyncRun.user_id == auth.user.id,
+            models.SyncRun.idempotency_key == idem,
+        )
+    )
+    if existing_run is not None:
+        return AgentRecordsIngestResult(
+            run_id=existing_run.id,
+            batch_id=existing_run.import_batch_id,
+            status=SyncRunStatus(existing_run.status),
+            fetched_count=existing_run.fetched_count,
+            imported_count=existing_run.imported_count,
+            skipped_duplicate_count=existing_run.skipped_duplicate_count,
+            needs_review_count=existing_run.needs_review_count,
+        )
+
+    key = settings.data_encryption_key
+    now = utcnow()
+    by_source = ensure_connectors(db, auth.user.id)
+    connector = by_source[payload.source.value]
+    effective_auto_confirm = (
+        connector.auto_confirm
+        if payload.auto_confirm is None
+        else bool(payload.auto_confirm)
+    )
+
+    if payload.run_id:
+        run = db.get(models.SyncRun, payload.run_id)
+        if run is None or run.user_id != auth.user.id:
+            raise _not_found("同步任务不存在")
+        run.token_id = auth.token.id
+        run.idempotency_key = idem
+        if run.started_at is None:
+            run.started_at = now
+    else:
+        run = models.SyncRun(
+            id=str(uuid.uuid4()),
+            user_id=auth.user.id,
+            token_id=auth.token.id,
+            source=payload.source.value,
+            trigger_type=payload.trigger_type.value,
+            target_month=payload.target_month,
+            status=SyncRunStatus.running.value,
+            idempotency_key=idem,
+            created_at=now,
+            started_at=now,
+        )
+        db.add(run)
+        db.flush()
+
+    # 1) 构造标准化草稿列表
+    drafts: list[TransactionDraft] = []
+    for index, item in enumerate(payload.records, start=1):
+        occ = item.occurred_at
+        if occ.tzinfo is None:
+            occ = occ.replace(tzinfo=CST)
+        drafts.append(
+            TransactionDraft(
+                row_id=f"sync-{index}-{item.external_event_id[:24]}",
+                source_transaction_id=item.source_transaction_id,
+                occurred_at=occ,
+                amount_fen=item.amount_fen,
+                currency="CNY",
+                flow_type=item.flow_type,
+                merchant=item.merchant.strip(),
+                description=item.description.strip(),
+                category=Category.pending,
+                classification_source=ClassificationSource.pending,
+                classification_reason="",
+                duplicate_status="unique",
+                issues=[],
+            )
+        )
+
+    issues: list[Issue] = []
+
+    # 2) 走现有规则/AI 智能分类
+    rules = imports.load_rules(db, auth.user.id, payload.source.value, key)
+    try:
+        use_llm = bool(settings.deepseek_api_key and provider.name != "fallback-rules")
+        results = provider.classify_transactions(drafts, rules, use_llm=use_llm)
+        assert_one_result_per_row(drafts, results)
+    except IntelligenceFailure as exc:
+        issues.append(Issue(row_id=None, field="category", code=exc.code, message=exc.message))
+    else:
+        by_row = {res.row_id: res for res in results}
+        drafts = [
+            draft.model_copy(
+                update={
+                    "category": by_row[draft.row_id].category,
+                    "classification_source": by_row[draft.row_id].classification_source,
+                    "classification_reason": by_row[draft.row_id].classification_reason,
+                    "issues": list(draft.issues) + list(by_row[draft.row_id].issues),
+                }
+            )
+            for draft in drafts
+        ]
+        for res in results:
+            issues.extend(res.issues)
+
+    # 3) 走现有精确 + 容错跨通道判重
+    drafts = imports.mark_duplicates(
+        db,
+        user_id=auth.user.id,
+        source=payload.source.value,
+        drafts=drafts,
+        key=key,
+        issues=issues,
+    )
+
+    # 4) 建审计批次（保留原始卡片 JSON 密文，完整可追溯）
+    raw_evidence = json.dumps(
+        [item.model_dump(mode="json") for item in payload.records],
+        ensure_ascii=False,
+    ).encode("utf-8")
+    batch_name = f"{payload.source.value}_autosync_{now.strftime('%Y%m%d_%H%M%S')}.json"
+    batch = models.ImportBatch(
+        id=str(uuid.uuid4()),
+        user_id=auth.user.id,
+        source=payload.source.value,
+        ingestion_method=IngestionMethod.file.value,
+        status=imports.STATUS_PENDING_REVIEW,
+        version=1,
+        progress_current=len(drafts),
+        progress_total=len(drafts),
+        created_at=now,
+        updated_at=now,
+        started_at=now,
+        expires_at=now + timedelta(hours=settings.batch_draft_ttl_hours),
+        encrypted_filename=encrypt_json(
+            key,
+            {
+                "name": batch_name,
+                "media_type": "application/json",
+                "file_digest": None,
+                "visual_fp": None,
+                "duplicate_match": None,
+            },
+        ),
+        encrypted_original=encrypt_bytes(key, raw_evidence),
+        encrypted_rows=encrypt_json(
+            key,
+            {
+                "rows": [draft.model_dump(mode="json") for draft in drafts],
+                "issues": [issue.model_dump(mode="json") for issue in issues],
+            },
+        ),
+        encrypted_issues=None,
+    )
+    db.add(batch)
+    db.flush()
+    run.auto_confirm = effective_auto_confirm
+    run.import_batch_id = batch.id
+    run.fetched_count = len(drafts)
+
+    # 5) 评估 Safe Auto-Confirm
+    allowed, clean, exact_dups, reason = _can_auto_confirm_drafts(
+        drafts,
+        has_duplicate_file=False,
+        auto_confirm=effective_auto_confirm,
+    )
+
+    if not allowed:
+        run.status = SyncRunStatus.needs_review.value
+        run.needs_review_count = len(drafts)
+        run.finished_at = now
+        run.encrypted_detail = _encode_detail(key, "NEEDS_REVIEW", reason)
+        db.commit()
+    elif not clean:
+        batch.status = imports.STATUS_COMPLETED
+        batch.version += 1
+        batch.updated_at = now
+        run.status = SyncRunStatus.completed.value
+        run.imported_count = 0
+        run.skipped_duplicate_count = len(exact_dups)
+        run.needs_review_count = 0
+        run.finished_at = now
+        run.encrypted_detail = _encode_detail(
+            key, None, f"{len(exact_dups)} 笔微信流水均已入账，本次自动跳过"
+        )
+        _update_connector_cursor(db, run.user_id, run.source, run.target_month, drafts)
+        db.commit()
+    else:
+        db.commit()
+        confirm_payload = _build_confirm_input(batch, clean)
+        result = imports.confirm_batch(db, batch, confirm_payload, settings)
+        run.status = SyncRunStatus.completed.value
+        run.imported_count = result.created_count
+        run.skipped_duplicate_count = result.duplicate_count + len(exact_dups)
+        run.needs_review_count = 0
+        run.finished_at = utcnow()
+        run.encrypted_detail = _encode_detail(
+            key,
+            None,
+            f"自动入账完成：新增 {result.created_count} 笔，跳过重复 {run.skipped_duplicate_count} 笔",
+        )
+        _update_connector_cursor(db, run.user_id, run.source, run.target_month, drafts)
+        db.commit()
+
+    return AgentRecordsIngestResult(
+        run_id=run.id,
+        batch_id=batch.id,
+        status=SyncRunStatus(run.status),
+        fetched_count=run.fetched_count,
+        imported_count=run.imported_count,
+        skipped_duplicate_count=run.skipped_duplicate_count,
+        needs_review_count=run.needs_review_count,
+    )

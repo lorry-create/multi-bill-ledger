@@ -1,0 +1,260 @@
+"""同步编排器与定时任务调度：负责心跳认领、支付宝月度同步、微信定期采集与收件箱监听。"""
+
+from __future__ import annotations
+
+import logging
+import threading
+from pathlib import Path
+from typing import Any
+
+from .api_client import SyncApiClient, SyncApiError
+from .collectors.alipay_playwright import AlipayPlaywrightCollector, previous_month
+from .collectors.inbox_watchdog import InboxWatcher
+from .collectors.wechat_pc_uia import WeChatPcUiaCollector
+from .config import AgentConfig
+from .notifier import notify
+from .utils.fingerprint import LocalFingerprintStore
+
+logger = logging.getLogger("bill_sync_agent.scheduler")
+
+
+class SyncEngine:
+    """核心同步运行时，既可供托盘模式后台运行，也可供 CLI 单次触发。"""
+
+    def __init__(self, config: AgentConfig, api_client: SyncApiClient) -> None:
+        self._config = config
+        self._api = api_client
+        self._store = LocalFingerprintStore(config.cache_db_path)
+        self._alipay = AlipayPlaywrightCollector(
+            profile_dir=config.browser_profile_dir,
+            download_dir=config.download_dir,
+            login_timeout_seconds=config.alipay_login_timeout_seconds,
+        )
+        self._wechat = WeChatPcUiaCollector()
+        self._inbox = InboxWatcher(
+            config.inbox_dir,
+            self._store,
+            on_bill_file=self._handle_inbox_file,
+        )
+        self._stop = threading.Event()
+        self._sync_lock = threading.Lock()
+        self._scheduler = None
+        self._hb_thread: threading.Thread | None = None
+
+    # ---------------------------------------------------------------- 单次同步动作
+
+    def run_alipay_sync(
+        self,
+        *,
+        target_month: str | None = None,
+        run_id: str | None = None,
+        auto_confirm: bool | None = None,
+    ) -> dict[str, Any]:
+        month = target_month or previous_month()
+        with self._sync_lock:
+            def _on_wait(msg: str) -> None:
+                notify("需要扫码登录支付宝", msg)
+                if run_id:
+                    try:
+                        self._api.update_run(run_id, status="waiting_login", message=msg)
+                    except SyncApiError:
+                        pass
+
+            result = self._alipay.collect(target_month=month, on_waiting_login=_on_wait)
+            if result.error_code:
+                notify("支付宝自动同步失败", result.error_message or result.error_code)
+                if run_id:
+                    try:
+                        self._api.update_run(
+                            run_id,
+                            status="failed",
+                            error_code=result.error_code,
+                            message=result.error_message,
+                        )
+                    except SyncApiError:
+                        pass
+                return {"status": "failed", "error_code": result.error_code, "message": result.error_message}
+
+            last_resp: dict[str, Any] = {}
+            for bill_path in result.files:
+                resp = self._api.ingest_file(
+                    source="alipay",
+                    file_path=bill_path,
+                    target_month=month,
+                    run_id=run_id,
+                    auto_confirm=auto_confirm,
+                )
+                last_resp = self._api.wait_for_run(resp["run_id"], timeout=60.0)
+                self._notify_run_result("支付宝", month, last_resp)
+            return last_resp
+
+    def run_wechat_sync(
+        self,
+        *,
+        target_month: str | None = None,
+        run_id: str | None = None,
+        auto_confirm: bool | None = None,
+        trigger_type: str = "realtime",
+    ) -> dict[str, Any]:
+        with self._sync_lock:
+            result = self._wechat.collect(target_month=target_month)
+            if result.error_code:
+                if run_id:
+                    try:
+                        status = (
+                            "waiting_login"
+                            if result.error_code == "WECHAT_NOT_LOGGED_IN"
+                            else "failed"
+                        )
+                        self._api.update_run(
+                            run_id,
+                            status=status,
+                            error_code=result.error_code,
+                            message=result.error_message,
+                        )
+                    except SyncApiError:
+                        pass
+                return {"status": "failed", "error_code": result.error_code, "message": result.error_message}
+
+            fresh_records = [
+                rec
+                for rec in result.records
+                if not self._store.is_seen("wechat", rec.external_event_id)
+            ]
+            if not fresh_records:
+                if run_id:
+                    try:
+                        self._api.update_run(
+                            run_id,
+                            status="completed",
+                            message="PC 微信「微信支付」暂无新的未同步账单卡片",
+                        )
+                    except SyncApiError:
+                        pass
+                return {"status": "completed", "fetched_count": 0, "imported_count": 0}
+
+            resp = self._api.ingest_records(
+                source="wechat",
+                records=[rec.to_payload() for rec in fresh_records],
+                trigger_type=trigger_type,
+                target_month=target_month,
+                run_id=run_id,
+                auto_confirm=auto_confirm,
+            )
+            self._store.mark_seen(
+                "wechat", [rec.external_event_id for rec in fresh_records]
+            )
+            self._notify_run_result("微信支付", target_month or "近期", resp)
+            return resp
+
+    def _handle_inbox_file(self, source: str, file_path: Path) -> None:
+        logger.info("收件箱检测到新账单：source=%s file=%s", source, file_path.name)
+        resp = self._api.ingest_file(source=source, file_path=file_path)
+        final = self._api.wait_for_run(resp["run_id"], timeout=60.0)
+        label = "支付宝" if source == "alipay" else "微信"
+        self._notify_run_result(label, file_path.name, final)
+
+    def _notify_run_result(self, platform: str, scope: str, run_info: dict[str, Any]) -> None:
+        status = run_info.get("status")
+        if status == "completed":
+            imported = run_info.get("imported_count", 0)
+            skipped = run_info.get("skipped_duplicate_count", 0)
+            if imported > 0:
+                notify(
+                    f"{platform}自动入账成功",
+                    f"{scope} 新增 {imported} 笔（跳过重复 {skipped} 笔）",
+                    launch_url=f"{self._config.web_url}/transactions",
+                )
+        elif status == "needs_review":
+            batch_id = run_info.get("import_batch_id") or run_info.get("batch_id")
+            url = (
+                f"{self._config.web_url}/import/{batch_id}"
+                if batch_id
+                else f"{self._config.web_url}/sync"
+            )
+            notify(
+                f"{platform}账单需要人工复核",
+                run_info.get("message") or "存在缺失字段或疑似重复项，请前往导入中心确认",
+                launch_url=url,
+            )
+
+    # ---------------------------------------------------------------- 后台守护与调度
+
+    def start(self) -> None:
+        self._stop.clear()
+        self._inbox.start()
+        self._hb_thread = threading.Thread(
+            target=self._heartbeat_loop, name="sync-heartbeat", daemon=True
+        )
+        self._hb_thread.start()
+        self._start_scheduler()
+        logger.info("自动同步引擎已启动 backend=%s inbox=%s", self._config.backend_url, self._config.inbox_dir)
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._inbox.stop()
+        if self._scheduler is not None:
+            try:
+                self._scheduler.shutdown(wait=False)
+            except Exception:
+                pass
+            self._scheduler = None
+        if self._hb_thread is not None:
+            self._hb_thread.join(timeout=3)
+            self._hb_thread = None
+
+    def _start_scheduler(self) -> None:
+        try:
+            from apscheduler.schedulers.background import BackgroundScheduler  # noqa: PLC0415
+            from apscheduler.triggers.cron import CronTrigger  # noqa: PLC0415
+            from apscheduler.triggers.interval import IntervalTrigger  # noqa: PLC0415
+        except ImportError:
+            logger.warning("未安装 apscheduler，仅启用心跳认领与收件箱监听")
+            return
+
+        sched = BackgroundScheduler()
+        # 每月 1 日 10:00 自动拉取支付宝上月账单
+        sched.add_job(
+            lambda: self.run_alipay_sync(target_month=previous_month()),
+            CronTrigger(day=1, hour=10, minute=0),
+            id="alipay_monthly",
+            misfire_grace_time=3600 * 24 * 7,
+            replace_existing=True,
+        )
+        # 定期读取 PC 微信「微信支付」会话新卡片
+        sched.add_job(
+            lambda: self.run_wechat_sync(trigger_type="realtime"),
+            IntervalTrigger(seconds=self._config.wechat_poll_seconds),
+            id="wechat_realtime",
+            replace_existing=True,
+        )
+        sched.start()
+        self._scheduler = sched
+
+    def _heartbeat_loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                wx_status = self._wechat.check_online()
+                hb = self._api.heartbeat(
+                    connector_statuses={"alipay": "online", "wechat": wx_status}
+                )
+                for task in hb.get("pending_runs", []):
+                    src = task["source"]
+                    if src == "alipay":
+                        self.run_alipay_sync(
+                            target_month=task.get("target_month"),
+                            run_id=task["run_id"],
+                            auto_confirm=task.get("auto_confirm"),
+                        )
+                    elif src == "wechat":
+                        self.run_wechat_sync(
+                            target_month=task.get("target_month"),
+                            run_id=task["run_id"],
+                            auto_confirm=task.get("auto_confirm"),
+                            trigger_type="manual",
+                        )
+            except SyncApiError as exc:
+                logger.warning("同步心跳返回错误：%s", exc)
+            except Exception as exc:
+                logger.debug("无法连接后端或心跳异常：%s", exc)
+            self._stop.wait(self._config.heartbeat_interval_seconds)

@@ -37,6 +37,15 @@ class AuthContext:
     session: models.UserSession
 
 
+@dataclass(frozen=True)
+class SyncAuthContext:
+    user: models.User
+    token: models.SyncToken
+
+
+_SYNC_TOUCH_INTERVAL_SECONDS = 30
+
+
 def _unauthenticated(code: str, message: str) -> ApiError:
     return ApiError(code, 401, message)
 
@@ -89,3 +98,44 @@ def require_csrf(
             ErrorDetails(),
         )
     return auth
+
+
+def require_sync_token(
+    request: Request, db: Session = Depends(get_db)
+) -> SyncAuthContext:
+    """校验桌面自动同步 Agent 的 Bearer Token。"""
+    header = (request.headers.get("Authorization") or "").strip()
+    if not header.lower().startswith("bearer "):
+        raise _unauthenticated("SYNC_TOKEN_REQUIRED", "缺少桌面同步令牌")
+    raw_token = header[7:].strip()
+    if not raw_token:
+        raise _unauthenticated("SYNC_TOKEN_REQUIRED", "缺少桌面同步令牌")
+
+    token_row = db.scalar(
+        select(models.SyncToken).where(
+            models.SyncToken.token_hash == token_fingerprint(raw_token)
+        )
+    )
+    if token_row is None:
+        raise _unauthenticated("SYNC_TOKEN_INVALID", "桌面同步令牌无效")
+    if token_row.revoked_at is not None:
+        raise _unauthenticated("SYNC_TOKEN_REVOKED", "桌面同步令牌已吊销，请重新生成")
+
+    now = utcnow()
+    token_expires = as_utc(token_row.expires_at)
+    if token_expires is not None and token_expires <= now:
+        raise _unauthenticated("SYNC_TOKEN_EXPIRED", "桌面同步令牌已过期，请重新生成")
+
+    user = db.get(models.User, token_row.user_id)
+    if user is None or not user.is_active:
+        raise _unauthenticated("AUTH_REQUIRED", "账号不可用")
+
+    last_seen = as_utc(token_row.last_seen_at)
+    if (
+        last_seen is None
+        or (now - last_seen).total_seconds() >= _SYNC_TOUCH_INTERVAL_SECONDS
+    ):
+        token_row.last_seen_at = now
+        db.commit()
+
+    return SyncAuthContext(user=user, token=token_row)

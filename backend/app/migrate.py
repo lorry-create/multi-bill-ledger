@@ -17,7 +17,7 @@ import argparse
 import hashlib
 import sys
 
-from sqlalchemy import inspect, select
+from sqlalchemy import inspect, select, text
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.schema import CreateIndex, CreateTable
 
@@ -25,8 +25,19 @@ from . import models  # noqa: F401  导入以注册全部表
 from .config import load_settings
 from .db import Base, build_engine, build_session_factory, session_scope
 
-VERSION = "001"
-NAME = "init"
+VERSION = "003"
+NAME = "sync_token_expiry"
+
+
+def _ensure_incremental_columns(engine) -> None:  # noqa: ANN001
+    """为已存在的旧库平滑补齐新增可选列，避免保留历史数据时被迫 --drop。"""
+    inspector = inspect(engine)
+    if "sync_tokens" not in inspector.get_table_names():
+        return
+    existing = {col["name"] for col in inspector.get_columns("sync_tokens")}
+    if "expires_at" not in existing:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE sync_tokens ADD COLUMN expires_at TIMESTAMP"))
 
 
 def ddl_statements(dialect) -> list[str]:  # noqa: ANN001
@@ -100,6 +111,7 @@ def main(argv: list[str] | None = None) -> int:
         print("[OK] 已删除全部表")
 
     Base.metadata.create_all(engine)
+    _ensure_incremental_columns(engine)
 
     # checksum 用当前库的方言计算：不同方言的 DDL 文本不同，跨方言比较无意义
     current_dialect = engine.dialect
