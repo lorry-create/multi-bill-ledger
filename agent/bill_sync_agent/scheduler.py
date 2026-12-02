@@ -10,7 +10,7 @@ from typing import Any
 from .api_client import SyncApiClient, SyncApiError
 from .collectors.alipay_playwright import AlipayPlaywrightCollector, previous_month
 from .collectors.inbox_watchdog import InboxWatcher
-from .collectors.wechat_pc_uia import WeChatPcUiaCollector
+from .collectors.wechat_pc_uia import WeChatPcUiaCollector, discover_wechat_file_dirs
 from .config import AgentConfig
 from .notifier import notify
 from .utils.fingerprint import LocalFingerprintStore
@@ -31,10 +31,16 @@ class SyncEngine:
             login_timeout_seconds=config.alipay_login_timeout_seconds,
         )
         self._wechat = WeChatPcUiaCollector()
+        shared_dirs: list[Path] = []
+        downloads_dir = Path.home() / "Downloads"
+        if downloads_dir.is_dir():
+            shared_dirs.append(downloads_dir)
+        shared_dirs.extend(discover_wechat_file_dirs())
         self._inbox = InboxWatcher(
             config.inbox_dir,
             self._store,
             on_bill_file=self._handle_inbox_file,
+            shared_watch_dirs=shared_dirs,
         )
         self._stop = threading.Event()
         self._sync_lock = threading.Lock()

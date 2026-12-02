@@ -44,6 +44,14 @@ const isPdfSelected = computed(
     method.value === "file" &&
     Boolean(file.value?.name.toLowerCase().endsWith(".pdf")),
 );
+const isZipSelected = computed(
+  () =>
+    method.value === "file" &&
+    Boolean(file.value?.name.toLowerCase().endsWith(".zip")),
+);
+const needsOptionalPassword = computed(
+  () => isPdfSelected.value || isZipSelected.value,
+);
 
 onMounted(async () => {
   const qSource = route.query.source;
@@ -156,14 +164,14 @@ async function submit() {
   const validExt = image
     ? /^image\/(png|jpeg)$/.test(f.type) || /\.(png|jpe?g)$/i.test(f.name)
     : allowBankPdf
-      ? /\.(csv|xlsx|pdf)$/i.test(f.name)
-      : /\.(csv|xlsx)$/i.test(f.name);
+      ? /\.(csv|xlsx|zip|pdf)$/i.test(f.name)
+      : /\.(csv|xlsx|zip)$/i.test(f.name);
   if (!validExt) {
     error.value = image
       ? "请选择 PNG 或 JPEG 图片。"
       : allowBankPdf
-        ? "银行卡账单支持 CSV、XLSX 或 PDF 电子流水文件。"
-        : "请选择 CSV 或 XLSX 文件。";
+        ? "银行卡账单支持 CSV、XLSX、ZIP 或 PDF 电子流水文件。"
+        : "请选择 CSV、XLSX 或平台导出的 ZIP 压缩包文件。";
     return;
   }
   busy.value = true;
@@ -184,7 +192,7 @@ async function submit() {
     if (source.value === "bank" && accountId.value) {
       body.account_id = accountId.value;
     }
-    if (isPdfSelected.value && filePassword.value.trim()) {
+    if (needsOptionalPassword.value && filePassword.value.trim()) {
       body.file_password = filePassword.value.trim();
     }
     const batch = await withCsrfRetry((token) =>
@@ -319,8 +327,8 @@ async function submit() {
           :accept="
             method === 'file'
               ? source === 'bank'
-                ? '.csv,.xlsx,.pdf,application/pdf'
-                : '.csv,.xlsx'
+                ? '.csv,.xlsx,.zip,.pdf,application/zip,application/pdf'
+                : '.csv,.xlsx,.zip,application/zip'
               : '.png,.jpg,.jpeg,image/png,image/jpeg'
           "
           @change="choose"
@@ -330,22 +338,31 @@ async function submit() {
         ><span>{{
           method === "file"
             ? source === "bank"
-              ? "CSV、XLSX、PDF（支持银行加密电子流水），不超过 10 MiB"
-              : "CSV、XLSX，单个文件不超过 10 MiB"
+              ? "CSV、XLSX、ZIP、PDF（支持银行加密电子流水），不超过 10 MiB"
+              : "CSV、XLSX、ZIP（支持微信/支付宝原始加密压缩包），不超过 10 MiB"
             : "PNG、JPEG，单张图片不超过 5 MiB"
         }}</span></label
       >
       <div v-if="file" class="selected-file" role="status"><FileSpreadsheet v-if="method === 'file'" :size="19" /><ImageUp v-else :size="19" /><span><strong>{{ file.name }}</strong><small>{{ (file.size / 1024).toFixed(1) }} KB · {{ busy ? '上传处理中' : '已就绪，等待导入' }}</small></span><button type="button" class="icon-btn" aria-label="移除已选文件" :disabled="busy" @click="clearFile"><X :size="17" /></button></div>
 
-      <label v-if="isPdfSelected" class="pdf-password-box">
+      <label v-if="needsOptionalPassword" class="pdf-password-box">
         <span class="pdf-pwd-label">
-          <LockKeyhole :size="15" /> PDF 打开密码（如未加密可留空）
+          <LockKeyhole :size="15" />
+          {{
+            isZipSelected
+              ? "ZIP 解压密码（如未加密可留空）"
+              : "PDF 打开密码（如未加密可留空）"
+          }}
         </span>
         <input
           v-model="filePassword"
           type="password"
           autocomplete="off"
-          placeholder="例如身份证后 6 位或银行短信密码"
+          :placeholder="
+            isZipSelected
+              ? '例如微信服务号或支付宝短信发送的 6 位解压码'
+              : '例如身份证后 6 位或银行短信密码'
+          "
           :disabled="busy"
         />
         <small>密码仅用于在服务端内存中一次性解密该文件，绝不记录日志或写入数据库。</small>

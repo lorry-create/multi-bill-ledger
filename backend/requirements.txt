@@ -20,3 +20,5 @@ rapidocr-onnxruntime>=1.2,<2
 # 银行卡加密 PDF 流水内存解密与表格解析（T03）
 pypdf>=4,<7
 pdfplumber>=0.11,<1
+# 微信/支付宝 AES 加密账单 ZIP 内存解压
+pyzipper>=0.3.6,<1

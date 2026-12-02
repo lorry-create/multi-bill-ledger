@@ -353,6 +353,28 @@ class ReminderConfig(Base):
     )
 
 
+class MailSyncConfig(Base):
+    """邮箱账单自动取件（IMAP）配置，邮箱与授权码经 AES-GCM 加密存储。"""
+
+    __tablename__ = "mail_sync_configs"
+
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    provider: Mapped[str] = mapped_column(String(24), default="qq", nullable=False)
+    imap_host: Mapped[str] = mapped_column(String(128), default="imap.qq.com", nullable=False)
+    imap_port: Mapped[int] = mapped_column(Integer, default=993, nullable=False)
+    folder: Mapped[str] = mapped_column(String(64), default="INBOX", nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    encrypted_credentials: Mapped[str] = mapped_column(Text)
+    last_checked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
 class SchemaMigration(Base):
     """已执行的建表版本。运维表，不含用户数据。"""
 

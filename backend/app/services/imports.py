@@ -107,10 +107,11 @@ BATCH_TOO_MANY_ROWS = "TOO_MANY_ROWS"
 # 契约 docs/02 与 ConfirmInput.rows 约定单文件最多 500 个候选行
 MAX_DRAFT_ROWS = 500
 
-# 只有这四种文件进得来（docs/11 createImport）；银行卡账单额外支持 PDF 电子流水
+# 只有这几类文件进得来：平台 CSV/XLSX/ZIP（含加密压缩包），银行卡额外支持 PDF 电子流水
 _FILE_TYPES = {
     ".csv": "text/csv",
     ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".zip": "application/zip",
 }
 _BANK_FILE_TYPES = {
     **_FILE_TYPES,
@@ -185,9 +186,9 @@ def resolve_target(
     media_type = allowed_types.get(suffix)
     if media_type is None:
         msg = (
-            "银行卡账单接受 CSV、XLSX 或 PDF 电子流水文件"
+            "银行卡账单接受 CSV、XLSX、ZIP 或 PDF 电子流水文件"
             if source is Source.bank
-            else "只接受支付平台导出的 CSV 或 XLSX 文件"
+            else "只接受支付平台导出的 CSV、XLSX 或 ZIP 压缩包文件"
         )
         raise ApiError("UNSUPPORTED_MEDIA_TYPE", 415, msg)
     return UploadTarget(name, media_type, settings.upload_max_file_bytes)
@@ -219,8 +220,8 @@ def check_content(target: UploadTarget, data: bytes) -> None:
         ok = data[:8] == b"\x89PNG\r\n\x1a\n"
     elif suffix in (".jpg", ".jpeg"):
         ok = data[:3] == b"\xff\xd8\xff"
-    elif suffix == ".xlsx":
-        # xlsx 是 zip 容器，魔数 PK\x03\x04
+    elif suffix in (".xlsx", ".zip"):
+        # xlsx / zip 均为 zip 容器，魔数 PK
         ok = data[:2] == b"PK"
     elif suffix == ".pdf":
         ok = data[:5] == b"%PDF-"
@@ -237,6 +238,107 @@ def check_content(target: UploadTarget, data: bytes) -> None:
 def _too_large(target: UploadTarget) -> ApiError:
     mib = max(1, target.max_bytes // (1024 * 1024))
     return ApiError("UPLOAD_TOO_LARGE", 413, f"文件超过 {mib}MiB")
+
+
+def _decode_zip_member_name(raw_name: str) -> str:
+    """修复 Windows 中文 ZIP 常见的 CP437 -> GBK/UTF-8 文件名乱码。"""
+    try:
+        return raw_name.encode("cp437").decode("gbk")
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        return raw_name
+
+
+def unpack_zip_in_memory(
+    data: bytes,
+    password: str | None,
+    *,
+    source: Source,
+    settings: Settings,
+) -> tuple[UploadTarget, bytes]:
+    """在内存中一次性解压微信/支付宝/银行账单 ZIP（支持加密压缩包），绝不保存用户密码。"""
+    import io
+    import zipfile
+    import zlib
+
+    allowed_inner = {".csv", ".xlsx", ".pdf"} if source is Source.bank else {".csv", ".xlsx"}
+    pwd_bytes = password.strip().encode("utf-8") if password and password.strip() else None
+
+    openers = [zipfile.ZipFile]
+    try:
+        import pyzipper  # noqa: PLC0415
+
+        openers = [pyzipper.AESZipFile, zipfile.ZipFile]
+    except ImportError:
+        pass
+
+    last_bad_pwd: Exception | None = None
+    for opener in openers:
+        try:
+            with opener(io.BytesIO(data), "r") as zf:
+                candidates = []
+                for info in zf.infolist():
+                    if info.is_dir():
+                        continue
+                    decoded = _decode_zip_member_name(info.filename).replace("\\", "/")
+                    if "__MACOSX/" in decoded or decoded.startswith("."):
+                        continue
+                    basename = decoded.rsplit("/", 1)[-1]
+                    suffix = os.path.splitext(basename)[1].lower()
+                    if suffix in allowed_inner:
+                        candidates.append((info, basename, suffix))
+
+                if not candidates:
+                    raise _unprocessable(
+                        "file",
+                        "ZIP_NO_BILL_FILE",
+                        "压缩包内未找到可识别的账单文件（CSV / XLSX）",
+                    )
+
+                # 优先选择体积最大的账单明细文件（避开支付宝汇总说明小文件）
+                candidates.sort(key=lambda item: item[0].file_size, reverse=True)
+                chosen_info, chosen_name, _suffix = candidates[0]
+
+                if chosen_info.file_size > settings.upload_max_file_bytes:
+                    raise _too_large(
+                        UploadTarget(chosen_name, "application/octet-stream", settings.upload_max_file_bytes)
+                    )
+
+                is_encrypted = bool(chosen_info.flag_bits & 0x1)
+                if is_encrypted and not pwd_bytes:
+                    raise _unprocessable(
+                        "file_password",
+                        "ZIP_PASSWORD_REQUIRED",
+                        "该账单压缩包已加密，请输入微信/支付宝提供的 6 位解压密码（仅内存中解密，不落库）",
+                    )
+
+                try:
+                    extracted = zf.read(chosen_info, pwd=pwd_bytes)
+                except (RuntimeError, zipfile.BadZipFile, zlib.error) as exc:
+                    last_bad_pwd = exc
+                    if is_encrypted:
+                        continue
+                    raise _unprocessable(
+                        "file", "ZIP_CORRUPTED", "账单压缩包已损坏或格式不受支持"
+                    ) from exc
+
+                inner_target = resolve_target(
+                    IngestionMethod.file, chosen_name, settings, source=source
+                )
+                check_content(inner_target, extracted)
+                return inner_target, extracted
+        except ApiError:
+            raise
+        except zipfile.BadZipFile as exc:
+            last_bad_pwd = exc
+            continue
+
+    if last_bad_pwd is not None:
+        raise _unprocessable(
+            "file_password",
+            "ZIP_PASSWORD_INVALID",
+            "压缩包解压密码不正确，请核对微信服务号或短信中的 6 位解压码后重试",
+        )
+    raise _unprocessable("file", "ZIP_CORRUPTED", "无法读取该 ZIP 压缩包")
 
 
 def read_limited(stream, target: UploadTarget) -> bytes:

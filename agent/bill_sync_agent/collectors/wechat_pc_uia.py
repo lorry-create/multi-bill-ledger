@@ -10,12 +10,46 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime
+from pathlib import Path
 from typing import Iterable
 
 from .base import CollectResult, CollectedRecord
 from .wechat_card_parser import CST, parse_wechat_payment_card
 
 logger = logging.getLogger("bill_sync_agent.wechat_uia")
+
+
+def discover_wechat_file_dirs() -> list[Path]:
+    """自动探测 PC 微信 4.0（xwechat_files）与 3.9（WeChat Files）当月/上月文件接收目录。"""
+    docs = Path.home() / "Documents"
+    found: list[Path] = []
+    now = datetime.now(CST)
+    prev_y, prev_m = (now.year - 1, 12) if now.month == 1 else (now.year, now.month - 1)
+    ym_candidates = (f"{now.year:04d}-{now.month:02d}", f"{prev_y:04d}-{prev_m:02d}")
+
+    # 微信 4.0: Documents/xwechat_files/<account>/msg/file/YYYY-MM
+    xwechat = docs / "xwechat_files"
+    if xwechat.is_dir():
+        for acc_dir in xwechat.iterdir():
+            if not acc_dir.is_dir():
+                continue
+            for ym in ym_candidates:
+                p = acc_dir / "msg" / "file" / ym
+                if p.is_dir():
+                    found.append(p)
+
+    # 微信 3.9: Documents/WeChat Files/<account>/FileStorage/File/YYYY-MM
+    legacy = docs / "WeChat Files"
+    if legacy.is_dir():
+        for acc_dir in legacy.iterdir():
+            if not acc_dir.is_dir():
+                continue
+            for ym in ym_candidates:
+                p = acc_dir / "FileStorage" / "File" / ym
+                if p.is_dir():
+                    found.append(p)
+
+    return found
 
 
 class WeChatUiaNotAvailableError(RuntimeError):

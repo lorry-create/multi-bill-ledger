@@ -51,13 +51,42 @@ def extract_bill_files(
     return extracted
 
 
+_OFFICIAL_BILL_NAME_HINTS = (
+    "微信支付账单",
+    "wechat_bill",
+    "alipay_record",
+    "支付宝交易明细",
+    "支付宝账单",
+    "平安银行",
+    "建设银行",
+    "招商银行",
+    "工商银行",
+)
+
+_IGNORE_NAME_PREFIXES = ("账单导出", "~$")
+
+
+def is_official_bill_filename(file_path: Path) -> bool:
+    """共享目录（如 Downloads / 微信接收目录）安全白名单：只抓取明确为官方导出的账单文件。"""
+    name = file_path.name
+    if any(name.startswith(prefix) for prefix in _IGNORE_NAME_PREFIXES):
+        return False
+    lower = name.lower()
+    return any(hint in lower or hint in name for hint in _OFFICIAL_BILL_NAME_HINTS)
+
+
 def detect_bill_source(file_path: Path) -> str | None:
-    """根据文件名与 CSV 表头关键字自动识别账单平台（alipay / wechat）。"""
-    lower_name = file_path.name.lower()
-    if "alipay" in lower_name or "支付宝" in file_path.name:
+    """根据文件名与 CSV 表头关键字自动识别账单平台（alipay / wechat / bank）。"""
+    name = file_path.name
+    if any(name.startswith(prefix) for prefix in _IGNORE_NAME_PREFIXES):
+        return None
+    lower_name = name.lower()
+    if "alipay" in lower_name or "支付宝" in name:
         return "alipay"
-    if "wechat" in lower_name or "微信" in file_path.name:
+    if "wechat" in lower_name or "微信支付账单" in name or "微信" in name:
         return "wechat"
+    if any(k in name or k in lower_name for k in ("平安银行", "建设银行", "招商银行", "工商银行", "pingan", "ccb", "cmb", "icbc")):
+        return "bank"
 
     if file_path.suffix.lower() == ".csv":
         sample_bytes = file_path.read_bytes()[:4096]
@@ -68,7 +97,7 @@ def detect_bill_source(file_path: Path) -> str | None:
                 break
             except Exception:
                 continue
-        if "支付宝" in text or "交易号" in text or "收/支" in text and "商品说明" in text:
+        if "支付宝" in text or "交易号" in text or ("收/支" in text and "商品说明" in text):
             return "alipay"
         if "微信支付账单" in text or "微信昵称" in text or "交易单号" in text:
             return "wechat"

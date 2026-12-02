@@ -98,6 +98,12 @@ def create_import(
     data = imports.read_limited(file.file, target)
     imports.check_content(target, data)
 
+    # 微信/支付宝/银行加密 ZIP 在内存中一次性解压（绝不落库保存用户密码）
+    if target.media_type == "application/zip":
+        target, data = imports.unpack_zip_in_memory(
+            data, file_password, source=source, settings=settings
+        )
+
     # 银行加密 PDF 仅在内存中一次性解密为明文 PDF 字节（再由 AES-GCM 加密落库），绝不保存用户密码
     if target.media_type == "application/pdf":
         data = decrypt_pdf_in_memory(data, file_password)

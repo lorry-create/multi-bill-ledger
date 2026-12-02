@@ -44,6 +44,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="只读测试本机 PC 微信「微信支付」卡片解析并打印 JSON（不上传）",
     )
+    parser.add_argument(
+        "--scan-inbox-now",
+        action="store_true",
+        help="立即扫描收件箱、系统 Downloads 与 PC 微信文件接收目录中的官方账单并自动上传",
+    )
     args = parser.parse_args(argv)
 
     if args.test_wechat_uia:
@@ -82,6 +87,10 @@ def main(argv: list[str] | None = None) -> int:
     client = SyncApiClient(config.backend_url, token)
     engine = SyncEngine(config, client)
     try:
+        if args.scan_inbox_now:
+            count = engine._inbox.scan_once()
+            print(json.dumps({"uploaded_bill_files": count}, ensure_ascii=False))
+            return 0
         if args.sync_now == "alipay":
             res = engine.run_alipay_sync(target_month=args.month)
             print(json.dumps(res, ensure_ascii=False, indent=2))
