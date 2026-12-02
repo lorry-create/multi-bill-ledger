@@ -45,6 +45,7 @@ def export_transactions(
     date_to: date | None = Query(None, description="包含该上海自然日，按下一日零点开区间计算"),
     category: Category | None = Query(None),
     source: Source | None = Query(None),
+    account_id: str | None = Query(None, description="可选：按个人银行账户 ID 筛选"),
     flow_type: FlowType | None = Query(None),
     auth: AuthContext = Depends(require_session),
     db: Session = Depends(get_db),
@@ -58,6 +59,7 @@ def export_transactions(
         date_to=date_to,
         category=category,
         source=source,
+        account_id=account_id,
         flow_type=flow_type,
         max_rows=settings.export_max_rows,
     )

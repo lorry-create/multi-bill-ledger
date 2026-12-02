@@ -68,6 +68,7 @@ class Source(str, Enum):
 
     alipay = "alipay"
     wechat = "wechat"
+    bank = "bank"
 
 class IngestionMethod(str, Enum):
     """共享模型 IngestionMethod；HTTP请求与响应均遵守本定义。"""
@@ -207,6 +208,7 @@ class TransactionDraft(BaseModel):
     classification_reason: str = Field(..., description="供用户查看的简短分类依据，不是准确率或概率。")
     duplicate_status: Literal["unique", "duplicate", "suspected"] = Field(..., description="unique可正常选中，duplicate明确重复会跳过，suspected需要人工判断。")
     issues: list[Issue] = Field(..., description="解析、识别或分类的字段问题；空数组表示暂无问题。")
+    time_precision: Optional[Literal["datetime", "date"]] = Field(default=None, description="可选：原始账单时间精度（datetime 精确到分秒，date 仅有记账日期）。")
 
 class ParseResult(BaseModel):
     """共享模型 ParseResult；HTTP请求与响应均遵守本定义。"""
@@ -245,6 +247,8 @@ class Transaction(BaseModel):
     classification_source: ClassificationSource = Field(..., description="实际分类来源，不得将规则或测试替身标成deepseek。")
     classification_reason: str = Field(..., description="供用户查看的简短分类依据，不是准确率或概率。")
     status: Literal["confirmed"] = Field(..., description="BatchStatus为批次状态；交易status为confirmed，草稿不进入报表。")
+    account_id: Optional[str] = Field(default=None, description="可选：归属个人银行账户 ID，旧记录与非银行记录为 null。")
+    time_precision: Optional[Literal["datetime", "date"]] = Field(default=None, description="可选：原始账单时间精度（datetime 精确到分秒，date 仅有记账日期）。")
 
 class DuplicateBatchMatch(BaseModel):
     """共享模型 DuplicateBatchMatch；HTTP请求与响应均遵守本定义。"""
@@ -280,6 +284,7 @@ class Batch(BaseModel):
     created_at: _datetime = Field(..., description="资源创建时间，带时区ISO 8601。")
     updated_at: _datetime = Field(..., description="最后状态更新时间，带时区ISO 8601。")
     duplicate_match: Optional[DuplicateBatchMatch] = Field(default=None, description="命中相同文件或高度相似历史截图时返回来源批次摘要，未命中时省略。")
+    account_id: Optional[str] = Field(default=None, description="可选：本次导入关联的个人银行账户 ID。")
 
 class DuplicateCheckRowInput(BaseModel):
     """共享模型 DuplicateCheckRowInput；HTTP请求与响应均遵守本定义。"""

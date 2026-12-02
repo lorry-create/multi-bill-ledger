@@ -21,7 +21,7 @@ from .base import INVALID_FILE, UNSUPPORTED_TEMPLATE, IntelligenceFailure
 
 _MAX_HEADER_SCAN = 40  # 表头一定在前 40 行内；再多就是文件不对
 
-SUPPORTED_SUFFIXES = (".csv", ".txt", ".xlsx", ".xls")
+SUPPORTED_SUFFIXES = (".csv", ".txt", ".xlsx", ".xls", ".pdf")
 IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg")
 
 
@@ -81,6 +81,10 @@ def load_table(data: bytes, filename: str) -> list[list[str]]:
         return _from_xlsx(data)
     if lower.endswith((".csv", ".txt")):
         return _from_csv(data)
+    if lower.endswith(".pdf"):
+        from .bank_parser import extract_pdf_table_rows  # noqa: PLC0415
+
+        return extract_pdf_table_rows(data)
     raise IntelligenceFailure(
         UNSUPPORTED_TEMPLATE, f"不支持的文件类型：{lower.rsplit('.', 1)[-1] or '未知'}"
     )

@@ -107,10 +107,14 @@ BATCH_TOO_MANY_ROWS = "TOO_MANY_ROWS"
 # 契约 docs/02 与 ConfirmInput.rows 约定单文件最多 500 个候选行
 MAX_DRAFT_ROWS = 500
 
-# 只有这四种文件进得来（docs/11 createImport）
+# 只有这四种文件进得来（docs/11 createImport）；银行卡账单额外支持 PDF 电子流水
 _FILE_TYPES = {
     ".csv": "text/csv",
     ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+}
+_BANK_FILE_TYPES = {
+    **_FILE_TYPES,
+    ".pdf": "application/pdf",
 }
 _IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
 
@@ -159,7 +163,11 @@ def sanitize_filename(raw: str | None) -> str:
 
 
 def resolve_target(
-    method: IngestionMethod, filename: str | None, settings: Settings
+    method: IngestionMethod,
+    filename: str | None,
+    settings: Settings,
+    *,
+    source: Source | None = None,
 ) -> UploadTarget:
     """先定类型再读文件：读之前就要知道字节上限，否则 11MiB 会先被读进内存。"""
     name = sanitize_filename(filename)
@@ -173,11 +181,15 @@ def resolve_target(
             )
         return UploadTarget(name, media_type, settings.upload_max_image_bytes)
 
-    media_type = _FILE_TYPES.get(suffix)
+    allowed_types = _BANK_FILE_TYPES if source is Source.bank else _FILE_TYPES
+    media_type = allowed_types.get(suffix)
     if media_type is None:
-        raise ApiError(
-            "UNSUPPORTED_MEDIA_TYPE", 415, "只接受支付平台导出的 CSV 或 XLSX 文件"
+        msg = (
+            "银行卡账单接受 CSV、XLSX 或 PDF 电子流水文件"
+            if source is Source.bank
+            else "只接受支付平台导出的 CSV 或 XLSX 文件"
         )
+        raise ApiError("UNSUPPORTED_MEDIA_TYPE", 415, msg)
     return UploadTarget(name, media_type, settings.upload_max_file_bytes)
 
 
@@ -210,6 +222,8 @@ def check_content(target: UploadTarget, data: bytes) -> None:
     elif suffix == ".xlsx":
         # xlsx 是 zip 容器，魔数 PK\x03\x04
         ok = data[:2] == b"PK"
+    elif suffix == ".pdf":
+        ok = data[:5] == b"%PDF-"
     else:  # csv
         ok = b"\x00" not in data[:8192] and _decodable(data)
     if not ok:
@@ -270,6 +284,7 @@ def create_batch(
     target: UploadTarget,
     data: bytes,
     settings: Settings,
+    account_id: str | None = None,
 ) -> models.ImportBatch:
     now = utcnow()
     key = settings.data_encryption_key
@@ -304,6 +319,7 @@ def create_batch(
     batch = models.ImportBatch(
         id=str(uuid.uuid4()),
         user_id=user_id,
+        account_id=account_id,
         source=source.value,
         ingestion_method=method.value,
         status=STATUS_UPLOADED,
@@ -458,6 +474,7 @@ def to_contract(
         created_at=as_utc(batch.created_at),
         updated_at=as_utc(batch.updated_at),
         duplicate_match=dup_match,
+        account_id=batch.account_id,
     )
 
 
@@ -832,6 +849,8 @@ def confirm_batch(
         draft = by_row.get(item.row_id)
         stored = txn.model_dump(mode="json")
         stored["ingestion_method"] = batch.ingestion_method
+        if draft is not None and draft.time_precision is not None:
+            stored["time_precision"] = draft.time_precision
         if draft is None:
             stored["classification_source"] = ClassificationSource.pending.value
             stored["classification_reason"] = ""
@@ -846,6 +865,7 @@ def confirm_batch(
             id=str(uuid.uuid4()),
             user_id=batch.user_id,
             import_batch_id=batch.id,
+            account_id=batch.account_id,
             version=1,
             month_index=month_index(txn.occurred_at),
             source=batch.source,

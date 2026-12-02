@@ -99,6 +99,7 @@ def build_transactions_csv(
     date_to=None,
     category=None,
     source=None,
+    account_id: str | None = None,
     flow_type=None,
     max_rows: int = 50000,
 ) -> tuple[bytes, str]:
@@ -111,6 +112,7 @@ def build_transactions_csv(
         date_to=date_to,
         category=category,
         source=source,
+        account_id=account_id,
         flow_type=flow_type,
     )
 

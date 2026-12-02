@@ -13,6 +13,7 @@ from __future__ import annotations
 from datetime import date
 
 from fastapi import APIRouter, Depends, Query, Request
+from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
 from ..contracts import (
@@ -33,6 +34,16 @@ router = APIRouter(prefix="/api/transactions", tags=["账单页"])
 # 前端只能按 status code 猜——那等于契约白写。
 _ERR = {"model": Error, "description": "统一错误结构"}
 
+_OPTIONAL_TXN_KEYS = ("account_id", "time_precision")
+
+
+def _strip_optional_none(item: dict) -> dict:
+    """保留必填可空字段（如 source_transaction_id=null），仅省略未设置的扩展字段。"""
+    for key in _OPTIONAL_TXN_KEYS:
+        if item.get(key) is None:
+            item.pop(key, None)
+    return item
+
 
 @router.get("", response_model=TransactionPage, responses={401: _ERR, 422: _ERR})
 def list_transactions(
@@ -41,13 +52,14 @@ def list_transactions(
     date_to: date | None = Query(default=None, description="包含该上海自然日"),
     category: Category | None = Query(default=None),
     source: Source | None = Query(default=None),
+    account_id: str | None = Query(default=None, description="可选：按个人银行账户 ID 筛选"),
     flow_type: FlowType | None = Query(default=None),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=100),
     auth: AuthContext = Depends(require_session),
     db: Session = Depends(get_db),
-) -> TransactionPage:
-    return txn_service.list_transactions(
+) -> JSONResponse:
+    page_model = txn_service.list_transactions(
         db,
         auth.user.id,
         request.app.state.settings.data_encryption_key,
@@ -55,10 +67,14 @@ def list_transactions(
         date_to=date_to,
         category=category,
         source=source,
+        account_id=account_id,
         flow_type=flow_type,
         page=page,
         page_size=page_size,
     )
+    data = page_model.model_dump(mode="json")
+    data["items"] = [_strip_optional_none(item) for item in data["items"]]
+    return JSONResponse(content=data)
 
 
 @router.patch(
@@ -72,11 +88,12 @@ def patch_transaction(
     request: Request,
     auth: AuthContext = Depends(require_csrf),
     db: Session = Depends(get_db),
-) -> Transaction:
-    return txn_service.patch_transaction(
+) -> JSONResponse:
+    model = txn_service.patch_transaction(
         db,
         request.app.state.settings.data_encryption_key,
         user_id=auth.user.id,
         transaction_id=id,
         patch=payload,
     )
+    return JSONResponse(content=_strip_optional_none(model.model_dump(mode="json")))

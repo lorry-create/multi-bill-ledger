@@ -289,6 +289,8 @@ multipart上传source、ingestion_method、file，返回202和批次。请求仅
 | `source` | `Source` | 是 | 见共享模型定义。 |
 | `ingestion_method` | `IngestionMethod` | 是 | 见共享模型定义。 |
 | `file` | `string` | 是 | format=binary。见共享模型定义。 |
+| `account_id` | `string` | 否 | 可选：归属银行账户 ID（仅银行卡账单关联账户时传入）。 |
+| `file_password` | `string` | 否 | 可选：加密 PDF 银行流水打开密码，仅在服务端内存解密，不落库。 |
 
 ### 请求示例
 
@@ -993,6 +995,7 @@ Content-Type: application/json
 | `date_to` | query | `string` | 否 | 包含该上海自然日，服务端按下一日零点开区间计算。 |
 | `category` | query | `Category` | 否 | 可选类别代码。 |
 | `source` | query | `Source` | 否 | 可选平台代码。 |
+| `account_id` | query | `string` | 否 | 可选：按个人银行账户 ID 筛选。 |
 | `flow_type` | query | `FlowType` | 否 | 可选资金事件性质。 |
 | `page` | query | `integer` | 否 | 默认1。 |
 | `page_size` | query | `integer` | 否 | 默认50，最大100。 |
@@ -1739,6 +1742,7 @@ Content-Type: application/json
 | `date_to` | query | `string` | 否 | 包含该上海自然日，服务端按下一日零点开区间计算。 |
 | `category` | query | `Category` | 否 | 可选类别代码。 |
 | `source` | query | `Source` | 否 | 可选平台代码。 |
+| `account_id` | query | `string` | 否 | 可选：按个人银行账户 ID 筛选。 |
 | `flow_type` | query | `FlowType` | 否 | 可选资金事件性质。 |
 
 请求体：无。
@@ -1849,7 +1853,7 @@ Content-Disposition: attachment; filename="ledger-2026-11.pdf"
 
 共享模型 Source；HTTP请求与响应均遵守本定义。
 
-类型：`alipay / wechat`。
+类型：`alipay / wechat / bank`。
 
 
 ### IngestionMethod
@@ -1973,6 +1977,7 @@ Content-Disposition: attachment; filename="ledger-2026-11.pdf"
 | `classification_reason` | `string` | 是 | 供用户查看的简短分类依据，不是准确率或概率。 |
 | `duplicate_status` | `unique / duplicate / suspected` | 是 | unique可正常选中，duplicate明确重复会跳过，suspected需要人工判断。 |
 | `issues` | `array[Issue]` | 是 | 解析、识别或分类的字段问题；空数组表示暂无问题。 |
+| `time_precision` | `datetime / date / None` | 否 | 可选：原始账单时间精度（datetime 精确到分秒，date 仅有记账日期）。 |
 
 
 ### ParseResult
@@ -2020,6 +2025,8 @@ Content-Disposition: attachment; filename="ledger-2026-11.pdf"
 | `classification_source` | `ClassificationSource` | 是 | 实际分类来源，不得将规则或测试替身标成deepseek。 |
 | `classification_reason` | `string` | 是 | 供用户查看的简短分类依据，不是准确率或概率。 |
 | `status` | `"confirmed"` | 是 | BatchStatus为批次状态；交易status为confirmed，草稿不进入报表。 |
+| `account_id` | `string / null` | 否 | 可选：归属个人银行账户 ID，旧记录与非银行记录为 null。 |
+| `time_precision` | `datetime / date / None` | 否 | 可选：原始账单时间精度（datetime 精确到分秒，date 仅有记账日期）。 |
 
 
 ### Batch
@@ -2040,6 +2047,7 @@ Content-Disposition: attachment; filename="ledger-2026-11.pdf"
 | `created_at` | `string` | 是 | format=date-time。资源创建时间，带时区ISO 8601。 |
 | `updated_at` | `string` | 是 | format=date-time。最后状态更新时间，带时区ISO 8601。 |
 | `duplicate_match` | `DuplicateBatchMatch` | 否 | 命中相同文件或高度相似历史截图时返回来源批次摘要，未命中时省略。 |
+| `account_id` | `string / null` | 否 | 可选：本次导入关联的个人银行账户 ID。 |
 
 
 ### DuplicateBatchMatch

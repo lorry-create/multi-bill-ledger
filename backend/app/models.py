@@ -59,12 +59,35 @@ class UserSession(Base):
     client_ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
 
+class Account(Base):
+    """个人银行卡/金融账户表。敏感卡尾号与别名存于 encrypted_payload。"""
+
+    __tablename__ = "accounts"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    bank_code: Mapped[str] = mapped_column(String(32), index=True)
+    account_type: Mapped[str] = mapped_column(String(16), default="debit", nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    encrypted_payload: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
 class ImportBatch(Base):
     __tablename__ = "import_batches"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     user_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    account_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("accounts.id", ondelete="SET NULL"), nullable=True, index=True
     )
     source: Mapped[str] = mapped_column(String(16))
     ingestion_method: Mapped[str] = mapped_column(String(16))
@@ -102,6 +125,9 @@ class Transaction(Base):
     )
     import_batch_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("import_batches.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    account_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("accounts.id", ondelete="SET NULL"), nullable=True, index=True
     )
     version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     month_index: Mapped[str] = mapped_column(String(7), index=True)

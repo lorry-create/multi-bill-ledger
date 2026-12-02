@@ -125,6 +125,8 @@ def to_contract(
             "classification_reason": payload.get("classification_reason")
             or (_MISSING_SOURCE_REASON if source_raw == ClassificationSource.pending.value else ""),
             "status": STATUS_CONFIRMED,
+            "account_id": record.account_id,
+            "time_precision": payload.get("time_precision"),
         }
     )
 
@@ -136,6 +138,7 @@ def _decoded_rows(
     *,
     category: object,
     source: object,
+    account_id: str | None = None,
     flow_type: object,
 ) -> list[tuple[models.Transaction, dict]]:
     """取本人已确认交易并解密。索引列能在 SQL 过滤，日期与排序只能在内存做。"""
@@ -147,6 +150,8 @@ def _decoded_rows(
         stmt = stmt.where(models.Transaction.category == str(getattr(category, "value", category)))
     if source is not None:
         stmt = stmt.where(models.Transaction.source == str(getattr(source, "value", source)))
+    if account_id is not None and account_id.strip():
+        stmt = stmt.where(models.Transaction.account_id == account_id.strip())
     if flow_type is not None:
         stmt = stmt.where(
             models.Transaction.flow_type == str(getattr(flow_type, "value", flow_type))
@@ -176,6 +181,7 @@ def filtered_rows(
     date_to: date | None = None,
     category: object = None,
     source: object = None,
+    account_id: str | None = None,
     flow_type: object = None,
 ) -> list[tuple[models.Transaction, dict, datetime]]:
     """筛选 + 解密 + 倒序。**列表页与 CSV 导出共用这一份实现。**
@@ -188,7 +194,13 @@ def filtered_rows(
         raise _unprocessable("date_from", "DATE_RANGE_REVERSED", "date_from 不能晚于 date_to")
 
     decoded = _decoded_rows(
-        db, user_id, key, category=category, source=source, flow_type=flow_type
+        db,
+        user_id,
+        key,
+        category=category,
+        source=source,
+        account_id=account_id,
+        flow_type=flow_type,
     )
 
     lower = date_from.isoformat() if date_from else None
@@ -218,6 +230,7 @@ def list_transactions(
     date_to: date | None = None,
     category: object = None,
     source: object = None,
+    account_id: str | None = None,
     flow_type: object = None,
     page: int = 1,
     page_size: int = 50,
@@ -231,6 +244,7 @@ def list_transactions(
         date_to=date_to,
         category=category,
         source=source,
+        account_id=account_id,
         flow_type=flow_type,
     )
 

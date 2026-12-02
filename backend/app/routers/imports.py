@@ -37,7 +37,9 @@ from ..crypto import CryptoError, decrypt_bytes
 from ..deps import AuthContext, get_db, require_csrf, require_session
 from ..errors import ApiError
 from ..intelligence import build_intelligence
+from ..intelligence.bank_parser import decrypt_pdf_in_memory
 from ..http_utils import content_disposition
+from ..services import accounts as accounts_service
 from ..services import imports
 
 router = APIRouter(prefix="/api/imports", tags=["imports"])
@@ -73,6 +75,8 @@ def create_import(
     source: Source = Form(...),
     ingestion_method: IngestionMethod = Form(...),
     file: UploadFile = File(...),
+    account_id: str | None = Form(default=None),
+    file_password: str | None = Form(default=None),
     auth: AuthContext = Depends(require_csrf),
     db: Session = Depends(get_db),
 ) -> JSONResponse:
@@ -83,10 +87,20 @@ def create_import(
     """
     settings = request.app.state.settings
 
+    clean_account_id = (account_id or "").strip() or None
+    if clean_account_id is not None:
+        accounts_service.load_owned_account(db, auth.user.id, clean_account_id)
+
     # 先定类型再读内容：上限取决于类型（文件 10MiB / 图片 5MiB）
-    target = imports.resolve_target(ingestion_method, file.filename, settings)
+    target = imports.resolve_target(
+        ingestion_method, file.filename, settings, source=source
+    )
     data = imports.read_limited(file.file, target)
     imports.check_content(target, data)
+
+    # 银行加密 PDF 仅在内存中一次性解密为明文 PDF 字节（再由 AES-GCM 加密落库），绝不保存用户密码
+    if target.media_type == "application/pdf":
+        data = decrypt_pdf_in_memory(data, file_password)
 
     batch = imports.create_batch(
         db,
@@ -96,6 +110,7 @@ def create_import(
         target=target,
         data=data,
         settings=settings,
+        account_id=clean_account_id,
     )
 
     model = imports.to_contract(batch, settings.data_encryption_key, db=db)

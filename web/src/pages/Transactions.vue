@@ -32,6 +32,8 @@ import type {
   TransactionPatch,
   TransactionPage,
 } from "../api";
+import { formatAccountLabel, listAccounts } from "../api/accounts";
+import type { AccountItem } from "../api/accounts";
 import {
   categories,
   dateTime,
@@ -51,14 +53,25 @@ import { notify } from "../motion";
 const PAGE_SIZE = 50;
 const wideLedger = window.matchMedia("(min-width: 960px)");
 const inlineMode = ref(wideLedger.matches);
-const platforms = ["", "wechat", "alipay"] as const;
+const platforms = ["", "wechat", "alipay", "bank"] as const;
 const route = useRoute();
 const router = useRouter();
+const accounts = ref<AccountItem[]>([]);
+const accountMap = computed(
+  () => new Map(accounts.value.map((item) => [item.id, item])),
+);
+function accountTag(accountId?: string | null): string {
+  if (!accountId) return "";
+  const acc = accountMap.value.get(accountId);
+  if (!acc) return "";
+  return acc.card_last4 ? `${acc.alias} · ${acc.card_last4}` : acc.alias;
+}
 type Filters = {
   date_from: string;
   date_to: string;
   category: "" | Category;
   source: "" | Source;
+  account_id: string;
   flow_type: "" | FlowType;
   page: number;
 };
@@ -67,6 +80,7 @@ const defaultFilters: Filters = {
   date_to: "",
   category: "",
   source: "",
+  account_id: "",
   flow_type: "",
   page: 1,
 };
@@ -107,6 +121,7 @@ function readFilters(query: LocationQuery): Filters {
       Object.keys(categories) as Category[],
     ),
     source: validOption(query.source, platforms),
+    account_id: typeof query.account_id === "string" ? query.account_id : "",
     flow_type: validOption(query.flow_type, Object.keys(flows) as FlowType[]),
     page: Number.isSafeInteger(page) && page > 0 ? page : 1,
   };
@@ -154,6 +169,7 @@ const query = computed(() => ({
   date_to: filters.value.date_to || undefined,
   category: filters.value.category || undefined,
   source: filters.value.source || undefined,
+  account_id: filters.value.account_id || undefined,
   flow_type: filters.value.flow_type || undefined,
 }));
 const advancedCount = computed(
@@ -162,6 +178,7 @@ const advancedCount = computed(
       filters.value.date_from,
       filters.value.date_to,
       filters.value.category,
+      filters.value.account_id,
       filters.value.flow_type,
     ].filter(Boolean).length,
 );
@@ -296,6 +313,13 @@ onMounted(() => {
   viewport?.addEventListener("resize", resizeEditor);
   viewport?.addEventListener("scroll", resizeEditor);
   reducedMotion.addEventListener("change", stopEntrance);
+  void listAccounts(true)
+    .then((res) => {
+      accounts.value = res.items;
+    })
+    .catch(() => {
+      accounts.value = [];
+    });
   load();
 });
 onUnmounted(() => {
@@ -385,7 +409,7 @@ function changePage(offset: number) {
   navigateFilters({ ...filters.value, page: filters.value.page + offset });
 }
 function changeFilter(
-  field: "date_from" | "date_to" | "category" | "flow_type",
+  field: "date_from" | "date_to" | "category" | "account_id" | "flow_type",
   event: Event,
 ) {
   const value = (event.target as HTMLInputElement | HTMLSelectElement).value;
@@ -768,6 +792,18 @@ async function exportLedger(format: "csv" | "xlsx") {
                 </option>
               </select>
             </label>
+            <label v-if="accounts.length"
+              >银行账户
+              <select
+                :value="filters.account_id"
+                @change="changeFilter('account_id', $event)"
+              >
+                <option value="">全部账户</option>
+                <option v-for="acc in accounts" :key="acc.id" :value="acc.id">
+                  {{ formatAccountLabel(acc) }}
+                </option>
+              </select>
+            </label>
           </div>
         </div>
       </div>
@@ -862,7 +898,7 @@ async function exportLedger(format: "csv" | "xlsx") {
                     <td class="ledger-row-meta" role="cell">
                       <span class="transaction-source"
                         ><PlatformLogo :source="t.source" :size="19" />{{
-                          sources[t.source]
+                          accountTag(t.account_id) || sources[t.source]
                         }}</span
                       >
                       <span class="ledger-row-category">{{
@@ -874,7 +910,9 @@ async function exportLedger(format: "csv" | "xlsx") {
                         signedAmount(t)
                       }}</strong>
                       <time :datetime="t.occurred_at">{{
-                        toLocalInput(t.occurred_at).slice(11)
+                        t.time_precision === "date"
+                          ? "当日记账"
+                          : toLocalInput(t.occurred_at).slice(11)
                       }}</time>
                     </td>
                   </tr>

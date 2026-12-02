@@ -154,6 +154,10 @@ class FallbackIntelligence:
 
     def parse_bill_file(self, data: bytes, filename: str, source: str) -> ParseResult:
         rows = load_table(data, filename)
+        if source == "bank" or filename.lower().endswith(".pdf"):
+            from .bank_parser import parse_bank_rows  # noqa: PLC0415
+
+            return parse_bank_rows(rows)
         table, platform = self._locate_table(rows, source)
         return self._to_drafts(table, platform)
 

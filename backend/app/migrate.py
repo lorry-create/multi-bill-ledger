@@ -25,19 +25,31 @@ from . import models  # noqa: F401  导入以注册全部表
 from .config import load_settings
 from .db import Base, build_engine, build_session_factory, session_scope
 
-VERSION = "003"
-NAME = "sync_token_expiry"
+VERSION = "004"
+NAME = "bank_accounts"
 
 
 def _ensure_incremental_columns(engine) -> None:  # noqa: ANN001
     """为已存在的旧库平滑补齐新增可选列，避免保留历史数据时被迫 --drop。"""
     inspector = inspect(engine)
-    if "sync_tokens" not in inspector.get_table_names():
-        return
-    existing = {col["name"] for col in inspector.get_columns("sync_tokens")}
-    if "expires_at" not in existing:
+    tables = set(inspector.get_table_names())
+    alters: list[str] = []
+    if "sync_tokens" in tables:
+        cols = {col["name"] for col in inspector.get_columns("sync_tokens")}
+        if "expires_at" not in cols:
+            alters.append("ALTER TABLE sync_tokens ADD COLUMN expires_at TIMESTAMP")
+    if "import_batches" in tables:
+        cols = {col["name"] for col in inspector.get_columns("import_batches")}
+        if "account_id" not in cols:
+            alters.append("ALTER TABLE import_batches ADD COLUMN account_id VARCHAR(36)")
+    if "transactions" in tables:
+        cols = {col["name"] for col in inspector.get_columns("transactions")}
+        if "account_id" not in cols:
+            alters.append("ALTER TABLE transactions ADD COLUMN account_id VARCHAR(36)")
+    if alters:
         with engine.begin() as conn:
-            conn.execute(text("ALTER TABLE sync_tokens ADD COLUMN expires_at TIMESTAMP"))
+            for stmt in alters:
+                conn.execute(text(stmt))
 
 
 def ddl_statements(dialect) -> list[str]:  # noqa: ANN001

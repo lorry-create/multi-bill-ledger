@@ -5,6 +5,7 @@ import {
   BarChart3,
   BookOpenCheck,
   Check,
+  Landmark,
   LogOut,
   ChevronDown,
   Menu,
@@ -31,6 +32,7 @@ const compactNavigation = window.matchMedia("(max-width: 900px)");
 const nav = [
   { to: "/report", label: "月度报告", icon: BarChart3 },
   { to: "/transactions", label: "全部账单", icon: WalletCards },
+  { to: "/accounts", label: "银行账户", icon: Landmark },
   { to: "/rules", label: "分类规则", icon: BookOpenCheck },
   { to: "/sync", label: "自动同步", icon: RefreshCw },
 ];

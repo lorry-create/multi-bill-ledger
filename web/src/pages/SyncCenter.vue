@@ -90,7 +90,7 @@ const connectors = ref<SyncConnectorItem[]>([]);
 const runs = ref<SyncRunItem[]>([]);
 const tokens = ref<SyncTokenItem[]>([]);
 
-const targetMonths = reactive<Record<Source, string>>({
+const targetMonths = reactive<Record<string, string>>({
   alipay: defaultPreviousMonth(),
   wechat: currentMonthStr(),
 });

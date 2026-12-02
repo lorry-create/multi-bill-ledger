@@ -62,8 +62,8 @@
   position: relative;
   isolation: isolate;
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  width: min(100%, 276px);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  width: min(100%, 368px);
   padding: 3px;
   border: 1px solid var(--ledger-line);
   border-radius: 10px;
@@ -74,7 +74,7 @@
   position: absolute;
   z-index: -1;
   inset: 3px auto 3px 3px;
-  width: calc((100% - 6px) / 3);
+  width: calc((100% - 6px) / 4);
   border: 1px solid var(--ledger-line);
   border-radius: 7px;
   background: #fff;

@@ -26,7 +26,7 @@ from .db import build_engine, build_session_factory
 from .errors import register_error_handlers
 from .intelligence.factory import build_intelligence
 from .middleware import ContractVersionMiddleware
-from .routers import auth, budgets, exports, health, reports, rules, sync, transactions
+from .routers import accounts, auth, budgets, exports, health, reports, rules, sync, transactions
 from .routers import imports as imports_api
 from .services.worker import ImportWorker
 
@@ -152,6 +152,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(rules.router)
     app.include_router(exports.router)
     app.include_router(sync.router)
+    app.include_router(accounts.router)
 
     # 后端的 /openapi.json 是"已实现部分"的自描述，得和权威契约对得上
     _original_openapi = app.openapi

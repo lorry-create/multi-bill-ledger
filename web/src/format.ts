@@ -34,6 +34,7 @@ export const flows: Record<FlowType, string> = {
 export const sources: Record<Source, string> = {
   alipay: "支付宝",
   wechat: "微信支付",
+  bank: "银行卡",
 };
 export const yuan = (fen: number) =>
   new Intl.NumberFormat("zh-CN", { style: "currency", currency: "CNY" }).format(

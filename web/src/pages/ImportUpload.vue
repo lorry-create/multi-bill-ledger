@@ -1,29 +1,103 @@
 <script setup lang="ts">
-import { ref } from "vue";
-import { useRouter } from "vue-router";
+import { computed, onMounted, ref } from "vue";
+import { useRoute, useRouter } from "vue-router";
 import {
+  AlertTriangle,
+  ArrowRight,
+  Download,
   FileSpreadsheet,
   ImageUp,
+  LockKeyhole,
   UploadCloud,
-  ArrowRight,
+  X,
 } from "@lucide/vue";
 import { api } from "../api";
 import type { Batch, IngestionMethod, Source } from "../api";
-import { AlertTriangle, X } from "@lucide/vue";
+import {
+  downloadGenericBankTemplate,
+  formatAccountLabel,
+  listAccounts,
+} from "../api/accounts";
+import type { AccountItem } from "../api/accounts";
+import { download } from "../format";
+import { notify } from "../motion";
 import { errorText, withCsrfRetry } from "../session";
 import PlatformLogo from "../components/PlatformLogo.vue";
 
+const route = useRoute();
 const router = useRouter(),
   source = ref<Source>("wechat"),
   method = ref<IngestionMethod>("file"),
   file = ref<File | null>(null),
+  accountId = ref(""),
+  filePassword = ref(""),
+  accounts = ref<AccountItem[]>([]),
   dragging = ref(false),
   busy = ref(false),
   error = ref(""),
   duplicateBatch = ref<Batch | null>(null);
 const fileInput = ref<HTMLInputElement | null>(null);
+
+const isPdfSelected = computed(
+  () =>
+    source.value === "bank" &&
+    method.value === "file" &&
+    Boolean(file.value?.name.toLowerCase().endsWith(".pdf")),
+);
+
+onMounted(async () => {
+  const qSource = route.query.source;
+  if (qSource === "wechat" || qSource === "alipay" || qSource === "bank") {
+    source.value = qSource;
+  }
+  const qAcc = route.query.account_id;
+  if (typeof qAcc === "string" && qAcc) {
+    accountId.value = qAcc;
+  }
+  try {
+    accounts.value = (await listAccounts(false)).items;
+    if (
+      source.value === "bank" &&
+      !accountId.value &&
+      accounts.value.length === 1
+    ) {
+      accountId.value = accounts.value[0].id;
+    }
+  } catch {
+    accounts.value = [];
+  }
+});
+
+function selectSource(next: Source) {
+  if (source.value === next) return;
+  source.value = next;
+  error.value = "";
+  if (next === "bank") {
+    method.value = "file";
+    if (!accountId.value && accounts.value.length === 1) {
+      accountId.value = accounts.value[0].id;
+    }
+  } else {
+    filePassword.value = "";
+    if (file.value?.name.toLowerCase().endsWith(".pdf")) {
+      clearFile();
+    }
+  }
+}
+
+async function handleDownloadTemplate() {
+  try {
+    const blob = await downloadGenericBankTemplate();
+    download(blob, "归账_通用银行卡流水模板.csv");
+    notify("已下载通用银行卡流水模板");
+  } catch (e) {
+    error.value = errorText(e);
+  }
+}
+
 function clearFile() {
   file.value = null;
+  filePassword.value = "";
   error.value = "";
   if (fileInput.value) fileInput.value.value = "";
 }
@@ -63,6 +137,7 @@ function switchMethod(next: IngestionMethod) {
   if (next === method.value) return;
   method.value = next;
   file.value = null;
+  filePassword.value = "";
   dragging.value = false;
   error.value = "";
 }
@@ -77,28 +152,45 @@ async function submit() {
     error.value = `${image ? "截图不能超过 5 MiB" : "账单文件不能超过 10 MiB"}。`;
     return;
   }
-  if (
-    !(image
-      ? /^image\/(png|jpeg)$/.test(f.type) || /\.(png|jpe?g)$/i.test(f.name)
-      : /\.(csv|xlsx)$/i.test(f.name))
-  ) {
+  const allowBankPdf = source.value === "bank" && !image;
+  const validExt = image
+    ? /^image\/(png|jpeg)$/.test(f.type) || /\.(png|jpe?g)$/i.test(f.name)
+    : allowBankPdf
+      ? /\.(csv|xlsx|pdf)$/i.test(f.name)
+      : /\.(csv|xlsx)$/i.test(f.name);
+  if (!validExt) {
     error.value = image
       ? "请选择 PNG 或 JPEG 图片。"
-      : "请选择 CSV 或 XLSX 文件。";
+      : allowBankPdf
+        ? "银行卡账单支持 CSV、XLSX 或 PDF 电子流水文件。"
+        : "请选择 CSV 或 XLSX 文件。";
     return;
   }
   busy.value = true;
   error.value = "";
   duplicateBatch.value = null;
   try {
+    const body: {
+      source: Source;
+      ingestion_method: IngestionMethod;
+      file: File;
+      account_id?: string;
+      file_password?: string;
+    } = {
+      source: source.value,
+      ingestion_method: method.value,
+      file: f,
+    };
+    if (source.value === "bank" && accountId.value) {
+      body.account_id = accountId.value;
+    }
+    if (isPdfSelected.value && filePassword.value.trim()) {
+      body.file_password = filePassword.value.trim();
+    }
     const batch = await withCsrfRetry((token) =>
-      api.createImport(
-        {
-          body: { source: source.value, ingestion_method: method.value, file: f },
-        },
-        token,
-      ),
+      api.createImport({ body }, token),
     );
+    filePassword.value = "";
     const hasDupAlert =
       Boolean(batch.duplicate_match) ||
       batch.issues.some(
@@ -123,7 +215,7 @@ async function submit() {
     <header class="page-head">
       <div>
         <h1>导入账单</h1>
-        <p>上传账单文件或交易截图，识别后逐笔核对。</p>
+        <p>上传微信、支付宝或银行卡流水（支持 CSV、XLSX、银行加密 PDF 及交易截图），识别后逐笔核对。</p>
       </div>
     </header>
     <section v-reveal class="upload-main">
@@ -135,7 +227,7 @@ async function submit() {
             :class="{ selected: source === 'wechat' }"
             :aria-pressed="source === 'wechat'"
             :disabled="busy"
-            @click="source = 'wechat'"
+            @click="selectSource('wechat')"
           >
             <PlatformLogo source="wechat" :size="30" />
             <span><strong>微信支付</strong></span
@@ -145,14 +237,53 @@ async function submit() {
             :class="{ selected: source === 'alipay' }"
             :aria-pressed="source === 'alipay'"
             :disabled="busy"
-            @click="source = 'alipay'"
+            @click="selectSource('alipay')"
           >
             <PlatformLogo source="alipay" :size="30" />
             <span><strong>支付宝</strong></span
+            ><span class="radio-dot"></span></button
+          ><button
+            class="source-option"
+            :class="{ selected: source === 'bank' }"
+            :aria-pressed="source === 'bank'"
+            :disabled="busy"
+            @click="selectSource('bank')"
+          >
+            <PlatformLogo source="bank" :size="30" />
+            <span><strong>银行卡</strong></span
             ><span class="radio-dot"></span>
           </button>
         </div>
       </fieldset>
+
+      <div v-if="source === 'bank'" class="bank-options-box">
+        <div class="bank-account-row">
+          <label class="bank-account-field">
+            <span>归账银行账户（可选）</span>
+            <select v-model="accountId" :disabled="busy">
+              <option value="">暂不绑定具体账户</option>
+              <option v-for="acc in accounts" :key="acc.id" :value="acc.id">
+                {{ formatAccountLabel(acc) }}
+              </option>
+            </select>
+          </label>
+          <RouterLink to="/accounts" class="text-btn bank-manage-link">
+            管理银行账户
+          </RouterLink>
+        </div>
+        <div class="bank-template-bar">
+          <span>自动识别平安银行、建设银行、招商银行、工商银行 CSV / XLSX / 加密 PDF 流水。</span>
+          <button
+            type="button"
+            class="text-btn template-dl-btn"
+            :disabled="busy"
+            @click="handleDownloadTemplate"
+          >
+            <Download :size="14" /> 下载通用模板
+          </button>
+        </div>
+      </div>
+
       <fieldset class="ingest-method">
         <legend>导入内容</legend>
         <div class="method-tabs">
@@ -181,13 +312,15 @@ async function submit() {
         @drop.prevent="onDrop"
         ><input
           ref="fileInput"
-          :key="method"
+          :key="`${source}-${method}`"
           type="file"
           :aria-label="method === 'file' ? '选择账单文件' : '选择交易截图'"
           :disabled="busy"
           :accept="
             method === 'file'
-              ? '.csv,.xlsx'
+              ? source === 'bank'
+                ? '.csv,.xlsx,.pdf,application/pdf'
+                : '.csv,.xlsx'
               : '.png,.jpg,.jpeg,image/png,image/jpeg'
           "
           @change="choose"
@@ -196,11 +329,28 @@ async function submit() {
         ><strong>{{ file ? "已选择文件，点击可替换" : method === "file" ? "选择或拖入账单文件" : "选择或拖入交易截图" }}</strong
         ><span>{{
           method === "file"
-            ? "CSV、XLSX，单个文件不超过 10 MiB"
+            ? source === "bank"
+              ? "CSV、XLSX、PDF（支持银行加密电子流水），不超过 10 MiB"
+              : "CSV、XLSX，单个文件不超过 10 MiB"
             : "PNG、JPEG，单张图片不超过 5 MiB"
         }}</span></label
       >
       <div v-if="file" class="selected-file" role="status"><FileSpreadsheet v-if="method === 'file'" :size="19" /><ImageUp v-else :size="19" /><span><strong>{{ file.name }}</strong><small>{{ (file.size / 1024).toFixed(1) }} KB · {{ busy ? '上传处理中' : '已就绪，等待导入' }}</small></span><button type="button" class="icon-btn" aria-label="移除已选文件" :disabled="busy" @click="clearFile"><X :size="17" /></button></div>
+
+      <label v-if="isPdfSelected" class="pdf-password-box">
+        <span class="pdf-pwd-label">
+          <LockKeyhole :size="15" /> PDF 打开密码（如未加密可留空）
+        </span>
+        <input
+          v-model="filePassword"
+          type="password"
+          autocomplete="off"
+          placeholder="例如身份证后 6 位或银行短信密码"
+          :disabled="busy"
+        />
+        <small>密码仅用于在服务端内存中一次性解密该文件，绝不记录日志或写入数据库。</small>
+      </label>
+
       <p v-if="error" class="form-error" role="alert">{{ error }}</p>
       <div class="upload-action">
         <span>逐笔确认后计入月报</span>
@@ -309,8 +459,97 @@ async function submit() {
 }
 .ingest-sheet fieldset { min-width: 0; margin: 0 0 22px; padding: 0; border: 0; }
 .ingest-sheet legend { padding: 0 0 9px; color: #405b77; font-size: 13px; font-weight: 650; }
-.ingest-sheet .source-grid { margin: 0; gap: 10px; grid-template-columns: 1fr 1fr; }
+.ingest-sheet .source-grid { margin: 0; gap: 10px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .ingest-sheet .source-option { min-height: 55px; padding: 9px 13px; gap: 8px; border-radius: 10px; }
+.bank-options-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: -6px 0 22px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: #f4f8fd;
+  border: 1px solid #d4e3f3;
+}
+.bank-account-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.bank-account-field {
+  flex: 1;
+  min-width: 220px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.bank-account-field span {
+  font-size: 12px;
+  font-weight: 600;
+  color: #35526f;
+}
+.bank-account-field select {
+  height: 40px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid #c5d7ea;
+  background: #fff;
+  color: #17304a;
+}
+.bank-manage-link {
+  height: 40px;
+  display: inline-flex;
+  align-items: center;
+  font-size: 13px;
+}
+.bank-template-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+  color: #516c87;
+}
+.template-dl-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+}
+.pdf-password-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 14px;
+  padding: 13px 15px;
+  border-radius: 12px;
+  background: #f5f9ff;
+  border: 1px solid #c5dbf2;
+}
+.pdf-pwd-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #1d3c5e;
+}
+.pdf-password-box input {
+  height: 40px;
+  padding: 0 12px;
+  border-radius: 9px;
+  border: 1px solid #bfd5eb;
+  background: #fff;
+}
+.pdf-password-box small {
+  font-size: 12px;
+  color: #55708b;
+}
+@media (max-width: 600px) {
+  .ingest-sheet .source-grid { grid-template-columns: 1fr; }
+}
 .ingest-sheet .method-tabs { margin: 0; display: inline-flex; max-width: 100%; border-bottom: none; }
 .ingest-sheet .method-tabs button { padding: 8px 15px; }
 .ingest-sheet .dropzone {

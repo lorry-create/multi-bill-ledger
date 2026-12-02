@@ -634,6 +634,14 @@
                   "file": {
                     "type": "string",
                     "format": "binary"
+                  },
+                  "account_id": {
+                    "type": "string",
+                    "description": "可选：归属银行账户 ID（仅银行卡账单关联账户时传入）。"
+                  },
+                  "file_password": {
+                    "type": "string",
+                    "description": "可选：加密 PDF 银行流水打开密码，仅在服务端内存解密，不落库。"
                   }
                 },
                 "required": [
@@ -2017,6 +2025,15 @@
           },
           {
             "in": "query",
+            "name": "account_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "可选：按个人银行账户 ID 筛选。"
+          },
+          {
+            "in": "query",
             "name": "flow_type",
             "required": false,
             "schema": {
@@ -3289,6 +3306,15 @@
           },
           {
             "in": "query",
+            "name": "account_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "可选：按个人银行账户 ID 筛选。"
+          },
+          {
+            "in": "query",
             "name": "flow_type",
             "required": false,
             "schema": {
@@ -3477,7 +3503,8 @@
         "type": "string",
         "enum": [
           "alipay",
-          "wechat"
+          "wechat",
+          "bank"
         ],
         "description": "共享模型 Source；HTTP请求与响应均遵守本定义。"
       },
@@ -3807,6 +3834,18 @@
               "$ref": "#/components/schemas/Issue"
             },
             "description": "解析、识别或分类的字段问题；空数组表示暂无问题。"
+          },
+          "time_precision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "datetime",
+              "date",
+              null
+            ],
+            "description": "可选：原始账单时间精度（datetime 精确到分秒，date 仅有记账日期）。"
           }
         },
         "required": [
@@ -3965,6 +4004,25 @@
             "type": "string",
             "const": "confirmed",
             "description": "BatchStatus为批次状态；交易status为confirmed，草稿不进入报表。"
+          },
+          "account_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "可选：归属个人银行账户 ID，旧记录与非银行记录为 null。"
+          },
+          "time_precision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "datetime",
+              "date",
+              null
+            ],
+            "description": "可选：原始账单时间精度（datetime 精确到分秒，date 仅有记账日期）。"
           }
         },
         "required": [
@@ -4047,6 +4105,13 @@
           "duplicate_match": {
             "$ref": "#/components/schemas/DuplicateBatchMatch",
             "description": "命中相同文件或高度相似历史截图时返回来源批次摘要，未命中时省略。"
+          },
+          "account_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "可选：本次导入关联的个人银行账户 ID。"
           }
         },
         "required": [
