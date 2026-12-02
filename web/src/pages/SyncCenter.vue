@@ -122,6 +122,7 @@ const bindingLocalAgent = ref(false);
 const stoppingLocalAgent = ref(false);
 
 let pollTimer: number | undefined;
+let disposed = false;
 
 const hasActiveRun = computed(() =>
   runs.value.some((r) =>
@@ -142,6 +143,7 @@ const bindCommand = computed(() => {
 });
 
 function schedulePolling() {
+  if (disposed) return;
   if (pollTimer !== undefined) {
     window.clearTimeout(pollTimer);
     pollTimer = undefined;
@@ -153,6 +155,7 @@ function schedulePolling() {
 }
 
 async function loadAll(silent = false) {
+  if (disposed) return;
   if (!silent) {
     if (connectors.value.length) refreshing.value = true;
     else loading.value = true;
@@ -168,6 +171,7 @@ async function loadAll(silent = false) {
       listSyncTokens(),
       getLocalAgentStatus().catch(() => null),
     ]);
+    if (disposed) return;
     agentOnline.value = connRes.agent_online;
     agentLastSeenAt.value = connRes.agent_last_seen_at;
     connectors.value = connRes.items;
@@ -189,6 +193,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  disposed = true;
   if (pollTimer !== undefined) {
     window.clearTimeout(pollTimer);
     pollTimer = undefined;

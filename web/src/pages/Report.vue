@@ -84,6 +84,9 @@ const report = ref<MonthlyReport | null>(null),
   exporting = ref(false),
   exportRetryable = ref(false);
 let reportRequest = 0;
+onUnmounted(() => {
+  reportRequest++;
+});
 
 const budgetCategoryOptions = Object.entries(categories).filter(
   ([key]) => key !== "pending",
