@@ -10,6 +10,7 @@ from typing import Any
 from .api_client import SyncApiClient, SyncApiError
 from .collectors.alipay_playwright import AlipayPlaywrightCollector, previous_month
 from .collectors.inbox_watchdog import InboxWatcher
+from .collectors.wechat_bill_file_downloader import WeChatBillFileDownloader
 from .collectors.wechat_pc_uia import WeChatPcUiaCollector, discover_wechat_file_dirs
 from .config import AgentConfig
 from .notifier import notify
@@ -31,6 +32,9 @@ class SyncEngine:
             login_timeout_seconds=config.alipay_login_timeout_seconds,
         )
         self._wechat = WeChatPcUiaCollector()
+        self._wechat_downloader = WeChatBillFileDownloader(
+            download_dir=config.download_dir,
+        )
         shared_dirs: list[Path] = []
         downloads_dir = Path.home() / "Downloads"
         if downloads_dir.is_dir():
@@ -94,6 +98,45 @@ class SyncEngine:
                 self._notify_run_result("支付宝", month, last_resp)
             return last_resp
 
+    def run_wechat_bill_download_sync(
+        self,
+        *,
+        target_month: str | None = None,
+        run_id: str | None = None,
+        auto_confirm: bool | None = None,
+    ) -> dict[str, Any]:
+        """优先执行 PC 微信「账单流水文件 → 查看详情 → 自动另存为 → 上传入账」全自动流程。"""
+        with self._sync_lock:
+            def _on_status(msg: str) -> None:
+                logger.info(msg)
+                if run_id:
+                    try:
+                        self._api.update_run(run_id, status="running", message=msg)
+                    except SyncApiError:
+                        pass
+
+            dl = self._wechat_downloader.download_latest_bill(
+                target_month=target_month, on_status=_on_status
+            )
+            if dl.files:
+                last_resp: dict[str, Any] = {}
+                for bill_path in dl.files:
+                    resp = self._api.ingest_file(
+                        source="wechat",
+                        file_path=bill_path,
+                        target_month=target_month,
+                        run_id=run_id,
+                        auto_confirm=auto_confirm,
+                    )
+                    last_resp = self._api.wait_for_run(resp["run_id"], timeout=60.0)
+                    self._notify_run_result("微信支付", bill_path.name, last_resp)
+                return last_resp
+            return {
+                "status": "failed",
+                "error_code": dl.error_code or "WECHAT_DOWNLOAD_FAILED",
+                "message": dl.error_message or "未下载到微信账单文件",
+            }
+
     def run_wechat_sync(
         self,
         *,
@@ -102,6 +145,37 @@ class SyncEngine:
         auto_confirm: bool | None = None,
         trigger_type: str = "realtime",
     ) -> dict[str, Any]:
+        # 手动触发优先尝试 PC 微信「账单流水文件 → 查看详情 → 保存」全量自动下载；
+        # 若界面无账单文件卡片，再自动回退扫描 Downloads 与消费卡片采集。
+        if trigger_type == "manual":
+            dl_resp = self.run_wechat_bill_download_sync(
+                target_month=target_month,
+                run_id=run_id,
+                auto_confirm=auto_confirm,
+            )
+            if dl_resp.get("status") in {"completed", "needs_review"}:
+                return dl_resp
+            if dl_resp.get("error_code") not in {
+                "WECHAT_BILL_CARD_NOT_FOUND",
+                "WECHAT_AUTO_DEPS_MISSING",
+            }:
+                if run_id:
+                    try:
+                        st = (
+                            "waiting_login"
+                            if dl_resp.get("error_code") == "WECHAT_NOT_LOGGED_IN"
+                            else "failed"
+                        )
+                        self._api.update_run(
+                            run_id,
+                            status=st,
+                            error_code=dl_resp.get("error_code"),
+                            message=dl_resp.get("message"),
+                        )
+                    except SyncApiError:
+                        pass
+                return dl_resp
+
         with self._sync_lock:
             result = self._wechat.collect(target_month=target_month)
             if result.error_code:

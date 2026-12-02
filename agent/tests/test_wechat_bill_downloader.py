@@ -1,0 +1,209 @@
+"""PC 微信 4.0「账单流水文件 → 查看详情 → 保存 → 上传入账」自动化流程测试。"""
+
+from __future__ import annotations
+
+import io
+import os
+import sys
+import tempfile
+import unittest
+import uuid
+from pathlib import Path
+from unittest.mock import MagicMock
+
+from openpyxl import Workbook
+
+AGENT_DIR = Path(__file__).resolve().parents[1]
+REPO_ROOT = AGENT_DIR.parent
+BACKEND_DIR = REPO_ROOT / "backend"
+for p in (str(AGENT_DIR), str(BACKEND_DIR)):
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+from bill_sync_agent.collectors.wechat_bill_file_downloader import (  # noqa: E402
+    OcrBox,
+    WeChatBillFileDownloader,
+    locate_bill_file_detail_button,
+    locate_wechat_pay_chat,
+)
+
+
+def _sample_wechat_xlsx() -> bytes:
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["微信支付账单明细"])
+    ws.append(["微信昵称：[ljy]"])
+    ws.append(["起始时间：[2026-11-02 00:00:00] 终止时间：[2026-12-02 15:16:07]"])
+    ws.append(["----------------------微信支付账单明细列表--------------------"])
+    ws.append(
+        ["交易时间", "交易类型", "交易对方", "商品", "收/支", "金额(元)", "支付方式", "当前状态", "交易单号"]
+    )
+    ws.append(["2026-12-01 20:46:31", "商户消费", "回味炒粉大运店", "炒粉", "支出", 10, "零钱通", "支付成功", "WX-DL-001"])
+    ws.append(["2026-11-30 09:53:47", "商户消费", "深圳市龙岗区人民医院", "门诊", "支出", 1242.83, "零钱通", "支付成功", "WX-DL-002"])
+    ws.append(["2026-11-18 13:02:01", "转账-退款", "/", "转账备注:定金", "收入", 100, "零钱通", "已全额退款", "WX-DL-003"])
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+class WeChatBillDownloaderTest(unittest.TestCase):
+    def test_ocr_locators_distinguish_sidebar_header_and_latest_card(self) -> None:
+        """基于真实微信 4.0（1024x833）布局坐标，验证精准定位左侧「微信支付」与最新「查看详情」。"""
+        boxes = [
+            # 顶栏标题（不应被当成左侧会话项）
+            OcrBox("微信支付", 237, 41, 295, 62),
+            # 左侧会话列表项（应命中）
+            OcrBox("微信支付", 106, 522, 162, 540),
+            # 较早的旧卡片（不应被优先点击）
+            OcrBox("账单流水文件", 465, 140, 559, 160),
+            OcrBox("查看详情", 465, 290, 522, 308),
+            # 最靠下的最新账单流水文件卡片（应命中该卡片的查看详情，而非重新申请）
+            OcrBox("账单流水文件", 465, 493, 559, 513),
+            OcrBox("你申请的账单流水文件已生成，请查阅", 466, 516, 690, 536),
+            OcrBox("查看详情", 465, 693, 522, 711),
+            OcrBox("重新申请", 465, 734, 522, 752),
+        ]
+        pay_xy = locate_wechat_pay_chat(boxes, 1024, 833)
+        self.assertEqual((134, 531), pay_xy)
+
+        detail_xy = locate_bill_file_detail_button(boxes, 1024, 833)
+        self.assertEqual((494, 702), detail_xy)
+
+    def test_complete_save_dialog_writes_and_returns_xlsx(self) -> None:
+        """验证接管 Windows 另存为对话框后重定向路径、点击保存并返回落盘 XLSX。"""
+        with tempfile.TemporaryDirectory(prefix="mbl_wx_dl_") as tmp:
+            root = Path(tmp)
+            dl_dir = root / "agent_downloads"
+            sys_dl = root / "Downloads"
+            sys_dl.mkdir()
+
+            downloader = WeChatBillFileDownloader(
+                download_dir=dl_dir, system_downloads_dir=sys_dl
+            )
+
+            expected_name = "微信支付账单流水文件(20261102-20261202)_20261202151607"
+            state = {"value": expected_name}
+
+            vp = MagicMock()
+            type(vp).Value = property(lambda _self: state["value"])
+            vp.SetValue.side_effect = lambda v: state.__setitem__("value", v)
+
+            edit_ctrl = MagicMock()
+            edit_ctrl.Exists.return_value = True
+            edit_ctrl.GetValuePattern.return_value = vp
+
+            save_btn = MagicMock()
+            save_btn.Exists.return_value = True
+
+            def _do_save(*_a, **_kw):
+                out_path = Path(state["value"])
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                out_path.write_bytes(_sample_wechat_xlsx())
+
+            save_btn.Click.side_effect = _do_save
+
+            dlg = MagicMock()
+            dlg.EditControl.return_value = edit_ctrl
+            dlg.ButtonControl.return_value = save_btn
+
+            auto = MagicMock()
+            confirm_dlg = MagicMock()
+            confirm_dlg.Exists.return_value = False
+            auto.WindowControl.return_value = confirm_dlg
+
+            saved = downloader._complete_save_dialog(auto, dlg, before_downloads={})
+            self.assertIsNotNone(saved)
+            assert saved is not None
+            self.assertTrue(saved.is_file())
+            self.assertEqual(f"{expected_name}.xlsx", saved.name)
+            self.assertEqual(dl_dir, saved.parent)
+
+    def test_end_to_end_downloaded_wechat_xlsx_to_live_backend_ingest(self) -> None:
+        """端到端联调：模拟下载落盘的微信 2026 XLSX -> 经设备令牌上传到后端 -> Worker 解析入账。"""
+        tmp_db = Path(tempfile.mkdtemp(prefix="mbl_wx_e2e_")) / "e2e.db"
+        os.environ["APP_ENV"] = "test"
+        os.environ["DATABASE_URL"] = f"sqlite+pysqlite:///{tmp_db.as_posix()}"
+        os.environ["SESSION_SECRET"] = "test-session-secret-not-for-production"
+        os.environ["DATA_ENCRYPTION_KEY"] = "test-data-key-not-for-production"
+        os.environ["COOKIE_SECURE"] = "0"
+
+        from fastapi.testclient import TestClient  # noqa: PLC0415
+        from app import models  # noqa: PLC0415
+        from app.config import load_settings  # noqa: PLC0415
+        from app.db import Base  # noqa: PLC0415
+        from app.intelligence.fallback import FallbackIntelligence  # noqa: PLC0415
+        from app.main import create_app  # noqa: PLC0415
+        from app.security import hash_password  # noqa: PLC0415
+        from app.services.worker import ImportWorker  # noqa: PLC0415
+
+        test_app = create_app(load_settings())
+        Base.metadata.create_all(test_app.state.engine)
+        worker = ImportWorker(
+            test_app.state.session_factory,
+            FallbackIntelligence(),
+            test_app.state.settings,
+            worker_id="wx-e2e-worker",
+        )
+
+        db = test_app.state.session_factory()
+        try:
+            db.add(
+                models.User(
+                    id=str(uuid.uuid4()),
+                    username="wx_e2e_user",
+                    password_hash=hash_password("WxE2e@2026"),
+                    is_active=True,
+                )
+            )
+            db.commit()
+        finally:
+            db.close()
+
+        client = TestClient(test_app)
+        csrf = client.post(
+            "/api/auth/login", json={"username": "wx_e2e_user", "password": "WxE2e@2026"}
+        ).json()["csrf_token"]
+
+        # 1) 生成设备令牌
+        tok = client.post(
+            "/api/sync/tokens",
+            json={"name": "PC 微信 4.0 助手", "expires_in_days": 30},
+            headers={"X-CSRF-Token": csrf},
+        )
+        self.assertEqual(201, tok.status_code, tok.text)
+        bearer = tok.json()["plain_token"]
+
+        # 2) Agent 将下载落盘的微信 XLSX 推给 /api/sync/agent/ingest/file
+        ingest = client.post(
+            "/api/sync/agent/ingest/file",
+            data={"source": "wechat", "target_month": "2026-11", "auto_confirm": "true"},
+            files={
+                "file": (
+                    "微信支付账单流水文件(20261102-20261202)_20261202151607.xlsx",
+                    _sample_wechat_xlsx(),
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                )
+            },
+            headers={
+                "Authorization": f"Bearer {bearer}",
+                "Idempotency-Key": f"wx-e2e-{uuid.uuid4().hex[:12]}",
+            },
+        )
+        self.assertEqual(202, ingest.status_code, ingest.text)
+        run_id = ingest.json()["run_id"]
+
+        # 3) Worker 处理批次并触发自动入账/待核对
+        self.assertTrue(worker.tick())
+        run_info = client.get(
+            f"/api/sync/agent/runs/{run_id}",
+            headers={
+                "Authorization": f"Bearer {bearer}",
+                "Idempotency-Key": f"wx-e2e-{uuid.uuid4().hex[:12]}",
+            },
+        ).json()
+        self.assertIn(run_info["status"], ("completed", "needs_review"), run_info)
+        self.assertEqual(3, run_info["fetched_count"])
+
+
+if __name__ == "__main__":
+    unittest.main()

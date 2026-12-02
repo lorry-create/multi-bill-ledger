@@ -49,6 +49,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="立即扫描收件箱、系统 Downloads 与 PC 微信文件接收目录中的官方账单并自动上传",
     )
+    parser.add_argument(
+        "--download-wechat-bill",
+        action="store_true",
+        help="自动操作本机 PC 微信点击「微信支付 → 账单流水文件 → 查看详情 → 保存」并上传归账",
+    )
     args = parser.parse_args(argv)
 
     if args.test_wechat_uia:
@@ -91,6 +96,10 @@ def main(argv: list[str] | None = None) -> int:
             count = engine._inbox.scan_once()
             print(json.dumps({"uploaded_bill_files": count}, ensure_ascii=False))
             return 0
+        if args.download_wechat_bill:
+            res = engine.run_wechat_bill_download_sync(target_month=args.month)
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0 if res.get("status") in {"completed", "needs_review"} else 1
         if args.sync_now == "alipay":
             res = engine.run_alipay_sync(target_month=args.month)
             print(json.dumps(res, ensure_ascii=False, indent=2))

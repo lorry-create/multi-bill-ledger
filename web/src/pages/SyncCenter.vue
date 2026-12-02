@@ -350,7 +350,7 @@ async function copyText(text: string, key: string) {
                   {{
                     item.source === "alipay"
                       ? "Playwright 持久化浏览器 · 按月自动导出 CSV"
-                      : "PC 微信「微信支付」卡片只读采集 · 实时/补录"
+                      : "PC 微信「账单流水文件 → 查看详情」自动下载保存 + 卡片采集"
                   }}
                 </small>
               </div>
