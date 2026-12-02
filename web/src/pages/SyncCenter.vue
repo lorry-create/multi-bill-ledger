@@ -20,15 +20,19 @@ import {
 } from "@lucide/vue";
 import type { Source } from "../api";
 import {
+  bindAndStartLocalAgent,
   createSyncRun,
   createSyncToken,
+  getLocalAgentStatus,
   listSyncConnectors,
   listSyncRuns,
   listSyncTokens,
   patchSyncConnector,
   revokeSyncToken,
+  stopLocalAgent,
 } from "../api/sync";
 import type {
+  LocalAgentStatus,
   SyncConnectorItem,
   SyncRunItem,
   SyncRunStatus,
@@ -103,7 +107,7 @@ const filterStatus = ref<"" | SyncRunStatus>("");
 const triggering = ref<string>("");
 const savingConnector = ref<string>("");
 
-// 设备令牌弹窗状态
+// 设备令牌弹窗与本机网页一键启动状态
 const showTokenModal = ref(false);
 const tokenName = ref("我的 Windows 电脑");
 const tokenExpiryDays = ref<string>("90");
@@ -112,6 +116,10 @@ const tokenError = ref("");
 const revokingId = ref("");
 const newlyCreatedToken = ref<SyncTokenCreated | null>(null);
 const copiedKey = ref("");
+const localAgent = ref<LocalAgentStatus | null>(null);
+const pasteToken = ref("");
+const bindingLocalAgent = ref(false);
+const stoppingLocalAgent = ref(false);
 
 let pollTimer: number | undefined;
 
@@ -150,7 +158,7 @@ async function loadAll(silent = false) {
     else loading.value = true;
   }
   try {
-    const [connRes, runRes, tokRes] = await Promise.all([
+    const [connRes, runRes, tokRes, agentRes] = await Promise.all([
       listSyncConnectors(),
       listSyncRuns({
         source: filterSource.value || undefined,
@@ -158,12 +166,14 @@ async function loadAll(silent = false) {
         limit: 40,
       }),
       listSyncTokens(),
+      getLocalAgentStatus().catch(() => null),
     ]);
     agentOnline.value = connRes.agent_online;
     agentLastSeenAt.value = connRes.agent_last_seen_at;
     connectors.value = connRes.items;
     runs.value = runRes.items;
     tokens.value = tokRes.items;
+    if (agentRes) localAgent.value = agentRes;
     error.value = "";
   } catch (e) {
     if (!silent) error.value = errorText(e);
@@ -295,6 +305,61 @@ async function copyText(text: string, key: string) {
     notify("复制失败，请手动选中文本复制");
   }
 }
+
+async function handleBindLocalAgent(options: {
+  plainToken?: string;
+  autoCreate?: boolean;
+}) {
+  if (bindingLocalAgent.value) return;
+  const trimmed = (options.plainToken ?? pasteToken.value).trim();
+  if (!options.autoCreate && !trimmed) {
+    tokenError.value = "请先粘贴 mbl_sync_ 开头的设备令牌。";
+    return;
+  }
+  bindingLocalAgent.value = true;
+  tokenError.value = "";
+  error.value = "";
+  try {
+    const res = await withCsrfRetry((token) =>
+      bindAndStartLocalAgent(
+        options.autoCreate
+          ? { auto_create_token: true, token_name: tokenName.value.trim() || "本机网页一键助手" }
+          : { plain_token: trimmed },
+        token,
+      ),
+    );
+    localAgent.value = res;
+    pasteToken.value = "";
+    notify(res.message || "本机桌面助手已自动绑定并启动，几秒后将显示在线");
+    // 2 秒后刷新心跳状态，让顶部徽章立刻变绿
+    window.setTimeout(() => {
+      void loadAll(true);
+    }, 2000);
+    await loadAll(true);
+  } catch (e) {
+    const msg = errorText(e);
+    if (showTokenModal.value) tokenError.value = msg;
+    else error.value = msg;
+  } finally {
+    bindingLocalAgent.value = false;
+  }
+}
+
+async function handleStopLocalAgent() {
+  if (stoppingLocalAgent.value) return;
+  stoppingLocalAgent.value = true;
+  error.value = "";
+  try {
+    const res = await withCsrfRetry((token) => stopLocalAgent(token));
+    localAgent.value = res;
+    notify("本机桌面助手已停止");
+    await loadAll(true);
+  } catch (e) {
+    error.value = errorText(e);
+  } finally {
+    stoppingLocalAgent.value = false;
+  }
+}
 </script>
 
 <template>
@@ -311,6 +376,25 @@ async function copyText(text: string, key: string) {
           <span>{{ agentOnline ? "桌面助手在线" : "桌面助手未连接" }}</span>
           <small v-if="agentLastSeenAt">· {{ formatDateTime(agentLastSeenAt) }}</small>
         </span>
+        <button
+          v-if="localAgent?.available && !localAgent.running"
+          type="button"
+          class="primary-btn"
+          :disabled="bindingLocalAgent"
+          @click="handleBindLocalAgent({ autoCreate: true })"
+        >
+          <Play :size="15" />
+          {{ bindingLocalAgent ? "正在启动助手…" : "一键启动本机助手" }}
+        </button>
+        <button
+          v-else-if="localAgent?.available && localAgent.running"
+          type="button"
+          class="secondary-btn"
+          :disabled="stoppingLocalAgent"
+          @click="handleStopLocalAgent"
+        >
+          {{ stoppingLocalAgent ? "停止中…" : `停止助手 (PID ${localAgent.pid})` }}
+        </button>
         <button
           type="button"
           class="secondary-btn"
@@ -619,8 +703,24 @@ async function copyText(text: string, key: string) {
           </button>
         </div>
         <code class="token-code">{{ newlyCreatedToken.plain_token }}</code>
+        <div v-if="localAgent?.available" class="web-bind-cta">
+          <button
+            type="button"
+            class="primary-btn"
+            :disabled="bindingLocalAgent"
+            @click="handleBindLocalAgent({ plainToken: newlyCreatedToken.plain_token })"
+          >
+            <Play :size="15" />
+            {{
+              bindingLocalAgent
+                ? "正在绑定并启动本机助手…"
+                : "一键绑定并启动本机助手（免开 bat）"
+            }}
+          </button>
+          <small class="muted">直接从网页绑定该令牌并在后台启动助手，无需打开命令行或 .bat 文件。</small>
+        </div>
         <div class="new-token-head cmd-head">
-          <span>在本地 <code>agent/</code> 目录执行绑定命令：</span>
+          <span>若需在其他电脑手动绑定，也可复制命令：</span>
           <button type="button" class="text-btn" @click="copyText(bindCommand, 'cmd')">
             <Check v-if="copiedKey === 'cmd'" :size="14" />
             <Copy v-else :size="14" />
@@ -628,6 +728,31 @@ async function copyText(text: string, key: string) {
           </button>
         </div>
         <code class="token-code cmd-code">{{ bindCommand }}</code>
+      </div>
+
+      <!-- 直接粘贴已有令牌并在网页一键连接本机助手 -->
+      <div v-if="localAgent?.available" class="paste-bind-box">
+        <div class="paste-bind-head">
+          <strong>直接粘贴令牌启动本机助手（无需 bat）</strong>
+          <span v-if="localAgent.running" class="status-chip online">
+            运行中 · PID {{ localAgent.pid }}
+          </span>
+        </div>
+        <form
+          class="paste-bind-form"
+          @submit.prevent="handleBindLocalAgent({ plainToken: pasteToken })"
+        >
+          <input
+            v-model="pasteToken"
+            type="password"
+            autocomplete="off"
+            placeholder="粘贴刚刚复制的 mbl_sync_xxx 设备令牌"
+            :disabled="bindingLocalAgent"
+          />
+          <button type="submit" class="primary-btn" :disabled="bindingLocalAgent">
+            {{ bindingLocalAgent ? "绑定启动中…" : "粘贴并启动助手" }}
+          </button>
+        </form>
       </div>
 
       <div class="token-list-wrap">
@@ -1122,6 +1247,52 @@ async function copyText(text: string, key: string) {
 }
 .danger-text-btn:hover {
   background: #fee2e2;
+}
+.web-bind-cta {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 10px 0 6px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #f0fdf4;
+  border: 1px solid #bbf7d0;
+}
+.web-bind-cta button {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.paste-bind-box {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: #f8fafc;
+  border: 1px solid var(--line, #e2e8f0);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.paste-bind-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+}
+.paste-bind-form {
+  display: flex;
+  gap: 8px;
+}
+.paste-bind-form input {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line, #cbd5e1);
+  background: #fff;
+  font: inherit;
 }
 .spinning {
   animation: spin 1s linear infinite;

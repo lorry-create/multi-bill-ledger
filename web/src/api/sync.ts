@@ -80,6 +80,16 @@ export interface SyncRunList {
   items: SyncRunItem[];
 }
 
+export interface LocalAgentStatus {
+  available: boolean;
+  running: boolean;
+  pid: number | null;
+  token_prefix: string | null;
+  started_at: string | null;
+  log_tail: string[];
+  message?: string | null;
+}
+
 async function syncRequest<T>(
   method: "GET" | "POST" | "PATCH" | "DELETE",
   path: string,
@@ -319,4 +329,40 @@ export async function listSyncRuns(
   if (query.limit) params.set("limit", String(query.limit));
   const qs = params.toString();
   return syncRequest<SyncRunList>("GET", `/api/sync/runs${qs ? `?${qs}` : ""}`);
+}
+
+export async function getLocalAgentStatus(): Promise<LocalAgentStatus> {
+  if (isDemo) {
+    return {
+      available: false,
+      running: false,
+      pid: null,
+      token_prefix: null,
+      started_at: null,
+      log_tail: [],
+    };
+  }
+  return syncRequest<LocalAgentStatus>("GET", "/api/sync/local-agent/status");
+}
+
+export async function bindAndStartLocalAgent(
+  body: {
+    plain_token?: string;
+    auto_create_token?: boolean;
+    token_name?: string;
+  },
+  csrfToken: string,
+): Promise<LocalAgentStatus> {
+  return syncRequest<LocalAgentStatus>("POST", "/api/sync/local-agent/bind", {
+    body,
+    csrfToken,
+  });
+}
+
+export async function stopLocalAgent(
+  csrfToken: string,
+): Promise<LocalAgentStatus> {
+  return syncRequest<LocalAgentStatus>("POST", "/api/sync/local-agent/stop", {
+    csrfToken,
+  });
 }

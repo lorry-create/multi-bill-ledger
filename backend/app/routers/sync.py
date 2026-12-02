@@ -17,6 +17,7 @@ from ..deps import (
     require_sync_token,
 )
 from ..intelligence import build_intelligence
+from ..services import local_agent as local_agent_service
 from ..services import sync as sync_service
 from ..sync_schemas import (
     AgentFileIngestResult,
@@ -25,6 +26,8 @@ from ..sync_schemas import (
     AgentRecordsIngestInput,
     AgentRecordsIngestResult,
     AgentRunUpdateInput,
+    LocalAgentBindInput,
+    LocalAgentStatusOut,
     SyncConnectorItem,
     SyncConnectorList,
     SyncConnectorPatch,
@@ -88,6 +91,60 @@ def revoke_sync_token(
 ) -> Response:
     sync_service.revoke_token(db, auth.user.id, token_id)
     return Response(status_code=204)
+
+
+@router.get(
+    "/local-agent/status",
+    response_model=LocalAgentStatusOut,
+    responses={401: _ERR},
+)
+def get_local_agent_status(
+    request: Request,
+    auth: AuthContext = Depends(require_session),
+) -> LocalAgentStatusOut:
+    data = local_agent_service.local_agent_manager.status(
+        request.app.state.settings, auth.user.id
+    )
+    return LocalAgentStatusOut.model_validate(data)
+
+
+@router.post(
+    "/local-agent/bind",
+    response_model=LocalAgentStatusOut,
+    responses={401: _ERR, 403: _ERR, 422: _ERR, 500: _ERR},
+)
+def bind_and_start_local_agent(
+    payload: LocalAgentBindInput,
+    request: Request,
+    auth: AuthContext = Depends(require_csrf),
+    db: Session = Depends(get_db),
+) -> LocalAgentStatusOut:
+    base_url = str(request.base_url).rstrip("/")
+    data = local_agent_service.local_agent_manager.bind_and_start(
+        db,
+        request.app.state.settings,
+        user_id=auth.user.id,
+        plain_token=payload.plain_token,
+        auto_create_token=payload.auto_create_token,
+        token_name=payload.token_name,
+        backend_url=base_url,
+    )
+    return LocalAgentStatusOut.model_validate(data)
+
+
+@router.post(
+    "/local-agent/stop",
+    response_model=LocalAgentStatusOut,
+    responses={401: _ERR, 403: _ERR},
+)
+def stop_local_agent(
+    request: Request,
+    auth: AuthContext = Depends(require_csrf),
+) -> LocalAgentStatusOut:
+    data = local_agent_service.local_agent_manager.stop(
+        request.app.state.settings, auth.user.id
+    )
+    return LocalAgentStatusOut.model_validate(data)
 
 
 @router.get(

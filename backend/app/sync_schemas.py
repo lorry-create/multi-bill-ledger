@@ -221,3 +221,23 @@ class AgentRecordsIngestResult(BaseModel):
     imported_count: int
     skipped_duplicate_count: int
     needs_review_count: int
+
+
+class LocalAgentBindInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    plain_token: Optional[str] = Field(default=None, max_length=256)
+    auto_create_token: bool = False
+    token_name: str = Field(default="本机网页一键助手", min_length=1, max_length=64)
+
+
+class LocalAgentStatusOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    available: bool
+    running: bool
+    pid: Optional[int] = None
+    token_prefix: Optional[str] = None
+    started_at: Optional[datetime] = None
+    log_tail: list[str] = Field(default_factory=list)
+    message: Optional[str] = None
