@@ -333,6 +333,26 @@ class ReconciliationAuditLog(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class ReminderConfig(Base):
+    """按月账单导入与对账提醒配置（T05）。"""
+
+    __tablename__ = "reminder_configs"
+
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    day_of_month: Mapped[int] = mapped_column(Integer, default=5, nullable=False)
+    remind_wechat: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    remind_alipay: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    remind_bank_accounts: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    remind_reconciliation: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    dismissed_month: Mapped[str | None] = mapped_column(String(7), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
 class SchemaMigration(Base):
     """已执行的建表版本。运维表，不含用户数据。"""
 

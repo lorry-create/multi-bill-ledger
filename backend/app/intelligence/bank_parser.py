@@ -119,6 +119,31 @@ _BANK_TEMPLATES: tuple[dict[str, object], ...] = (
         "balance_cols": ("余额", "账户余额"),
     },
     {
+        "code": "credit_card",
+        "label": "信用卡账单模板",
+        "banner_hints": ("信用卡", "信用卡账单", "本期账单", "消费明细", "CREDIT CARD"),
+        "invert_signed_amount": True,
+        "date_cols": ("交易日", "交易日期", "记账日", "记账日期", "日期"),
+        "time_cols": ("交易时间", "时间"),
+        "signed_amount_cols": (
+            "人民币金额",
+            "记账金额",
+            "入账金额",
+            "交易金额",
+            "交易金额(元)",
+            "金额",
+            "金额(元)",
+        ),
+        "debit_cols": ("消费金额", "支出金额", "借方金额"),
+        "credit_cols": ("还款金额", "退款金额", "贷方金额"),
+        "flow_cols": ("收/支", "借贷标志", "交易类型"),
+        "merchant_cols": ("交易摘要", "商户名称", "交易商户", "交易描述", "对方户名"),
+        "summary_cols": ("交易摘要", "摘要", "消费地点", "交易地点", "交易描述"),
+        "note_cols": ("卡号末四位", "卡末四位", "交易地", "备注", "币种"),
+        "order_cols": ("交易流水号", "流水号", "参考号"),
+        "balance_cols": ("可用额度", "余额"),
+    },
+    {
         "code": "generic_bank",
         "label": "通用银行模板",
         "banner_hints": (),
@@ -496,6 +521,7 @@ def _infer_bank_flow_and_amount(
     debit_idx: int | None,
     credit_idx: int | None,
     flow_idx: int | None,
+    invert_signed_amount: bool = False,
 ) -> tuple[int | None, FlowType | None]:
     # 1) 优先双列借贷（建行/招行/工行）
     if debit_idx is not None and credit_idx is not None:
@@ -530,8 +556,12 @@ def _infer_bank_flow_and_amount(
             return abs(signed_fen), FlowType.refund
 
         if signed_fen < 0:
+            if invert_signed_amount:
+                return abs(signed_fen), FlowType.income
             return abs(signed_fen), FlowType.expense
         if signed_fen > 0:
+            if invert_signed_amount:
+                return signed_fen, FlowType.expense
             # 明确带 "+" 或无收支列时，正数记为收入
             return signed_fen, FlowType.income
 
@@ -588,6 +618,7 @@ def parse_bank_rows(rows: list[list[str]]) -> ParseResult:
             debit_idx=debit_idx,
             credit_idx=credit_idx,
             flow_idx=flow_idx,
+            invert_signed_amount=bool(tpl.get("invert_signed_amount")),
         )
         if amount_fen == 0:
             skipped_count += 1

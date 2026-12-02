@@ -33,6 +33,7 @@ from .routers import (
     exports,
     health,
     reconciliation,
+    reminders,
     reports,
     rules,
     sync,
@@ -172,6 +173,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(sync.router)
     app.include_router(accounts.router)
     app.include_router(reconciliation.router)
+    app.include_router(reminders.router)
 
     # 后端的 /openapi.json 是"已实现部分"的自描述，得和权威契约对得上
     _original_openapi = app.openapi

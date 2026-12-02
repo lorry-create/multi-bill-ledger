@@ -25,6 +25,7 @@ import { csrf, errorText, withCsrfRetry } from "../session";
 import "../styles/monthly-statement.css";
 import AnimatedAmount from "../components/AnimatedAmount.vue";
 import RollingAmount from "../components/RollingAmount.vue";
+import MonthlyReminderBanner from "../components/MonthlyReminderBanner.vue";
 import { notify } from "../motion";
 
 const router = useRouter();
@@ -588,6 +589,7 @@ function goCategory(category: Category, flow_type?: "income" | "expense") {
     </div>
     <div v-if="loading" class="empty-state" role="status">正在读取月报…</div>
     <template v-else-if="report">
+      <MonthlyReminderBanner v-if="!isDemo" :month="month" />
       <div v-if="!confirmedActivity" class="statement-empty">
         <div>
           <h2>本月还没有已确认的账单</h2>

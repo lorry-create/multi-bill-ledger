@@ -36,6 +36,7 @@ import type {
   SyncTokenItem,
 } from "../api/sync";
 import PlatformLogo from "../components/PlatformLogo.vue";
+import MonthlyReminderBanner from "../components/MonthlyReminderBanner.vue";
 import { sources } from "../format";
 import { notify } from "../motion";
 import { errorText, withCsrfRetry } from "../session";
@@ -325,6 +326,8 @@ async function copyText(text: string, key: string) {
     </header>
 
     <div v-if="error" class="alert error" role="alert">{{ error }}</div>
+
+    <MonthlyReminderBanner />
 
     <!-- T01: 平台自动获取卡片 -->
     <div v-if="loading" class="empty-state">正在读取同步状态…</div>

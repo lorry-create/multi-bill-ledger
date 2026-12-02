@@ -25,8 +25,8 @@ from . import models  # noqa: F401  导入以注册全部表
 from .config import load_settings
 from .db import Base, build_engine, build_session_factory, session_scope
 
-VERSION = "006"
-NAME = "ha_worker_lease"
+VERSION = "007"
+NAME = "monthly_reminders"
 
 
 def _ensure_incremental_columns(engine) -> None:  # noqa: ANN001
