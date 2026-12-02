@@ -226,11 +226,9 @@ async function leave() {
     <main id="workspace-content" class="main" tabindex="-1">
       <div class="page-wrap">
         <RouterView v-slot="{ Component }">
-          <Transition name="screen" mode="out-in">
-            <div :key="route.path" v-page-entrance class="page-screen">
-              <component :is="Component" />
-            </div>
-          </Transition>
+          <div :key="route.path" v-page-entrance class="page-screen">
+            <component :is="Component" />
+          </div>
         </RouterView>
       </div>
     </main>

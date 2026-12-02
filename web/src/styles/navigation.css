@@ -38,9 +38,6 @@
 #workspace-content { scroll-margin-top: 100px; }
 #workspace-content:focus { outline: none; }
 .horizontal-shell :is(.page-head, .statement-mast, .statement-block, .ledger-workspace) { scroll-margin-top: 110px; }
-.horizontal-shell .screen-enter-active { transition: opacity .16s ease; }
-.horizontal-shell .screen-leave-active { transition: opacity .1s ease; }
-.horizontal-shell .screen-enter-from, .horizontal-shell .screen-leave-to { transform: none; }
 .nav-panel-enter-active { transition: opacity .18s ease, transform .25s cubic-bezier(.16,1,.3,1); }
 .nav-panel-leave-active { transition: opacity .12s ease, transform .12s ease; }
 .nav-panel-enter-from, .nav-panel-leave-to { opacity: 0; transform: translateY(-5px); }
