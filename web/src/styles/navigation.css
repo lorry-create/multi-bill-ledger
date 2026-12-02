@@ -2,6 +2,7 @@
 .shell.horizontal-shell { display: block; min-height: 100dvh; }
 .horizontal-shell > .main { margin: 0; padding: 0; width: 100%; min-width: 0; z-index: auto; }
 .horizontal-shell .page-wrap { width: 100%; max-width: 1440px; margin: 0 auto; padding: 36px clamp(24px, 4vw, 64px) 64px; }
+.horizontal-shell .page-head > :first-child { align-self: flex-start; min-width: 0; }
 .workspace-header { position: sticky; top: 0; z-index: 50; border-bottom: 1px solid #dce6f1; background: #f9fbfef2; backdrop-filter: blur(20px); }
 .workspace-header-inner { max-width: 1440px; min-height: 88px; margin: 0 auto; padding: 0 clamp(24px, 4vw, 64px); display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 28px; }
 .workspace-brand { display: inline-flex; align-items: center; gap: 12px; width: fit-content; color: #193c69; }

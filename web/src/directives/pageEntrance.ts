@@ -2,10 +2,9 @@ import type { Directive } from "vue";
 import { motionPaused } from "../motion";
 
 // Animate content in reading order. Data rows with their own choreography keep it.
+const headings = ".page-head, .ledger-heading, .statement-mast";
 const regions = [
-  ".page-head",
-  ".ledger-heading",
-  ".statement-mast",
+  headings,
   ".statement-balance",
   ".statement-trend",
   ".statement-block > .panel-heading",
@@ -65,24 +64,27 @@ function createEntrance(root: HTMLElement): Controller {
       settle(element, state);
       return;
     }
+    const heading = element.matches(headings);
     const row = element.matches(".statement-budget, .draft-row, .rule-row");
     const small = element.matches(
       ".statement-largest, .statement-income-total, .ledger-pagination, thead",
     );
     const distance = row ? 10 : small ? 6 : 12;
     const animation = element.animate(
-      [
-        {
-          opacity: 0,
-          transform: row
-            ? `translateX(-${distance}px)`
-            : `translateY(${distance}px)`,
-        },
-        { opacity: 1, transform: "translate(0, 0)" },
-      ],
+      heading
+        ? [{ opacity: 0.45 }, { opacity: 1 }]
+        : [
+            {
+              opacity: 0,
+              transform: row
+                ? `translateX(-${distance}px)`
+                : `translateY(${distance}px)`,
+            },
+            { opacity: 1, transform: "translate(0, 0)" },
+          ],
       {
-        duration: row ? 460 : small ? 380 : 520,
-        delay: Math.min(index * 42, 210),
+        duration: heading ? 200 : row ? 460 : small ? 380 : 520,
+        delay: heading ? 0 : Math.min(index * 42, 210),
         easing: "cubic-bezier(0.16, 1, 0.3, 1)",
         fill: "backwards",
       },
@@ -136,6 +138,8 @@ function createEntrance(root: HTMLElement): Controller {
     const state: RegionState = { phase: "pending" };
     states.set(element, state);
     if (!canAnimate()) settle(element, state);
+    // Start before the first paint so a visible heading never jumps back to an entry frame.
+    else if (element.matches(headings)) play(element, state, 0);
     else {
       element.dataset.pageEntrance = "pending";
       intersection.observe(element);
