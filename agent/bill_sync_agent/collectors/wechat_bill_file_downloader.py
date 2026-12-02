@@ -177,6 +177,27 @@ def _snapshot_bill_files(directory: Path) -> dict[Path, float]:
     return snap
 
 
+def _has_interactive_desktop() -> bool:
+    """检测当前进程是否运行在可访问桌面窗口的交互式 Windows 会话中。"""
+    try:
+        import ctypes  # noqa: PLC0415
+
+        user32 = ctypes.windll.user32
+        enum_proc = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+        visible_count = [0]
+
+        def _cb(hwnd, _):  # noqa: ANN001
+            if user32.IsWindowVisible(hwnd) and user32.GetWindowTextLengthW(hwnd) > 0:
+                visible_count[0] += 1
+                return False
+            return True
+
+        user32.EnumWindows(enum_proc(_cb), 0)
+        return visible_count[0] > 0
+    except Exception:
+        return True
+
+
 class WeChatBillFileDownloader:
     """自动化操作 PC 微信「微信支付 → 账单流水文件 → 查看详情 → 保存」下载最新账单文件。"""
 
@@ -324,6 +345,17 @@ class WeChatBillFileDownloader:
                 target_month=target_month,
                 error_code="WECHAT_AUTO_DEPS_MISSING",
                 error_message=f"缺少本机自动化依赖（uiautomation / Pillow）：{exc}",
+            )
+
+        if not _has_interactive_desktop():
+            return CollectResult(
+                source="wechat",
+                target_month=target_month,
+                error_code="NON_INTERACTIVE_SESSION",
+                error_message=(
+                    "当前后端/助手运行在后台隔离会话中，无法读取桌面微信窗口。"
+                    "请在本机桌面运行 start_all.bat 启动服务（或点击微信「查看详情 → 保存」到下载目录，助手会在 3 秒内自动抓取导入）。"
+                ),
             )
 
         before_downloads = _snapshot_bill_files(self._system_downloads)
