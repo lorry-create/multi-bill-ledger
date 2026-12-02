@@ -25,8 +25,8 @@ from . import models  # noqa: F401  导入以注册全部表
 from .config import load_settings
 from .db import Base, build_engine, build_session_factory, session_scope
 
-VERSION = "005"
-NAME = "cross_source_reconciliation"
+VERSION = "006"
+NAME = "ha_worker_lease"
 
 
 def _ensure_incremental_columns(engine) -> None:  # noqa: ANN001
@@ -42,6 +42,16 @@ def _ensure_incremental_columns(engine) -> None:  # noqa: ANN001
         cols = {col["name"] for col in inspector.get_columns("import_batches")}
         if "account_id" not in cols:
             alters.append("ALTER TABLE import_batches ADD COLUMN account_id VARCHAR(36)")
+        if "lease_owner" not in cols:
+            alters.append("ALTER TABLE import_batches ADD COLUMN lease_owner VARCHAR(64)")
+        if "lease_expires_at" not in cols:
+            alters.append("ALTER TABLE import_batches ADD COLUMN lease_expires_at TIMESTAMP")
+        if "heartbeat_at" not in cols:
+            alters.append("ALTER TABLE import_batches ADD COLUMN heartbeat_at TIMESTAMP")
+        if "claim_version" not in cols:
+            alters.append(
+                "ALTER TABLE import_batches ADD COLUMN claim_version INTEGER NOT NULL DEFAULT 0"
+            )
     if "transactions" in tables:
         cols = {col["name"] for col in inspector.get_columns("transactions")}
         if "account_id" not in cols:

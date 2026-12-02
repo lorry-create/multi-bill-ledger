@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import socket
 import stat
 from dataclasses import dataclass
 from pathlib import Path
@@ -117,6 +118,11 @@ class Settings:
     batch_draft_ttl_hours: int
     import_worker_enabled: bool
     import_worker_poll_seconds: float
+    # 高可用与独立 Worker 配置（T07 H1/H2）
+    instance_id: str
+    worker_id: str
+    worker_lease_seconds: int
+    worker_heartbeat_seconds: float
     # 导出（T08/T09）：CSV 行数上限防止一次解密几十万条把内存打满；
     # PDF 字体路径留空表示按内置候选列表自动搜索（见 app/services/exporting.py）
     export_max_rows: int
@@ -180,6 +186,9 @@ def load_settings() -> Settings:
 
     raw_origins = _env("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")
     cors_origins = tuple(item.strip() for item in raw_origins.split(",") if item.strip())
+    default_host = socket.gethostname() or f"pid-{os.getpid()}"
+    instance_id = _env("INSTANCE_ID", f"api-{default_host}")
+    worker_id = _env("WORKER_ID", f"worker-{default_host}-{os.getpid()}")
 
     return Settings(
         app_env=app_env,
@@ -209,6 +218,10 @@ def load_settings() -> Settings:
         batch_draft_ttl_hours=_env_int("BATCH_DRAFT_TTL_HOURS", 24),
         import_worker_enabled=_env_bool("IMPORT_WORKER_ENABLED", True),
         import_worker_poll_seconds=_env_float("IMPORT_WORKER_POLL_SECONDS", 0.5),
+        instance_id=instance_id,
+        worker_id=worker_id,
+        worker_lease_seconds=max(5, _env_int("WORKER_LEASE_SECONDS", 60)),
+        worker_heartbeat_seconds=max(1.0, _env_float("WORKER_HEARTBEAT_SECONDS", 15.0)),
         # 单次导出 5 万行封顶：个人账单一月几千行量级，这个上限只用来防异常调用
         export_max_rows=_env_int("EXPORT_MAX_ROWS", 50000),
         # 留空则由 exporting._find_cjk_font() 按候选列表找；容器里显式指到

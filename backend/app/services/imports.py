@@ -30,7 +30,7 @@ import uuid
 from datetime import timedelta
 from typing import NamedTuple
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -502,20 +502,51 @@ def mark_failed(
     key: str,
     *,
     commit: bool = True,
-) -> None:
-    """给批次一个终态。任何失败路径都必须走这里，否则批次会永远停在 processing。"""
+    expected_claim_version: int | None = None,
+) -> bool:
+    """给批次一个终态。支持按 claim_version 校验防止旧 Worker 覆盖新持有者。"""
     now = utcnow()
+    encrypted_issues = encrypt_json(
+        key,
+        {"issues": [Issue(row_id=None, field=None, code=code, message=message).model_dump(mode="json")]},
+    )
+    if expected_claim_version is not None:
+        updated = db.execute(
+            update(models.ImportBatch)
+            .where(
+                models.ImportBatch.id == batch.id,
+                models.ImportBatch.claim_version == expected_claim_version,
+                models.ImportBatch.status == STATUS_PROCESSING,
+            )
+            .values(
+                status=STATUS_FAILED,
+                version=models.ImportBatch.version + 1,
+                updated_at=now,
+                encrypted_rows=None,
+                progress_current=0,
+                encrypted_issues=encrypted_issues,
+                lease_owner=None,
+                lease_expires_at=None,
+            )
+        ).rowcount
+        if commit:
+            db.commit()
+        if updated != 1:
+            return False
+        db.refresh(batch)
+        return True
+
     batch.status = STATUS_FAILED
     batch.version += 1
     batch.updated_at = now
     batch.encrypted_rows = None
     batch.progress_current = 0
-    batch.encrypted_issues = encrypt_json(
-        key,
-        {"issues": [Issue(row_id=None, field=None, code=code, message=message).model_dump(mode="json")]},
-    )
+    batch.encrypted_issues = encrypted_issues
+    batch.lease_owner = None
+    batch.lease_expires_at = None
     if commit:
         db.commit()
+    return True
 
 
 # ---------------------------------------------------------------- 处理管线
@@ -624,22 +655,40 @@ def process_batch(
     batch: models.ImportBatch,
     provider: IntelligenceProvider,
     settings: Settings,
-) -> None:
-    """uploaded/processing 批次的完整处理。worker 认领后调用，内部负责提交。"""
+    *,
+    expected_claim_version: int | None = None,
+) -> bool:
+    """uploaded/processing 批次的完整处理。worker 认领后调用，内部负责提交。
+
+    返回 True 表示本 Worker 成功写回终态；返回 False 表示期间租约已易主（claim_version 变化），
+    旧持有者已主动放弃写回，避免覆盖新 Worker 的草稿。
+    """
     key = settings.data_encryption_key
     deadline_at = as_utc(batch.created_at) + timedelta(
         seconds=settings.batch_deadline_seconds
     )
     if utcnow() > deadline_at:
-        mark_failed(db, batch, BATCH_TIMEOUT, "批次处理超时，请点击重试", key)
-        return
+        return mark_failed(
+            db,
+            batch,
+            BATCH_TIMEOUT,
+            "批次处理超时，请点击重试",
+            key,
+            expected_claim_version=expected_claim_version,
+        )
 
     try:
         data = decrypt_bytes(key, batch.encrypted_original or "")
     except CryptoError:
         # 密钥换过或密文损坏。绝不回传内容细节，只说"解不开"
-        mark_failed(db, batch, CRYPTO_FAILED, "服务端无法解开该批次的原文件，请重新上传", key)
-        return
+        return mark_failed(
+            db,
+            batch,
+            CRYPTO_FAILED,
+            "服务端无法解开该批次的原文件，请重新上传",
+            key,
+            expected_claim_version=expected_claim_version,
+        )
 
     meta = file_meta(batch, key)
     try:
@@ -649,21 +698,27 @@ def process_batch(
             parsed = provider.parse_bill_file(data, meta["name"], batch.source)
     except IntelligenceFailure as exc:
         # 整体不可解析才失败；单行坏由 Issue 表达，不能让一条坏行拖垮整份账单
-        mark_failed(db, batch, exc.code, exc.message, key)
-        return
+        return mark_failed(
+            db,
+            batch,
+            exc.code,
+            exc.message,
+            key,
+            expected_claim_version=expected_claim_version,
+        )
 
     issues: list[Issue] = list(parsed.issues)
     drafts: list[TransactionDraft] = list(parsed.rows)
 
     if len(drafts) > MAX_DRAFT_ROWS:
-        mark_failed(
+        return mark_failed(
             db,
             batch,
             BATCH_TOO_MANY_ROWS,
             f"单次最多导入 {MAX_DRAFT_ROWS} 笔交易（当前解析出 {len(drafts)} 笔），请拆分日期范围后重新上传",
             key,
+            expected_claim_version=expected_claim_version,
         )
-        return
 
     if drafts:
         rules = load_rules(db, batch.user_id, batch.source, key)
@@ -707,23 +762,60 @@ def process_batch(
         )
 
     if utcnow() > deadline_at:
-        mark_failed(db, batch, BATCH_TIMEOUT, "批次处理超时，请点击重试", key)
-        return
+        return mark_failed(
+            db,
+            batch,
+            BATCH_TIMEOUT,
+            "批次处理超时，请点击重试",
+            key,
+            expected_claim_version=expected_claim_version,
+        )
 
-    batch.encrypted_rows = encrypt_json(
+    encrypted_rows = encrypt_json(
         key,
         {
             "rows": [draft.model_dump(mode="json") for draft in drafts],
             "issues": [issue.model_dump(mode="json") for issue in issues],
         },
     )
+    now = utcnow()
+    if expected_claim_version is not None:
+        updated = db.execute(
+            update(models.ImportBatch)
+            .where(
+                models.ImportBatch.id == batch.id,
+                models.ImportBatch.claim_version == expected_claim_version,
+                models.ImportBatch.status == STATUS_PROCESSING,
+            )
+            .values(
+                encrypted_rows=encrypted_rows,
+                encrypted_issues=None,
+                status=STATUS_PENDING_REVIEW,
+                progress_current=len(drafts),
+                progress_total=len(drafts),
+                version=models.ImportBatch.version + 1,
+                updated_at=now,
+                lease_owner=None,
+                lease_expires_at=None,
+            )
+        ).rowcount
+        db.commit()
+        if updated != 1:
+            return False
+        db.refresh(batch)
+        return True
+
+    batch.encrypted_rows = encrypted_rows
     batch.encrypted_issues = None
     batch.status = STATUS_PENDING_REVIEW
     batch.progress_current = len(drafts)
     batch.progress_total = len(drafts)
     batch.version += 1
-    batch.updated_at = utcnow()
+    batch.updated_at = now
+    batch.lease_owner = None
+    batch.lease_expires_at = None
     db.commit()
+    return True
 
 
 # ---------------------------------------------------------------- 确认入账

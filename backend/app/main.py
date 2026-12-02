@@ -25,7 +25,7 @@ from .contracts import CONTRACT_VERSION
 from .db import build_engine, build_session_factory
 from .errors import register_error_handlers
 from .intelligence.factory import build_intelligence
-from .middleware import ContractVersionMiddleware
+from .middleware import ContractVersionMiddleware, OpsMetrics
 from .routers import (
     accounts,
     auth,
@@ -137,13 +137,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lifespan=lifespan,
     )
 
+    ops_metrics = OpsMetrics()
     app.state.settings = settings
     app.state.engine = engine
     app.state.session_factory = session_factory
     app.state.intelligence_provider = None
+    app.state.ops_metrics = ops_metrics
 
     register_error_handlers(app)
-    app.add_middleware(ContractVersionMiddleware, version=CONTRACT_VERSION)
+    app.add_middleware(
+        ContractVersionMiddleware,
+        version=CONTRACT_VERSION,
+        instance_id=settings.instance_id,
+        metrics=ops_metrics,
+    )
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(settings.cors_origins),
@@ -151,7 +158,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Content-Type", "X-CSRF-Token", "Authorization", "Idempotency-Key"],
         # 不给 expose，浏览器里的 JS 读不到这个响应头
-        expose_headers=["X-Contract-Version", "Location", "Retry-After"],
+        expose_headers=["X-Contract-Version", "X-Instance-Id", "Location", "Retry-After"],
     )
 
     app.include_router(health.router)

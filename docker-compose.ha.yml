@@ -1,0 +1,165 @@
+# 归账高可用编排（T07：Nginx + 双 API + 双独立 Worker + 一次性迁移任务 + PostgreSQL）
+#
+# 用法：
+#   cp .env.example .env
+#   docker compose -f docker-compose.ha.yml up -d --build
+#
+# 架构对照《归账后续开发计划》表 4（H1/H2/H3）：
+# - migrate：独立一次性容器执行 `python -m app.migrate`，完成后才启动 API 与 Worker；
+# - api-1 / api-2：关闭内置 Worker（IMPORT_WORKER_ENABLED=0），暴露 /ready 与 X-Instance-Id；
+# - worker-1 / worker-2：运行 `python -m app.worker_main`，按租约/心跳/claim_version 原子竞争认领；
+# - nginx：负载均衡到 api-1 / api-2，仅对幂等请求切换上游，不盲目重放写请求。
+
+x-backend-env: &backend-env
+  DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-ledger}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-ledger}
+  APP_ENV: ${APP_ENV:-production}
+  COOKIE_SECURE: ${COOKIE_SECURE:-0}
+  SESSION_SECRET: ${SESSION_SECRET:?需要在 .env 设置 SESSION_SECRET}
+  DATA_ENCRYPTION_KEY: ${DATA_ENCRYPTION_KEY:?需要在 .env 设置 DATA_ENCRYPTION_KEY}
+  DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+  DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com}
+  DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-chat}
+  WORKER_LEASE_SECONDS: ${WORKER_LEASE_SECONDS:-60}
+  WORKER_HEARTBEAT_SECONDS: ${WORKER_HEARTBEAT_SECONDS:-15}
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-ledger}
+      POSTGRES_USER: ${POSTGRES_USER:-ledger}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?需要在 .env 设置 POSTGRES_PASSWORD}
+      TZ: Asia/Shanghai
+    volumes:
+      - pgdata_ha:/var/lib/postgresql/data
+      - pgwal_archive:/var/lib/postgresql/wal_archive
+    command:
+      - postgres
+      - -c
+      - wal_level=replica
+      - -c
+      - archive_mode=on
+      - -c
+      - archive_command=test ! -f /var/lib/postgresql/wal_archive/%f && cp %p /var/lib/postgresql/wal_archive/%f
+      - -c
+      - max_wal_senders=4
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ledger} -d ${POSTGRES_DB:-ledger}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+    networks: [ledger_ha]
+
+  migrate:
+    build:
+      context: ./backend
+    restart: "no"
+    environment:
+      <<: *backend-env
+    depends_on:
+      db:
+        condition: service_healthy
+    command: ["python", "-m", "app.migrate"]
+    networks: [ledger_ha]
+
+  api-1:
+    build:
+      context: ./backend
+    restart: unless-stopped
+    environment:
+      <<: *backend-env
+      INSTANCE_ID: api-1
+      IMPORT_WORKER_ENABLED: "0"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    command: >
+      uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips='*'
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=3).status == 200 else 1)"
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    networks: [ledger_ha]
+
+  api-2:
+    build:
+      context: ./backend
+    restart: unless-stopped
+    environment:
+      <<: *backend-env
+      INSTANCE_ID: api-2
+      IMPORT_WORKER_ENABLED: "0"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    command: >
+      uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips='*'
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=3).status == 200 else 1)"
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    networks: [ledger_ha]
+
+  worker-1:
+    build:
+      context: ./backend
+    restart: unless-stopped
+    environment:
+      <<: *backend-env
+      WORKER_ID: worker-1
+      IMPORT_WORKER_ENABLED: "1"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    command: ["python", "-m", "app.worker_main"]
+    networks: [ledger_ha]
+
+  worker-2:
+    build:
+      context: ./backend
+    restart: unless-stopped
+    environment:
+      <<: *backend-env
+      WORKER_ID: worker-2
+      IMPORT_WORKER_ENABLED: "1"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    command: ["python", "-m", "app.worker_main"]
+    networks: [ledger_ha]
+
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    depends_on:
+      api-1:
+        condition: service_healthy
+      api-2:
+        condition: service_healthy
+    ports:
+      - "${HA_PORT_HOST:-8080}:80"
+    volumes:
+      - ./deploy/nginx/nginx.ha.conf:/etc/nginx/nginx.conf:ro
+    networks: [ledger_ha]
+
+volumes:
+  pgdata_ha:
+  pgwal_archive:
+
+networks:
+  ledger_ha:
+    driver: bridge

@@ -101,6 +101,13 @@ class ImportBatch(Base):
     )
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # 高可用独立 Worker 租约（T07 H2）：认领者、租约到期、心跳、认领版本号（防旧持有者覆盖）
+    lease_owner: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, index=True
+    )
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    claim_version: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     # 加密区：文件名、原文件、草稿行、issues、幂等响应
     encrypted_filename: Mapped[str | None] = mapped_column(Text, nullable=True)
     encrypted_original: Mapped[str | None] = mapped_column(Text, nullable=True)
