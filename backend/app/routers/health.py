@@ -74,6 +74,7 @@ def health(db: Session = Depends(get_db)) -> HealthOut:
 @router.get(
     "/ready",
     response_model=ReadyOut,
+    include_in_schema=False,
     responses={503: {"model": Error, "description": "实例尚未就绪"}},
 )
 def ready(request: Request, db: Session = Depends(get_db)) -> ReadyOut:
@@ -109,6 +110,7 @@ def ready(request: Request, db: Session = Depends(get_db)) -> ReadyOut:
 @router.get(
     "/ops/metrics",
     response_model=OpsMetricsOut,
+    include_in_schema=False,
     responses={503: {"model": Error, "description": "数据库不可用"}},
 )
 def ops_metrics(request: Request, db: Session = Depends(get_db)) -> OpsMetricsOut:

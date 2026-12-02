@@ -17,3 +17,6 @@ psycopg[binary]>=3.2,<4
 # 离线截图 OCR（T06）与图像处理
 Pillow>=10,<13
 rapidocr-onnxruntime>=1.2,<2
+# 银行卡加密 PDF 流水内存解密与表格解析（T03）
+pypdf>=4,<7
+pdfplumber>=0.11,<1

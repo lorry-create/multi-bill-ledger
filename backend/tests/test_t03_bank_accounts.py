@@ -88,7 +88,8 @@ def _make_encrypted_pingan_pdf(password: str | None = "123456") -> bytes:
     ):
         if candidate.exists():
             try:
-                pdfmetrics.registerFont(TTFont("BankTestCJK", str(candidate)))
+                kwargs = {"subfontIndex": 0} if candidate.suffix.lower() == ".ttc" else {}
+                pdfmetrics.registerFont(TTFont("BankTestCJK", str(candidate), **kwargs))
                 font_name = "BankTestCJK"
                 break
             except Exception:
