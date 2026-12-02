@@ -807,6 +807,11 @@ async function handleStopLocalAgent() {
   width: min(100%, 1040px);
   margin: 0 auto;
 }
+.sync-center .page-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
 .sync-head-actions {
   display: flex;
   align-items: center;
