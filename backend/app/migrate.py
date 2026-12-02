@@ -56,6 +56,12 @@ def _ensure_incremental_columns(engine) -> None:  # noqa: ANN001
         cols = {col["name"] for col in inspector.get_columns("transactions")}
         if "account_id" not in cols:
             alters.append("ALTER TABLE transactions ADD COLUMN account_id VARCHAR(36)")
+    if "sync_runs" in tables:
+        cols = {col["name"] for col in inspector.get_columns("sync_runs")}
+        if "auto_confirm" not in cols:
+            alters.append(
+                "ALTER TABLE sync_runs ADD COLUMN auto_confirm BOOLEAN NOT NULL DEFAULT 1"
+            )
     if alters:
         with engine.begin() as conn:
             for stmt in alters:
