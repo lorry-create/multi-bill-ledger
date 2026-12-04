@@ -387,6 +387,7 @@ def create_batch(
     data: bytes,
     settings: Settings,
     account_id: str | None = None,
+    commit: bool = True,
 ) -> models.ImportBatch:
     now = utcnow()
     key = settings.data_encryption_key
@@ -438,7 +439,8 @@ def create_batch(
         ),
     )
     db.add(batch)
-    db.commit()
+    if commit:
+        db.commit()
     return batch
 
 
@@ -1095,6 +1097,9 @@ def confirm_batch(
     batch.confirmation_request_id = payload.request_id
     batch.request_body_digest = digest
     batch.encrypted_confirm_result = encrypt_json(key, result.model_dump(mode="json"))
+    from .sync import record_browser_confirmation
+
+    record_browser_confirmation(db, batch, result)
     db.commit()
     return result
 

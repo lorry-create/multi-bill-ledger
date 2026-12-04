@@ -229,6 +229,25 @@ def get_sync_run(
     )
 
 
+@router.post(
+    "/browser/ingest-file",
+    status_code=202,
+    response_model=AgentFileIngestResult,
+    responses={401: _ERR, 403: _ERR, 413: _ERR, 415: _ERR, 422: _ERR},
+)
+def browser_ingest_file(
+    request: Request,
+    source: Source = Form(...),
+    file: UploadFile = File(...),
+    auth: AuthContext = Depends(require_csrf),
+    db: Session = Depends(get_db),
+) -> AgentFileIngestResult:
+    return sync_service.browser_ingest_file(
+        db, user_id=auth.user.id, source=source, filename=file.filename,
+        file_stream=file.file, settings=request.app.state.settings,
+    )
+
+
 # ---------------------------------------------------------------- 本地 Agent 通信侧
 
 

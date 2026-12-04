@@ -6,8 +6,10 @@ import json
 import logging
 import uuid
 from datetime import timedelta
+from pathlib import PurePath
 
-from sqlalchemy import select
+from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .. import models
@@ -16,6 +18,7 @@ from ..contracts import (
     Category,
     ClassificationSource,
     ConfirmInput,
+    ConfirmResult,
     ConfirmRow,
     ErrorDetails,
     FieldError,
@@ -25,7 +28,7 @@ from ..contracts import (
     TransactionDraft,
     TransactionInput,
 )
-from ..crypto import CryptoError, decrypt_json, encrypt_bytes, encrypt_json
+from ..crypto import CryptoError, decrypt_json, encrypt_bytes, encrypt_json, file_digest
 from ..db import as_utc, utcnow
 from ..deps import SyncAuthContext
 from ..errors import ApiError
@@ -64,6 +67,11 @@ from .dedupe import CST, month_index
 logger = logging.getLogger("app.services.sync")
 
 SYNC_TOKEN_PREFIX = "mbl_sync_"
+_BROWSER_INGEST_PREFIX = "browser:"
+_BROWSER_FILE_PREFIXES = {
+    Source.wechat: ("微信支付账单流水文件", "微信支付账单明细"),
+    Source.alipay: ("alipay_record",),
+}
 AGENT_ONLINE_TTL_SECONDS = 90
 _ACTIVE_RUN_LOCK_MINUTES = 15
 
@@ -140,6 +148,7 @@ def _to_run_item(row: models.SyncRun, key: str) -> SyncRunItem:
         id=row.id,
         source=Source(row.source),
         trigger_type=SyncTriggerType(row.trigger_type),
+        browser_upload=row.token_id is None and (row.idempotency_key or "").startswith(_BROWSER_INGEST_PREFIX),
         target_month=row.target_month,
         status=SyncRunStatus(row.status),
         import_batch_id=row.import_batch_id,
@@ -603,7 +612,9 @@ def finalize_sync_batch(
 ) -> None:
     """在 ImportWorker 处理完批次后，若该批次来自自动同步则执行 Safe Auto-Confirm 并回写 SyncRun。"""
     run = db.scalar(
-        select(models.SyncRun).where(models.SyncRun.import_batch_id == batch.id)
+        select(models.SyncRun)
+        .where(models.SyncRun.import_batch_id == batch.id)
+        .order_by(models.SyncRun.idempotency_key.is_(None), models.SyncRun.created_at)
     )
     if run is None:
         return
@@ -618,7 +629,7 @@ def finalize_sync_batch(
         run.status = SyncRunStatus.failed.value
         run.finished_at = now
         run.encrypted_detail = _encode_detail(key, err_code, err_msg)
-        db.commit()
+        _commit_file_run(db, run, key)
         return
 
     if batch.status != imports.STATUS_PENDING_REVIEW:
@@ -626,6 +637,21 @@ def finalize_sync_batch(
 
     contract_batch = imports.to_contract(batch, key, db=db)
     drafts = contract_batch.rows
+    if run.token_id is None and (run.idempotency_key or "").startswith(_BROWSER_INGEST_PREFIX):
+        # A manual confirmation may have completed while the worker was finalizing.
+        db.execute(
+            update(models.SyncRun)
+            .where(models.SyncRun.id == run.id, models.SyncRun.status != SyncRunStatus.completed.value)
+            .values(
+                status=SyncRunStatus.needs_review.value,
+                fetched_count=len(drafts),
+                needs_review_count=len(drafts),
+                finished_at=now,
+                encrypted_detail=None,
+            )
+        )
+        db.commit()
+        return
     run.fetched_count = len(drafts)
 
     allowed, clean, exact_dups, reason = _can_auto_confirm_drafts(
@@ -639,7 +665,7 @@ def finalize_sync_batch(
         run.needs_review_count = len(drafts)
         run.finished_at = now
         run.encrypted_detail = _encode_detail(key, "NEEDS_REVIEW", reason)
-        db.commit()
+        _commit_file_run(db, run, key)
         return
 
     if not clean:
@@ -656,7 +682,7 @@ def finalize_sync_batch(
             key, None, f"账单中的 {len(exact_dups)} 笔交易此前均已入账，本次自动跳过"
         )
         _update_connector_cursor(db, run.user_id, run.source, run.target_month, drafts)
-        db.commit()
+        _commit_file_run(db, run, key)
         return
 
     confirm_payload = _build_confirm_input(batch, clean)
@@ -667,7 +693,7 @@ def finalize_sync_batch(
         run.needs_review_count = len(clean)
         run.finished_at = now
         run.encrypted_detail = _encode_detail(key, exc.code, exc.message)
-        db.commit()
+        _commit_file_run(db, run, key)
         return
 
     run.status = SyncRunStatus.completed.value
@@ -681,7 +707,106 @@ def finalize_sync_batch(
         f"自动入账完成：新增 {result.created_count} 笔，跳过重复 {run.skipped_duplicate_count} 笔",
     )
     _update_connector_cursor(db, run.user_id, run.source, run.target_month, drafts)
+    _commit_file_run(db, run, key)
+
+
+def _commit_file_run(db: Session, run: models.SyncRun, key: str) -> None:
+    """A later click can refer to the same import without parsing it a second time."""
+    db.execute(
+        update(models.SyncRun)
+        .where(
+            models.SyncRun.import_batch_id == run.import_batch_id,
+            models.SyncRun.id != run.id,
+            models.SyncRun.idempotency_key.is_(None),
+        )
+        .values(
+            status=run.status,
+            fetched_count=run.fetched_count,
+            needs_review_count=run.needs_review_count,
+            finished_at=run.finished_at,
+            encrypted_detail=(
+                run.encrypted_detail if run.status == SyncRunStatus.failed.value
+                else _encode_detail(key, None, "相同账单已提交，已复用原批次")
+            ),
+        )
+    )
     db.commit()
+
+
+def record_browser_confirmation(
+    db: Session, batch: models.ImportBatch, result: ConfirmResult
+) -> None:
+    db.execute(
+        update(models.SyncRun)
+        .where(
+            models.SyncRun.user_id == batch.user_id,
+            models.SyncRun.import_batch_id == batch.id,
+            models.SyncRun.token_id.is_(None),
+            models.SyncRun.idempotency_key.startswith(_BROWSER_INGEST_PREFIX),
+        )
+        .values(
+            status=SyncRunStatus.completed.value,
+            imported_count=result.created_count,
+            skipped_duplicate_count=result.duplicate_count,
+            needs_review_count=0,
+            finished_at=utcnow(),
+            encrypted_detail=None,
+        )
+    )
+
+
+def browser_ingest_file(
+    db: Session,
+    *,
+    user_id: str,
+    source: Source,
+    filename: str | None,
+    file_stream,  # noqa: ANN001
+    settings: Settings,
+) -> AgentFileIngestResult:
+    name = (filename or "").lower()
+    if (
+        not name.startswith(_BROWSER_FILE_PREFIXES.get(source, ()))
+        or PurePath(name).suffix not in {".csv", ".xlsx"}
+    ):
+        raise ApiError("BROWSER_BILL_UNSUPPORTED", 415, "该账单文件不符合目录监听规则，请手动上传")
+
+    target = imports.resolve_target(IngestionMethod.file, filename, settings, source=source)
+    data = imports.read_limited(file_stream, target)
+    imports.check_content(target, data)
+    idem = f"{_BROWSER_INGEST_PREFIX}{source.value}:{file_digest(settings.data_encryption_key, data)}"
+    lookup = select(models.SyncRun).where(
+        models.SyncRun.user_id == user_id, models.SyncRun.idempotency_key == idem
+    )
+    run = db.scalar(lookup)
+    if run is None:
+        now = utcnow()
+        batch = imports.create_batch(
+            db, user_id=user_id, source=source, method=IngestionMethod.file,
+            target=target, data=data, settings=settings, commit=False,
+        )
+        run = models.SyncRun(
+            id=str(uuid.uuid4()), user_id=user_id, source=source.value,
+            trigger_type=SyncTriggerType.realtime.value, status=SyncRunStatus.running.value,
+            auto_confirm=False, idempotency_key=idem, import_batch_id=batch.id,
+            created_at=now, started_at=now,
+        )
+        db.add(run)
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            run = db.scalar(lookup)
+            if run is None:
+                raise
+
+    batch = db.get(models.ImportBatch, run.import_batch_id)
+    if batch is None:
+        raise _not_found("同步批次不存在")
+    return AgentFileIngestResult(
+        run_id=run.id, batch_id=batch.id, batch_status=batch.status,
+        run_status=SyncRunStatus(run.status), poll_url=f"/api/sync/runs/{run.id}",
+    )
 
 
 # ---------------------------------------------------------------- Agent 投递通道
@@ -721,26 +846,35 @@ def agent_ingest_file(
     file_stream,  # noqa: ANN001
     settings: Settings,
 ) -> AgentFileIngestResult:
-    idem = _require_idempotency_key(idempotency_key)
-    existing_run = db.scalar(
-        select(models.SyncRun).where(
-            models.SyncRun.user_id == auth.user.id,
-            models.SyncRun.idempotency_key == idem,
-        )
-    )
-    if existing_run is not None and existing_run.import_batch_id:
-        batch = db.get(models.ImportBatch, existing_run.import_batch_id)
-        return AgentFileIngestResult(
-            run_id=existing_run.id,
-            batch_id=existing_run.import_batch_id,
-            batch_status=batch.status if batch is not None else imports.STATUS_UPLOADED,
-            run_status=SyncRunStatus(existing_run.status),
-            poll_url=f"/api/sync/runs/{existing_run.id}",
-        )
-
+    request_key = _require_idempotency_key(idempotency_key)
     target = imports.resolve_target(IngestionMethod.file, filename, settings)
     data = imports.read_limited(file_stream, target)
     imports.check_content(target, data)
+    key = settings.data_encryption_key
+    digest = file_digest(key, data)
+    # Manual download and filesystem watch may see the same saved WeChat file.
+    idem = f"wechat-file:{digest}" if source == Source.wechat else request_key
+    lookup = select(models.SyncRun).where(
+        models.SyncRun.user_id == auth.user.id,
+        models.SyncRun.source == source.value,
+        models.SyncRun.import_batch_id.is_not(None),
+    )
+    existing_run = db.scalar(lookup.where(models.SyncRun.idempotency_key == idem))
+    if existing_run is None and source == Source.wechat:
+        prior = imports.find_matching_prior_batch(
+            db, user_id=auth.user.id, method=IngestionMethod.file,
+            fdigest=digest, visual_fp=None, key=key,
+        )
+        if prior is not None:
+            existing_run = db.scalar(
+                lookup.where(
+                    models.SyncRun.import_batch_id == prior.batch_id,
+                    models.SyncRun.idempotency_key.is_not(None),
+                    models.SyncRun.token_id.is_not(None),
+                )
+            )
+    if existing_run is not None:
+        return _reuse_agent_file_run(db, auth, existing_run, run_id, key)
 
     by_source = ensure_connectors(db, auth.user.id)
     connector = by_source[source.value]
@@ -751,8 +885,10 @@ def agent_ingest_file(
     now = utcnow()
     if run_id:
         run = db.get(models.SyncRun, run_id)
-        if run is None or run.user_id != auth.user.id:
+        if run is None or run.user_id != auth.user.id or run.source != source.value:
             raise _not_found("同步任务不存在")
+        if run.import_batch_id is not None:
+            raise ApiError("SYNC_RUN_ALREADY_BOUND", 409, "该同步任务已关联其他批次")
         run.token_id = auth.token.id
         run.idempotency_key = idem
         run.auto_confirm = effective_auto_confirm
@@ -776,7 +912,6 @@ def agent_ingest_file(
             started_at=now,
         )
         db.add(run)
-        db.flush()
 
     batch = imports.create_batch(
         db,
@@ -786,9 +921,17 @@ def agent_ingest_file(
         target=target,
         data=data,
         settings=settings,
+        commit=False,
     )
     run.import_batch_id = batch.id
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        existing_run = db.scalar(lookup.where(models.SyncRun.idempotency_key == idem))
+        if existing_run is None:
+            raise
+        return _reuse_agent_file_run(db, auth, existing_run, run_id, key)
 
     return AgentFileIngestResult(
         run_id=run.id,
@@ -796,6 +939,39 @@ def agent_ingest_file(
         batch_status=batch.status,
         run_status=SyncRunStatus(run.status),
         poll_url=f"/api/sync/runs/{run.id}",
+    )
+
+
+def _reuse_agent_file_run(
+    db: Session, auth: SyncAuthContext, existing: models.SyncRun,
+    run_id: str | None, key: str,
+) -> AgentFileIngestResult:
+    batch = db.get(models.ImportBatch, existing.import_batch_id)
+    if batch is None:
+        raise _not_found("同步批次不存在")
+    run = existing
+    if run_id and run_id != existing.id:
+        run = db.get(models.SyncRun, run_id)
+        if run is None or run.user_id != auth.user.id or run.source != existing.source:
+            raise _not_found("同步任务不存在")
+        if run.import_batch_id not in (None, batch.id):
+            raise ApiError("SYNC_RUN_ALREADY_BOUND", 409, "该同步任务已关联其他批次")
+        run.import_batch_id = batch.id
+        run.status = (
+            SyncRunStatus.completed.value if batch.status == imports.STATUS_COMPLETED
+            else existing.status
+        )
+        run.token_id = auth.token.id
+        run.fetched_count = existing.fetched_count
+        run.needs_review_count = (
+            existing.needs_review_count if run.status == SyncRunStatus.needs_review.value else 0
+        )
+        run.finished_at = utcnow() if run.status in _TERMINAL_RUN_STATUSES else None
+        run.encrypted_detail = _encode_detail(key, None, "相同账单已提交，已复用原批次")
+        db.commit()
+    return AgentFileIngestResult(
+        run_id=run.id, batch_id=batch.id, batch_status=batch.status,
+        run_status=SyncRunStatus(run.status), poll_url=f"/api/sync/runs/{run.id}",
     )
 
 

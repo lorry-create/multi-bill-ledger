@@ -62,6 +62,7 @@ export interface SyncRunItem {
   id: string;
   source: Source;
   trigger_type: SyncTriggerType;
+  browser_upload?: boolean;
   target_month: string | null;
   status: SyncRunStatus;
   import_batch_id: string | null;
@@ -97,12 +98,15 @@ async function syncRequest<T>(
     body?: unknown;
     csrfToken?: string;
     noContent?: boolean;
+    signal?: AbortSignal;
   } = {},
 ): Promise<T> {
   const headers: Record<string, string> = {};
   if (options.csrfToken) headers["X-CSRF-Token"] = options.csrfToken;
-  let body: string | undefined;
-  if (options.body !== undefined) {
+  let body: BodyInit | undefined;
+  if (options.body instanceof FormData) {
+    body = options.body;
+  } else if (options.body !== undefined) {
     headers["Content-Type"] = "application/json";
     body = JSON.stringify(options.body);
   }
@@ -111,6 +115,7 @@ async function syncRequest<T>(
     headers,
     body,
     credentials: "include",
+    signal: options.signal,
   });
   if (!response.ok) {
     let payload: ApiErrorResponse = {
@@ -196,6 +201,18 @@ const demoState: {
 };
 
 // ---------------------------------------------------------------- Public API
+
+export async function ingestBrowserBill(
+  source: "wechat" | "alipay",
+  file: File,
+  csrfToken: string,
+  signal: AbortSignal,
+): Promise<{ run_id: string; batch_id: string }> {
+  const body = new FormData();
+  body.set("source", source);
+  body.set("file", file);
+  return syncRequest("POST", "/api/sync/browser/ingest-file", { body, csrfToken, signal });
+}
 
 export async function listSyncTokens(): Promise<SyncTokenList> {
   if (isDemo) return { items: [...demoState.tokens] };

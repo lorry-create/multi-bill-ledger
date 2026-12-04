@@ -110,6 +110,7 @@ class SyncRunItem(BaseModel):
     id: str
     source: Source
     trigger_type: SyncTriggerType
+    browser_upload: bool = False
     target_month: Optional[str] = None
     status: SyncRunStatus
     import_batch_id: Optional[str] = None

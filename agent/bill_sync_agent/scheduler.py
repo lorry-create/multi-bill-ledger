@@ -320,19 +320,28 @@ class SyncEngine:
                 )
                 for task in hb.get("pending_runs", []):
                     src = task["source"]
-                    if src == "alipay":
-                        self.run_alipay_sync(
-                            target_month=task.get("target_month"),
-                            run_id=task["run_id"],
-                            auto_confirm=task.get("auto_confirm"),
-                        )
-                    elif src == "wechat":
-                        self.run_wechat_sync(
-                            target_month=task.get("target_month"),
-                            run_id=task["run_id"],
-                            auto_confirm=task.get("auto_confirm"),
-                            trigger_type="manual",
-                        )
+                    try:
+                        if src == "alipay":
+                            self.run_alipay_sync(
+                                target_month=task.get("target_month"),
+                                run_id=task["run_id"],
+                                auto_confirm=task.get("auto_confirm"),
+                            )
+                        elif src == "wechat":
+                            self.run_wechat_sync(
+                                target_month=task.get("target_month"),
+                                run_id=task["run_id"],
+                                auto_confirm=task.get("auto_confirm"),
+                                trigger_type="manual",
+                            )
+                    except Exception as exc:
+                        logger.warning("%s 同步任务异常：%s", src, type(exc).__name__)
+                        run = self._api.get_run(task["run_id"])
+                        if not run.get("import_batch_id") and run.get("status") == "running":
+                            self._api.update_run(
+                                task["run_id"], status="failed", error_code="AGENT_SYNC_FAILED",
+                                message=f"桌面助手处理异常（{type(exc).__name__}），可重试。",
+                            )
             except SyncApiError as exc:
                 logger.warning("同步心跳返回错误：%s", exc)
             except Exception as exc:

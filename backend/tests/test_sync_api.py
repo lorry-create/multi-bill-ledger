@@ -71,6 +71,8 @@ class SyncApiTest(unittest.TestCase):
         )
         cls._ensure_user("sync_user_a")
         cls._ensure_user("sync_user_b")
+        cls._ensure_user("browser_user_a")
+        cls._ensure_user("browser_user_b")
 
     @classmethod
     def _ensure_user(cls, username: str) -> None:
@@ -109,6 +111,126 @@ class SyncApiTest(unittest.TestCase):
         )
         self.assertEqual(201, resp.status_code, resp.text)
         return resp.json()
+
+    def test_browser_ingest_deduplicates_and_leaves_confirmation_to_user(self) -> None:
+        path = "/api/sync/browser/ingest-file"
+        fixtures = Path(__file__).resolve().parents[2] / "fixtures" / "real_format_samples"
+        samples = (
+            ("alipay", "alipay_record_oct.csv", ALIPAY_SAMPLE_CSV),
+            ("wechat", "微信支付账单明细_十一月.csv", (fixtures / "wechat_export_sample.csv").read_bytes()),
+        )
+        client, csrf = self._login("browser_user_a")
+        try:
+            for source, filename, content in samples:
+                with self.subTest(source=source):
+                    def upload(name: str):
+                        return client.post(
+                            path,
+                            data={"source": source},
+                            files={"file": (name, content, "text/csv")},
+                            headers={"X-CSRF-Token": csrf},
+                        )
+
+                    response = upload(filename)
+                    self.assertEqual(202, response.status_code, response.text)
+                    accepted = response.json()
+                    retry = upload(filename.replace(".csv", "_copy.csv"))
+                    self.assertEqual(202, retry.status_code, retry.text)
+                    self.assertEqual(accepted, retry.json())
+                    self.assertTrue(self.worker.tick())
+                    run = client.get(accepted["poll_url"]).json()
+                    self.assertEqual("needs_review", run["status"], run)
+                    self.assertEqual("realtime", run["trigger_type"])
+                    self.assertTrue(run["browser_upload"])
+                    self.assertEqual(0, client.get(f"/api/transactions?source={source}").json()["total"])
+
+                    batch_path = f"/api/imports/{accepted['batch_id']}"
+                    batch = client.get(batch_path).json()
+                    self.assertEqual("pending_review", batch["status"])
+                    draft = batch["rows"][0]
+                    fields = (
+                        "source_transaction_id", "occurred_at", "amount_fen", "currency",
+                        "flow_type", "merchant", "description", "category",
+                    )
+                    confirm = client.post(
+                        f"{batch_path}/confirm",
+                        json={
+                            "request_id": str(uuid.uuid4()),
+                            "expected_version": batch["version"],
+                            "rows": [{"row_id": draft["row_id"], "transaction": {k: draft[k] for k in fields}}],
+                        },
+                        headers={"X-CSRF-Token": csrf},
+                    )
+                    self.assertEqual(200, confirm.status_code, confirm.text)
+                    history = client.get(accepted["poll_url"]).json()
+                    self.assertEqual("completed", history["status"])
+                    self.assertEqual(1, history["imported_count"])
+                    self.assertEqual(accepted["batch_id"], upload(filename).json()["batch_id"])
+        finally:
+            client.close()
+
+    def test_browser_ingest_checks_session_csrf_and_platform_filename(self) -> None:
+        path = "/api/sync/browser/ingest-file"
+        data = {"source": "alipay"}
+        files = {"file": ("alipay_record_test.csv", ALIPAY_SAMPLE_CSV.replace(b"M001", b"QA01"), "text/csv")}
+        with TestClient(self.app) as anonymous:
+            self.assertEqual(401, anonymous.post(path, data=data, files=files).status_code)
+            self.app.state.intelligence_provider = self.provider
+        client_a, csrf_a = self._login("browser_user_a")
+        client_b, csrf_b = self._login("browser_user_b")
+        try:
+            self.assertEqual(403, client_a.post(path, data=data, files=files).status_code)
+            headers_a = {"X-CSRF-Token": csrf_a}
+            headers_b = {"X-CSRF-Token": csrf_b}
+            rejected = client_a.post(path, data={"source": "wechat"}, files=files, headers=headers_a)
+            self.assertEqual(415, rejected.status_code)
+            self.assertEqual("BROWSER_BILL_UNSUPPORTED", rejected.json()["error"]["code"])
+            a = client_a.post(path, data=data, files=files, headers=headers_a)
+            b = client_b.post(path, data=data, files=files, headers=headers_b)
+            self.assertEqual(202, a.status_code, a.text)
+            self.assertEqual(202, b.status_code, b.text)
+            self.assertNotEqual(a.json()["batch_id"], b.json()["batch_id"])
+            self.assertEqual(404, client_b.get(a.json()["poll_url"]).status_code)
+            self.assertTrue(self.worker.tick())
+            self.assertTrue(self.worker.tick())
+        finally:
+            client_a.close()
+            client_b.close()
+
+    def test_wechat_file_watch_and_manual_sync_share_review_batch(self) -> None:
+        client, csrf = self._login("sync_user_a")
+        try:
+            token = self._create_token(client, csrf)["plain_token"]
+            auth = {"Authorization": f"Bearer {token}"}
+            fixture = Path(__file__).resolve().parents[2] / "fixtures/real_format_samples/wechat_export_sample.csv"
+            file = {"file": ("微信支付账单明细.csv", fixture.read_bytes(), "text/csv")}
+            ingest_path = "/api/sync/agent/ingest/file"
+            watched = client.post(
+                ingest_path, data={"source": "wechat", "auto_confirm": "false"},
+                files=file, headers={**auth, "Idempotency-Key": "wechat-watch"},
+            )
+            self.assertEqual(202, watched.status_code, watched.text)
+            queued = client.post(
+                "/api/sync/runs", json={"source": "wechat", "target_month": "2026-11"},
+                headers={"X-CSRF-Token": csrf},
+            )
+            self.assertEqual(202, queued.status_code, queued.text)
+            manual_id = queued.json()["id"]
+            synced = client.post(
+                ingest_path, files=file,
+                data={"source": "wechat", "target_month": "2026-11", "run_id": manual_id},
+                headers={**auth, "Idempotency-Key": "wechat-manual"},
+            )
+            self.assertEqual(202, synced.status_code, synced.text)
+            self.assertEqual(manual_id, synced.json()["run_id"])
+            self.assertEqual(watched.json()["batch_id"], synced.json()["batch_id"])
+            self.assertTrue(self.worker.tick())
+            manual = client.get(f"/api/sync/runs/{manual_id}").json()
+            self.assertEqual("needs_review", manual["status"], manual)
+            self.assertEqual(0, manual["imported_count"])
+            self.assertIn("复用原批次", manual["message"])
+        finally:
+            client.close()
 
     def test_token_lifecycle_and_revocation(self) -> None:
         client, csrf = self._login("sync_user_a")

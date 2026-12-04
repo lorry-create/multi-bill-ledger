@@ -42,6 +42,7 @@ import type {
 import PlatformLogo from "../components/PlatformLogo.vue";
 import MonthlyReminderBanner from "../components/MonthlyReminderBanner.vue";
 import MailSyncPanel from "../components/MailSyncPanel.vue";
+import BrowserWatchPanel from "../components/BrowserWatchPanel.vue";
 import { sources } from "../format";
 import { notify } from "../motion";
 import { errorText, withCsrfRetry } from "../session";
@@ -413,6 +414,7 @@ async function handleStopLocalAgent() {
     <div v-if="error" class="alert error" role="alert">{{ error }}</div>
 
     <MonthlyReminderBanner />
+    <BrowserWatchPanel @uploaded="loadAll(true)" />
     <MailSyncPanel />
 
     <!-- T01: 平台自动获取卡片 -->
@@ -628,7 +630,7 @@ async function handleStopLocalAgent() {
                 查看批次 <ArrowUpRight :size="15" />
               </RouterLink>
               <button
-                v-if="run.status === 'failed'"
+                v-if="run.status === 'failed' && !run.browser_upload"
                 type="button"
                 class="secondary-btn compact-btn"
                 :disabled="triggering === run.source"
