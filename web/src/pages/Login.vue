@@ -221,6 +221,10 @@ async function submit() {
         <p v-if="isDemo" class="demo-help">
           当前为合成数据演示模式，输入任意账号密码即可预览界面。
         </p>
+        <nav class="account-access-links" aria-label="账号注册与找回">
+          <RouterLink to="/register">注册账号</RouterLink>
+          <RouterLink to="/reset-password">忘记密码</RouterLink>
+        </nav>
         <p class="login-security">你的账单仅在本人登录后可见</p>
       </div>
     </section>
@@ -228,6 +232,7 @@ async function submit() {
   </main>
 </template>
 <style scoped>
+.account-access-links { display:flex; justify-content:space-between; gap:16px; margin-top:18px; font-size:14px; }
 .folio-login {
   --folio-opening-ease: cubic-bezier(0.24, 0.68, 0.3, 1);
   --folio-form-origin: 22px 0;

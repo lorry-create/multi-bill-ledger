@@ -1,5 +1,6 @@
 import { createRouter, createWebHistory } from "vue-router";
 import Login from "./pages/Login.vue";
+import AccountAccess from "./pages/AccountAccess.vue";
 import ImportUpload from "./pages/ImportUpload.vue";
 import ImportConfirm from "./pages/ImportConfirm.vue";
 import Transactions from "./pages/Transactions.vue";
@@ -40,6 +41,8 @@ const router = createRouter({
   },
   routes: [
     { path: "/login", component: Login, meta: { public: true } },
+    { path: "/register", component: AccountAccess, meta: { public: true } },
+    { path: "/reset-password", component: AccountAccess, meta: { public: true } },
     { path: "/", redirect: "/report" },
     { path: "/import", component: ImportUpload },
     { path: "/import/:id", component: ImportConfirm },

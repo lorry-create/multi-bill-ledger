@@ -24,6 +24,7 @@ from ..db import as_utc, utcnow
 from ..deps import SESSION_COOKIE, AuthContext, get_db, require_csrf, require_session
 from ..errors import ApiError
 from ..security import hash_password, new_token, token_fingerprint, verify_password
+from .account_access import display_username, identity_user
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -35,9 +36,9 @@ _ERR = {"model": Error, "description": "统一错误结构"}
 _DUMMY_HASH = hash_password("timing-equalizer-not-a-real-password")
 
 
-def _session_payload(user: models.User, csrf_token: str) -> SessionModel:
+def _session_payload(user: models.User, csrf_token: str, username: str | None = None) -> SessionModel:
     return SessionModel(
-        user=UserModel(id=user.id, username=user.username), csrf_token=csrf_token
+        user=UserModel(id=user.id, username=username or user.username), csrf_token=csrf_token
     )
 
 
@@ -66,6 +67,8 @@ def login(
     now = utcnow()
 
     user = db.scalar(select(models.User).where(models.User.username == payload.username))
+    if user is None:
+        user = identity_user(db, payload.username, settings.data_encryption_key)
 
     if user is None:
         verify_password(payload.password, _DUMMY_HASH)
@@ -124,12 +127,13 @@ def login(
         path="/",
     )
     response.headers["Cache-Control"] = "no-store"
-    return _session_payload(user, csrf_token)
+    return _session_payload(user, csrf_token, display_username(db, user, settings.data_encryption_key))
 
 
 @router.get("/me", response_model=SessionModel, responses={401: _ERR})
-def get_session(auth: AuthContext = Depends(require_session)) -> SessionModel:
-    return _session_payload(auth.user, auth.session.csrf_token)
+def get_session(request: Request, auth: AuthContext = Depends(require_session), db: Session = Depends(get_db)) -> SessionModel:
+    return _session_payload(auth.user, auth.session.csrf_token,
+                            display_username(db, auth.user, request.app.state.settings.data_encryption_key))
 
 
 @router.post("/logout", status_code=204, responses={401: _ERR, 403: _ERR})

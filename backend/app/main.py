@@ -165,6 +165,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.include_router(health.router)
     app.include_router(auth.router)
+    from .routers import account_access
+    app.include_router(account_access.router, include_in_schema=False)
     app.include_router(imports_api.router)
     app.include_router(transactions.router)
     app.include_router(reports.router)

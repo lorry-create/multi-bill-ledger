@@ -36,6 +36,31 @@ class User(Base):
     locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class UserIdentity(Base):
+    __tablename__ = "user_identities"
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    username_digest: Mapped[str] = mapped_column(String(64), unique=True)
+    phone_digest: Mapped[str] = mapped_column(String(64), index=True)
+    encrypted_identity: Mapped[str] = mapped_column(Text)
+
+
+class AuthCaptcha(Base):
+    __tablename__ = "auth_captchas"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    code_digest: Mapped[str] = mapped_column(String(64))
+    sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    used: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class AuthAttempt(Base):
+    __tablename__ = "auth_attempts"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    window_start: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    count: Mapped[int] = mapped_column(Integer, default=0)
+
+
 class UserSession(Base):
     """服务端会话表。
 
