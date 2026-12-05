@@ -8,7 +8,7 @@ import uuid
 from datetime import timedelta
 from pathlib import PurePath
 
-from sqlalchemy import select, update
+from sqlalchemy import case, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -142,20 +142,45 @@ def _to_token_item(row: models.SyncToken) -> SyncTokenItem:
     )
 
 
-def _to_run_item(row: models.SyncRun, key: str) -> SyncRunItem:
+def _to_run_item(
+    row: models.SyncRun,
+    key: str,
+    *,
+    review_completed: bool = False,
+    encrypted_confirmation: str | None = None,
+) -> SyncRunItem:
     error_code, message = _decode_detail(key, row.encrypted_detail)
+    status = SyncRunStatus(row.status)
+    imported_count = row.imported_count
+    skipped_duplicate_count = row.skipped_duplicate_count
+    needs_review_count = row.needs_review_count
+    if review_completed:
+        status = SyncRunStatus.completed
+        needs_review_count = 0
+        error_code = None
+        # Reused runs link to the batch without claiming its newly created transactions.
+        if row.idempotency_key is not None:
+            message = None
+            if encrypted_confirmation:
+                try:
+                    result = ConfirmResult.model_validate(decrypt_json(key, encrypted_confirmation))
+                except (CryptoError, ValueError):
+                    logger.warning("无法读取同步批次确认快照: %s", row.import_batch_id)
+                else:
+                    imported_count = result.created_count
+                    skipped_duplicate_count = result.duplicate_count
     return SyncRunItem(
         id=row.id,
         source=Source(row.source),
         trigger_type=SyncTriggerType(row.trigger_type),
         browser_upload=row.token_id is None and (row.idempotency_key or "").startswith(_BROWSER_INGEST_PREFIX),
         target_month=row.target_month,
-        status=SyncRunStatus(row.status),
+        status=status,
         import_batch_id=row.import_batch_id,
         fetched_count=row.fetched_count,
-        imported_count=row.imported_count,
-        skipped_duplicate_count=row.skipped_duplicate_count,
-        needs_review_count=row.needs_review_count,
+        imported_count=imported_count,
+        skipped_duplicate_count=skipped_duplicate_count,
+        needs_review_count=needs_review_count,
         error_code=error_code,
         message=message,
         created_at=as_utc(row.created_at),
@@ -378,6 +403,22 @@ def create_run(
     return _to_run_item(run, key)
 
 
+def _select_run_history(user_id: str):
+    run, batch = models.SyncRun, models.ImportBatch
+    # The batch is authoritative after manual confirmation, including older history.
+    return (
+        select(run, batch.id, batch.encrypted_confirm_result)
+        .outerjoin(
+            batch,
+            (run.import_batch_id == batch.id)
+            & (run.user_id == batch.user_id)
+            & (run.status == SyncRunStatus.needs_review.value)
+            & (batch.status == imports.STATUS_COMPLETED),
+        )
+        .where(run.user_id == user_id)
+    )
+
+
 def list_runs(
     db: Session,
     user_id: str,
@@ -387,21 +428,32 @@ def list_runs(
     status: SyncRunStatus | None = None,
     limit: int = 20,
 ) -> SyncRunList:
-    stmt = select(models.SyncRun).where(models.SyncRun.user_id == user_id)
+    stmt = _select_run_history(user_id)
     if source is not None:
         stmt = stmt.where(models.SyncRun.source == source.value)
     if status is not None:
-        stmt = stmt.where(models.SyncRun.status == status.value)
+        effective_status = case(
+            (models.ImportBatch.id.is_not(None), SyncRunStatus.completed.value),
+            else_=models.SyncRun.status,
+        )
+        stmt = stmt.where(effective_status == status.value)
     stmt = stmt.order_by(models.SyncRun.created_at.desc()).limit(max(1, min(limit, 100)))
-    rows = db.scalars(stmt).all()
-    return SyncRunList(items=[_to_run_item(row, key) for row in rows])
+    return SyncRunList(items=[
+        _to_run_item(
+            row, key, review_completed=batch_id is not None, encrypted_confirmation=confirmation,
+        )
+        for row, batch_id, confirmation in db.execute(stmt)
+    ])
 
 
 def get_run(db: Session, user_id: str, run_id: str, key: str) -> SyncRunItem:
-    row = db.get(models.SyncRun, run_id)
-    if row is None or row.user_id != user_id:
+    match = db.execute(_select_run_history(user_id).where(models.SyncRun.id == run_id)).one_or_none()
+    if match is None:
         raise _not_found("同步任务不存在")
-    return _to_run_item(row, key)
+    row, batch_id, confirmation = match
+    return _to_run_item(
+        row, key, review_completed=batch_id is not None, encrypted_confirmation=confirmation,
+    )
 
 
 # ---------------------------------------------------------------- Agent 心跳与状态回报
@@ -971,7 +1023,11 @@ def _reuse_agent_file_run(
         db.commit()
     return AgentFileIngestResult(
         run_id=run.id, batch_id=batch.id, batch_status=batch.status,
-        run_status=SyncRunStatus(run.status), poll_url=f"/api/sync/runs/{run.id}",
+        run_status=(
+            SyncRunStatus.completed if batch.status == imports.STATUS_COMPLETED
+            else SyncRunStatus(run.status)
+        ),
+        poll_url=f"/api/sync/runs/{run.id}",
     )
 
 

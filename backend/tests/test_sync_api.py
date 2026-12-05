@@ -112,6 +112,26 @@ class SyncApiTest(unittest.TestCase):
         self.assertEqual(201, resp.status_code, resp.text)
         return resp.json()
 
+    def _confirm_first_draft(self, client: TestClient, csrf: str, batch_id: str) -> None:
+        batch_path = f"/api/imports/{batch_id}"
+        batch = client.get(batch_path).json()
+        self.assertEqual("pending_review", batch["status"])
+        draft = batch["rows"][0]
+        fields = (
+            "source_transaction_id", "occurred_at", "amount_fen", "currency",
+            "flow_type", "merchant", "description", "category",
+        )
+        confirm = client.post(
+            f"{batch_path}/confirm",
+            json={
+                "request_id": str(uuid.uuid4()),
+                "expected_version": batch["version"],
+                "rows": [{"row_id": draft["row_id"], "transaction": {k: draft[k] for k in fields}}],
+            },
+            headers={"X-CSRF-Token": csrf},
+        )
+        self.assertEqual(200, confirm.status_code, confirm.text)
+
     def test_browser_ingest_deduplicates_and_leaves_confirmation_to_user(self) -> None:
         path = "/api/sync/browser/ingest-file"
         fixtures = Path(__file__).resolve().parents[2] / "fixtures" / "real_format_samples"
@@ -144,24 +164,7 @@ class SyncApiTest(unittest.TestCase):
                     self.assertTrue(run["browser_upload"])
                     self.assertEqual(0, client.get(f"/api/transactions?source={source}").json()["total"])
 
-                    batch_path = f"/api/imports/{accepted['batch_id']}"
-                    batch = client.get(batch_path).json()
-                    self.assertEqual("pending_review", batch["status"])
-                    draft = batch["rows"][0]
-                    fields = (
-                        "source_transaction_id", "occurred_at", "amount_fen", "currency",
-                        "flow_type", "merchant", "description", "category",
-                    )
-                    confirm = client.post(
-                        f"{batch_path}/confirm",
-                        json={
-                            "request_id": str(uuid.uuid4()),
-                            "expected_version": batch["version"],
-                            "rows": [{"row_id": draft["row_id"], "transaction": {k: draft[k] for k in fields}}],
-                        },
-                        headers={"X-CSRF-Token": csrf},
-                    )
-                    self.assertEqual(200, confirm.status_code, confirm.text)
+                    self._confirm_first_draft(client, csrf, accepted["batch_id"])
                     history = client.get(accepted["poll_url"]).json()
                     self.assertEqual("completed", history["status"])
                     self.assertEqual(1, history["imported_count"])
@@ -229,6 +232,30 @@ class SyncApiTest(unittest.TestCase):
             self.assertEqual("needs_review", manual["status"], manual)
             self.assertEqual(0, manual["imported_count"])
             self.assertIn("复用原批次", manual["message"])
+
+            self._confirm_first_draft(client, csrf, watched.json()["batch_id"])
+            original_id = watched.json()["run_id"]
+            original = client.get(f"/api/sync/runs/{original_id}").json()
+            self.assertEqual("completed", original["status"], original)
+            self.assertEqual(1, original["imported_count"])
+            self.assertEqual(0, original["needs_review_count"])
+            self.assertIsNone(original["error_code"])
+            manual = client.get(f"/api/sync/runs/{manual_id}").json()
+            self.assertEqual("completed", manual["status"], manual)
+            self.assertEqual(0, manual["imported_count"])
+            self.assertEqual(0, manual["needs_review_count"])
+            self.assertIn("复用原批次", manual["message"])
+
+            completed = client.get("/api/sync/runs?source=wechat&status=completed").json()
+            self.assertTrue({original_id, manual_id} <= {run["id"] for run in completed["items"]})
+            pending = client.get("/api/sync/runs?source=wechat&status=needs_review").json()
+            self.assertTrue({original_id, manual_id}.isdisjoint(run["id"] for run in pending["items"]))
+            replay = client.post(
+                ingest_path, data={"source": "wechat", "auto_confirm": "false"},
+                files=file, headers={**auth, "Idempotency-Key": "wechat-watch"},
+            )
+            self.assertEqual(202, replay.status_code, replay.text)
+            self.assertEqual("completed", replay.json()["run_status"])
         finally:
             client.close()
 
