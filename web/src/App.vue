@@ -19,6 +19,7 @@ import { auth, restoreSession, signOut } from "./session";
 import { isDemo } from "./api";
 import { notice } from "./motion";
 import BrandMark from "./components/BrandMark.vue";
+import ParticleField from "./components/ParticleField.vue";
 
 const route = useRoute();
 const router = useRouter();
@@ -112,6 +113,9 @@ async function leave() {
   <div v-if="auth.loading" class="startup">正在打开归账…</div>
   <RouterView v-else-if="publicPage" />
   <div v-else-if="auth.session" class="shell horizontal-shell">
+    <div v-flow-in-view class="workspace-atmosphere" aria-hidden="true">
+      <ParticleField ambient />
+    </div>
     <a class="skip-to-content" href="#workspace-content">跳到主要内容</a>
     <header ref="header" class="workspace-header">
       <div class="workspace-header-inner">

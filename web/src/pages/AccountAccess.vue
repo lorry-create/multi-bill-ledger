@@ -3,6 +3,9 @@ import { computed, onMounted, ref, watch } from "vue";
 import { useRoute, RouterLink } from "vue-router";
 import { ApiError, isDemo } from "../api";
 import { auth, errorText } from "../session";
+import { ArrowLeft } from "@lucide/vue";
+import BrandMark from "../components/BrandMark.vue";
+import ParticleField from "../components/ParticleField.vue";
 
 const route = useRoute();
 const reset = computed(() => route.path === "/reset-password");
@@ -67,8 +70,9 @@ onMounted(refreshImage);
 
 <template>
   <main class="access-page">
+    <div v-flow-in-view class="workspace-atmosphere access-atmosphere" aria-hidden="true"><ParticleField ambient /></div>
     <section class="access-card" :aria-label="reset ? '重置密码' : '注册账号'">
-      <RouterLink to="/login" class="back-link">返回登录</RouterLink>
+      <header class="access-top"><BrandMark class="access-mark" /><RouterLink to="/login" class="back-link"><ArrowLeft :size="15" />返回登录</RouterLink></header>
       <h1>{{ reset ? "重置密码" : "注册归账账号" }}</h1>
       <p>{{ reset ? "填写账号和绑定手机号，验证后设置新密码。" : "创建自己的账本，账号支持字母、数字和下划线。" }}</p>
       <div v-if="success" role="status" class="access-success">
@@ -131,5 +135,19 @@ input:focus { outline:2px solid #8cb5ed; outline-offset:1px; }
 small,.access-note { color:#63758a; font-size:12px; }
 .access-submit { margin:20px 0 14px; width:100%; justify-content:center; }
 .access-success { padding:12px 0 22px; }
+.access-page { position: relative; isolation: isolate; min-height: 100dvh; background: #f3f7fd; }
+.access-atmosphere { inset: 0; height: 100%; max-height: 900px; mask-image: linear-gradient(#000, #0009, transparent); }
+.access-card { position: relative; z-index: 1; width: min(100%, 500px); padding: 32px 36px; border-radius: 25px; border-color: #ffffff; background: #ffffffed; box-shadow: 0 18px 50px #284f7e12, inset 0 0 0 1px #dce8f4; }
+.access-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 24px; }
+.access-mark { width: 43px; height: 43px; }
+.access-top .back-link { display: inline-flex; gap: 6px; align-items: center; min-height: 44px; color: #416795; font-size: 13px; }
+.access-card h1 { color: #203d60; font-size: 29px; letter-spacing: -.03em; }
+.access-card > p { margin-bottom: 23px; font-size: 13px; }
+.access-card label { font-size: 13px; color: #2e4d70; }
+.access-card input:not([type='checkbox']) { min-height: 47px; padding-inline: 13px; border-radius: 11px; background: #f6faff; border-color: #d2e0f0; transition: border-color .18s ease, background-color .18s ease; }
+.access-card input:focus { background: #fff; outline: 2px solid #a8c9f2; border-color: #5186c9; }
+.access-card .captcha-row { gap: 10px; }
+.access-card .captcha-button { width: 44%; min-height: 48px; border-radius: 11px; }
+.access-card .access-submit { min-height: 48px; border-radius: 12px; background-image: linear-gradient(125deg, #3473c5, #326fca 52%, #285fae); }
 @media(max-width:480px) { .access-card { padding:22px; } .captcha-button { width:145px; } }
 </style>

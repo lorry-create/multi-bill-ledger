@@ -43,6 +43,7 @@ import PlatformLogo from "../components/PlatformLogo.vue";
 import MonthlyReminderBanner from "../components/MonthlyReminderBanner.vue";
 import MailSyncPanel from "../components/MailSyncPanel.vue";
 import BrowserWatchPanel from "../components/BrowserWatchPanel.vue";
+import CollectionFlow from "../components/CollectionFlow.vue";
 import { sources } from "../format";
 import { notify } from "../motion";
 import { errorText, withCsrfRetry } from "../session";
@@ -418,17 +419,17 @@ async function handleStopLocalAgent() {
 
     <div v-if="error" class="alert error" role="alert">{{ error }}</div>
 
-    <MonthlyReminderBanner />
-    <BrowserWatchPanel @uploaded="loadAll(true)" />
-    <MailSyncPanel />
+    <CollectionFlow />
 
     <!-- T01: 平台自动获取卡片 -->
     <div v-if="loading" class="empty-state">正在读取同步状态…</div>
     <template v-else>
-      <section v-reveal class="connector-grid" aria-label="电脑账单助手连接器">
+      <section class="connector-grid" aria-label="电脑账单助手连接器">
         <article
-          v-for="item in connectors"
+          v-for="(item, index) in connectors"
           :key="item.source"
+          v-reveal="{ delay: index * 70 }"
+          v-flow-in-view
           class="connector-card"
           :class="{ disabled: !item.enabled }"
         >
@@ -541,6 +542,12 @@ async function handleStopLocalAgent() {
           </p>
         </div>
       </div>
+
+      <div class="capture-tools">
+        <BrowserWatchPanel @uploaded="loadAll(true)" />
+        <MailSyncPanel />
+      </div>
+      <MonthlyReminderBanner />
 
       <!-- T02: 导入历史与恢复 -->
       <section v-reveal class="history-section" aria-label="同步与导入历史">

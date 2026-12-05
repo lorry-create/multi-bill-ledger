@@ -2,12 +2,14 @@
 import { onBeforeUnmount, onMounted, ref } from "vue";
 import { motionPaused } from "../motion";
 
+const props = defineProps<{ ambient?: boolean }>();
 const canvas = ref<HTMLCanvasElement | null>(null);
 type Dot = { x: number; y: number; vx: number; vy: number; size: number; phase: number };
 let dots: Dot[] = [];
 let width = 0;
 let height = 0;
 let frame = 0;
+let lastDraw = 0;
 let visible = true;
 let motionOff = false;
 let pointer = { x: -1000, y: -1000 };
@@ -26,7 +28,9 @@ function resize() {
   element.width = Math.round(width * ratio);
   element.height = Math.round(height * ratio);
   context.setTransform(ratio, 0, 0, ratio, 0, 0);
-  const count = Math.min(90, Math.max(34, Math.round(width / 13)));
+  const count = props.ambient
+    ? Math.min(48, Math.max(20, Math.round(width / 24)))
+    : Math.min(90, Math.max(34, Math.round(width / 13)));
   dots = Array.from({ length: count }, (_, index) => ({
     x: ((index * 83.73) % 100) / 100 * width,
     y: ((index * 57.19) % 100) / 100 * height,
@@ -85,10 +89,13 @@ function draw(advance: boolean) {
   }
 }
 
-function tick() {
+function tick(now: number) {
   frame = 0;
   if (motionOff || motionPaused.value || !visible || document.hidden) return;
-  draw(true);
+  if (!props.ambient || now - lastDraw >= 1000 / 30) {
+    draw(true);
+    lastDraw = now;
+  }
   frame = requestAnimationFrame(tick);
 }
 

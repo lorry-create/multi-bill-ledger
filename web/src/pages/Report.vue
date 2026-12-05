@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
-import type { ObjectDirective } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import {
   ArrowDownRight,
@@ -30,17 +29,6 @@ import { notify } from "../motion";
 
 const router = useRouter();
 const route = useRoute();
-const flowObserver = new IntersectionObserver((entries) => {
-  for (const entry of entries) {
-    entry.target.toggleAttribute("data-flow-visible", entry.isIntersecting);
-    if (entry.isIntersecting) entry.target.setAttribute("data-flow-entered", "");
-  }
-});
-const vFlowInView: ObjectDirective<HTMLElement> = {
-  mounted(element) { flowObserver.observe(element); },
-  unmounted(element) { flowObserver.unobserve(element); },
-};
-onUnmounted(() => flowObserver.disconnect());
 const currentMonth = new Date()
   .toLocaleDateString("sv-SE", { timeZone: "Asia/Shanghai" })
   .slice(0, 7);
