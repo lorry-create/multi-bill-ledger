@@ -202,6 +202,10 @@ async function triggerSync(source: Source, monthOverride?: string | null) {
   try {
     const chosenMonth =
       monthOverride !== undefined ? monthOverride : targetMonths[source] || null;
+    if (source === "wechat" && !chosenMonth) {
+      error.value = "请先选择微信账单账期。";
+      return;
+    }
     await withCsrfRetry((token) =>
       createSyncRun({ source, target_month: chosenMonth }, token),
     );
@@ -464,6 +468,7 @@ async function handleStopLocalAgent() {
                 v-model="targetMonths[item.source]"
                 type="month"
                 :aria-label="`${sources[item.source]}目标账期`"
+                :aria-describedby="item.source === 'wechat' ? 'wechat-period-hint' : undefined"
               />
             </label>
             <button
@@ -481,6 +486,9 @@ async function handleStopLocalAgent() {
               <span>{{ triggering === item.source ? "派发中…" : "获取账单" }}</span>
             </button>
           </div>
+          <p v-if="item.source === 'wechat'" id="wechat-period-hint" class="period-hint">
+            先在手机微信申请所选月份的账单，收到卡片后再获取。历史月份需申请整月，当月可从 1 日起。
+          </p>
 
           <div class="connector-switches">
             <label class="toggle-row">
@@ -595,7 +603,7 @@ async function handleStopLocalAgent() {
                     :size="13"
                   />
                   <CheckCircle2 v-else :size="13" />
-                  {{ statusMeta[run.status].label }}
+                  {{ run.error_code === "SYNC_RUN_TIMEOUT" ? "已超时" : statusMeta[run.status].label }}
                 </span>
               </div>
               <p class="run-detail">
@@ -634,7 +642,7 @@ async function handleStopLocalAgent() {
                 type="button"
                 class="secondary-btn compact-btn"
                 :disabled="triggering === run.source"
-                @click="triggerSync(run.source, run.target_month)"
+                @click="triggerSync(run.source, run.target_month ?? undefined)"
               >
                 <RotateCcw :size="14" /> 重试
               </button>
@@ -942,6 +950,12 @@ async function handleStopLocalAgent() {
 .trigger-btn {
   height: 42px;
   white-space: nowrap;
+}
+.period-hint {
+  margin: -4px 0 0;
+  font-size: 12px;
+  color: #536e89;
+  line-height: 1.5;
 }
 .connector-switches {
   display: flex;

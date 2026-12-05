@@ -29,6 +29,7 @@ from bill_sync_agent.collectors.wechat_bill_file_downloader import (  # noqa: E4
     locate_wechat_pay_chat,
     locate_wechat_pay_search_result,
 )
+from bill_sync_agent.scheduler import SyncEngine  # noqa: E402
 
 
 def _sample_wechat_xlsx() -> bytes:
@@ -50,6 +51,52 @@ def _sample_wechat_xlsx() -> bytes:
 
 
 class WeChatBillDownloaderTest(unittest.TestCase):
+    def test_main_window_is_selected_from_wechat_processes_only(self) -> None:
+        browser, main, pay, auto = MagicMock(), MagicMock(), MagicMock(), MagicMock()
+        browser.Name = main.Name = "微信"
+        pay.Name = "微信支付"
+        browser.ProcessId, main.ProcessId, pay.ProcessId = 2, 8, 8
+        auto.GetProcesses.return_value = [MagicMock(exeName="Weixin.exe", pid=8)]
+        auto.GetRootControl.return_value.GetChildren.return_value = [browser, pay, main]
+        downloader = WeChatBillFileDownloader(download_dir=Path("unused"))
+        self.assertIs(main, downloader._find_wechat_window(auto))
+
+    def test_waits_for_verified_foreground_before_searching(self) -> None:
+        main, auto = MagicMock(), MagicMock()
+        main.NativeWindowHandle = 9
+        auto.GetForegroundWindow.side_effect = [5, 5, 9, 9]
+        auto.WindowControl.return_value.Exists.return_value = False
+        capture = MagicMock()
+        status = MagicMock()
+        downloader = WeChatBillFileDownloader(download_dir=Path("unused"))
+        with (
+            patch.object(downloader, "_read_active_pay_view", return_value=None),
+            patch.object(downloader, "_open_wechat_pay", return_value=("window", "frame")) as open_pay,
+            patch("bill_sync_agent.collectors.wechat_bill_file_downloader.time.sleep"),
+        ):
+            self.assertEqual(("window", "frame"), downloader._select_payment_view(auto, main, capture, status))
+        self.assertIn("切到前台", status.call_args_list[0].args[0])
+        capture.assert_called_once_with(main, detached=False)
+        open_pay.assert_called_once()
+
+    def test_existing_wechat_pay_popup_is_reused(self) -> None:
+        main, auto, popup = MagicMock(), MagicMock(), MagicMock()
+        main.ProcessId = popup.ProcessId = 20
+        popup.NativeWindowHandle = auto.GetForegroundWindow.return_value = 9
+        auto.WindowControl.return_value = popup
+        frame = MagicMock()
+        capture = MagicMock(return_value=frame)
+        downloader = WeChatBillFileDownloader(download_dir=Path("unused"))
+        with (
+            patch.object(downloader, "_read_active_pay_view", return_value=None),
+            patch.object(downloader, "_open_wechat_pay") as open_pay,
+            patch("bill_sync_agent.collectors.wechat_bill_file_downloader.time.sleep"),
+        ):
+            self.assertEqual((popup, frame), downloader._select_payment_view(auto, main, capture, None))
+        popup.SetActive.assert_called_once()
+        capture.assert_called_once_with(popup, detached=True)
+        open_pay.assert_not_called()
+
     def test_ocr_locators_distinguish_sidebar_header_and_latest_card(self) -> None:
         """基于真实微信 4.0（1024x833）布局坐标，验证精准定位左侧「微信支付」与最新「查看详情」。"""
         boxes = [
@@ -71,6 +118,75 @@ class WeChatBillDownloaderTest(unittest.TestCase):
 
         detail_xy = locate_bill_file_detail_button(boxes, 1024, 833)
         self.assertEqual((494, 702), detail_xy)
+
+    @staticmethod
+    def _month_card(top: int, start: str, end: str) -> list[OcrBox]:
+        return [
+            OcrBox("账单流水文件", 195, top, 325, top + 24),
+            OcrBox("申请时间", 195, top + 32, 280, top + 53),
+            OcrBox("2025年12月2日 00:11", 300, top + 32, 518, top + 53),
+            OcrBox("账单范围", 195, top + 64, 280, top + 86),
+            OcrBox(start, 300, top + 64, 514, top + 86),
+            OcrBox(end, 300, top + 90, 514, top + 113),
+            OcrBox("备注", 195, top + 124, 256, top + 143),
+            OcrBox("查看详情", 195, top + 175, 279, top + 197),
+        ]
+
+    def test_period_lookup_uses_coverage_and_keeps_card_boundaries(self) -> None:
+        november = self._month_card(135, "2025年11月1日 00:00:00至", "2025年11月30日 23:59:59")
+        december = self._month_card(450, "2025-12-01 00:00:00 至", "2025-12-31 23:59:59")
+        self.assertEqual((237, 321), locate_bill_file_detail_button(
+            november + december, 897, 959, detached=True, target_month="2025-11",
+        ))
+        self.assertEqual((237, 636), locate_bill_file_detail_button(
+            november + december, 897, 959, detached=True, target_month="2025-12",
+        ))
+        for boxes in (
+            november[:-1] + december,
+            self._month_card(135, "2025年11月1日 至", "2025年12月1日"),
+            self._month_card(135, "2025年11月2日 至", "2025年11月30日"),
+            [box for box in november if "账单范围" not in box.text],
+        ):
+            self.assertIsNone(locate_bill_file_detail_button(
+                boxes, 897, 959, detached=True, target_month="2025-11",
+            ))
+
+    def test_scroll_skips_newer_nonmatching_card(self) -> None:
+        window, auto = MagicMock(), MagicMock()
+        window.NativeWindowHandle = auto.GetForegroundWindow.return_value = 9
+        bounds = (600, 160, 1497, 1119)
+        heading = OcrBox("微信支付", 24, 67, 110, 97)
+        newer = _ChatFrame(bounds, [heading, *self._month_card(
+            450, "2025年12月1日至", "2025年12月31日",
+        )], b"newer", True)
+        older = _ChatFrame(bounds, [heading, *self._month_card(
+            135, "2025年11月1日至", "2025年11月30日",
+        )], b"older", True)
+        downloader = WeChatBillFileDownloader(download_dir=Path("unused"))
+        with patch("bill_sync_agent.collectors.wechat_bill_file_downloader.time.sleep"):
+            point = downloader._find_latest_visible_bill(
+                auto, window, newer, MagicMock(side_effect=[newer, newer, older]),
+                None, target_month="2025-11",
+            )
+        self.assertEqual((837, 481), point)
+        auto.WheelUp.assert_called_once()
+
+    def test_monthly_sync_reports_missing_or_logged_out_without_fallback(self) -> None:
+        engine = SyncEngine.__new__(SyncEngine)
+        engine._api = MagicMock()
+        engine._wechat = MagicMock()
+        for code in ("WECHAT_BILL_PERIOD_NOT_FOUND", "WECHAT_NOT_LOGGED_IN", "WECHAT_AUTO_DEPS_MISSING"):
+            with self.subTest(code=code):
+                engine.run_wechat_bill_download_sync = MagicMock(
+                    return_value={"status": "failed", "error_code": code, "message": "请重试"},
+                )
+                engine._api.reset_mock()
+                result = engine.run_wechat_sync(target_month="2025-11", run_id="test", trigger_type="manual")
+                self.assertEqual(code, result["error_code"])
+                engine._api.update_run.assert_called_once_with(
+                    "test", status="failed", error_code=code, message="请重试",
+                )
+                engine._wechat.collect.assert_not_called()
 
     def test_search_selects_only_service_account_then_opens_popup(self) -> None:
         main_boxes = [OcrBox("搜索", 120, 65, 190, 98)]
@@ -140,7 +256,7 @@ class WeChatBillDownloaderTest(unittest.TestCase):
             result = downloader._find_latest_visible_bill(auto, window, older_position, capture, status)
         self.assertEqual((836, 725), result)
         self.assertEqual(3, auto.WheelDown.call_count)
-        auto.WheelUp.assert_called_once_with(wheelTimes=1, waitTime=0)
+        auto.WheelUp.assert_called_once_with(wheelTimes=3, waitTime=0)
         status.assert_called_once()
 
         capture = MagicMock(return_value=daily)
@@ -209,6 +325,22 @@ class WeChatBillDownloaderTest(unittest.TestCase):
             self.assertIsNotNone(saved_again)
             self.assertNotEqual(saved, saved_again)
             self.assertEqual(original, saved.read_bytes())
+
+            state["value"] = expected_name
+            dlg.NativeWindowHandle = auto.GetForegroundWindow.return_value = 7
+            edit_ctrl.HasKeyboardFocus = True
+            auto.SendKeys.side_effect = lambda text: state.__setitem__("value", text) if text != "{Ctrl}a" else None
+            scoped = downloader._complete_save_dialog(auto, dlg, before_downloads={}, controlled_only=True)
+            self.assertIsNotNone(scoped)
+            self.assertEqual(dl_dir, scoped.parent)
+
+            state["value"] = expected_name
+            edit_ctrl.HasKeyboardFocus = False
+            save_btn.Click.reset_mock()
+            self.assertIsNone(downloader._complete_save_dialog(
+                auto, dlg, before_downloads={}, controlled_only=True,
+            ))
+            save_btn.Click.assert_not_called()
 
     def test_end_to_end_downloaded_wechat_xlsx_to_live_backend_ingest(self) -> None:
         """端到端联调：模拟下载落盘的微信 2026 XLSX -> 经设备令牌上传到后端 -> Worker 解析入账。"""

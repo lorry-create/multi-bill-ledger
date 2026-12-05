@@ -8,7 +8,9 @@ import sys
 import tempfile
 import unittest
 import uuid
+from datetime import timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 # 仅在其它测试模块未设置测试环境时补默认值，避免污染同进程 unittest discover 的其它用例
 _TMP_DIR = tempfile.mkdtemp(prefix="mbl_sync_test_")
@@ -26,7 +28,7 @@ from sqlalchemy import select  # noqa: E402
 
 from app import models  # noqa: E402
 from app.config import load_settings  # noqa: E402
-from app.db import Base  # noqa: E402
+from app.db import Base, utcnow  # noqa: E402
 from app.intelligence.factory import build_intelligence  # noqa: E402
 from app.main import create_app  # noqa: E402
 from app.security import hash_password  # noqa: E402
@@ -258,6 +260,102 @@ class SyncApiTest(unittest.TestCase):
             self.assertEqual("completed", replay.json()["run_status"])
         finally:
             client.close()
+
+    def test_wechat_monthly_sync_rejects_other_months_before_batch_creation(self) -> None:
+        self._ensure_user("period_test_user")
+        client, csrf = self._login("period_test_user")
+        self.addCleanup(client.close)
+        token = self._create_token(client, csrf)["plain_token"]
+        agent = SyncApiClient("http://testserver", token, client=client)
+        fixture = Path(__file__).resolve().parents[2] / "fixtures/real_format_samples/wechat_export_sample.csv"
+        content = fixture.read_bytes()
+        created = client.post("/api/sync/runs", json={"source": "wechat", "target_month": "2026-11"},
+                              headers={"X-CSRF-Token": csrf})
+        self.assertEqual(202, created.status_code)
+        run_id = created.json()["id"]
+        self.assertIn(run_id, [run["run_id"] for run in agent.heartbeat()["pending_runs"]])
+
+        def ingest(body, month=None):
+            data = {"source": "wechat", "run_id": run_id, "auto_confirm": "false"}
+            if month:
+                data["target_month"] = month
+            return client.post(
+                "/api/sync/agent/ingest/file", data=data,
+                files={"file": ("微信支付账单明细.csv", body, "text/csv")},
+                headers={"Authorization": f"Bearer {token}", "Idempotency-Key": "wechat-month-test"},
+            )
+
+        for body, month in (
+            (content, "2026-12"),
+            (content.replace(b"2026-11-", b"2026-10-"), None),
+            (content.replace(b"2026-11-01 09:05:12", b"2026-12-01 09:05:12"), None),
+            (content.replace(b"2026-11-30 23:59:59", b"2026-12-01 23:59:59"), None),
+        ):
+            rejected = ingest(body, month)
+            self.assertEqual(422, rejected.status_code, rejected.text)
+            self.assertEqual("WECHAT_BILL_PERIOD_MISMATCH", rejected.json()["error"]["code"])
+        with self.app.state.session_factory() as db:
+            run = db.get(models.SyncRun, run_id)
+            self.assertIsNone(run.import_batch_id)
+            self.assertFalse(db.scalar(select(models.ImportBatch).where(models.ImportBatch.user_id == run.user_id)))
+
+        records = client.post("/api/sync/agent/ingest/records", json={
+            "source": "wechat", "run_id": run_id,
+            "records": [{"external_event_id": "one", "occurred_at": "2026-11-12T12:00:00+08:00",
+                         "flow_type": "expense", "amount_fen": 100, "merchant": "合成测试"}],
+        }, headers={"Authorization": f"Bearer {token}", "Idempotency-Key": "wechat-card-fallback"})
+        self.assertEqual(422, records.status_code, records.text)
+        self.assertEqual("WECHAT_BILL_FILE_REQUIRED", records.json()["error"]["code"])
+
+        accepted = ingest(content)
+        self.assertEqual(202, accepted.status_code, accepted.text)
+        self.assertEqual(accepted.json()["batch_id"], ingest(content).json()["batch_id"])
+        with patch("app.services.sync.utcnow", return_value=utcnow() + timedelta(minutes=16)):
+            self.assertEqual("running", agent.get_run(run_id)["status"])
+        self.assertTrue(self.worker.tick())
+        finished = agent.get_run(run_id)
+        self.assertEqual("needs_review", finished["status"], finished)
+        self.assertEqual("2026-11", finished["target_month"])
+
+    def test_waiting_login_expires_and_same_month_can_be_retried(self) -> None:
+        self._ensure_user("timeout_test_user")
+        client, csrf = self._login("timeout_test_user")
+        self.addCleanup(client.close)
+        token = self._create_token(client, csrf)["plain_token"]
+        agent = SyncApiClient("http://testserver", token, client=client)
+        path = "/api/sync/runs"
+        payload = {"source": "wechat", "target_month": "2026-10"}
+        csrf_header = {"X-CSRF-Token": csrf}
+        auth = {"Authorization": f"Bearer {token}"}
+        now = utcnow()
+        with patch("app.services.sync.utcnow", return_value=now):
+            first = client.post(path, json=payload, headers=csrf_header).json()
+            run_id = first["id"]
+            agent.heartbeat()
+            waiting = agent.update_run(run_id, status="waiting_login")
+            self.assertEqual("waiting_login", waiting["status"])
+        with patch("app.services.sync.utcnow", return_value=now + timedelta(minutes=14)):
+            self.assertEqual("waiting_login", agent.get_run(run_id)["status"])
+            self.assertEqual(409, client.post(path, json=payload, headers=csrf_header).status_code)
+        with patch("app.services.sync.utcnow", return_value=now + timedelta(minutes=15)):
+            runs = client.get(f"{path}?source=wechat&status=failed").json()["items"]
+            self.assertEqual(run_id, runs[0]["id"])
+            self.assertEqual("SYNC_RUN_TIMEOUT", runs[0]["error_code"])
+            self.assertIsNotNone(runs[0]["finished_at"])
+            for response in (
+                client.patch(f"/api/sync/agent/runs/{run_id}", json={"status": "completed"}, headers=auth),
+                client.post("/api/sync/agent/ingest/file",
+                            data={"source": "wechat", "run_id": run_id},
+                            files={"file": ("bill.csv", b"ignored", "text/csv")},
+                            headers={**auth, "Idempotency-Key": "late-file-test"}),
+            ):
+                self.assertEqual(409, response.status_code, response.text)
+                self.assertEqual("SYNC_RUN_NOT_ACTIVE", response.json()["error"]["code"])
+            retry = client.post(path, json=payload, headers=csrf_header)
+            self.assertEqual(202, retry.status_code, retry.text)
+            self.assertNotEqual(run_id, retry.json()["id"])
+            self.assertEqual(payload["target_month"], retry.json()["target_month"])
+            self.assertEqual("failed", agent.get_run(run_id)["status"])
 
     def test_token_lifecycle_and_revocation(self) -> None:
         client, csrf = self._login("sync_user_a")
