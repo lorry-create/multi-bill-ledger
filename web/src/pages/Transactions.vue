@@ -267,6 +267,9 @@ async function replayEntrance() {
     !ledgerTable.value?.animate
   )
     return;
+  // The full-page entrance owns navigation. Platform clicks after it finishes
+  // still replay the requested row-by-row slide.
+  if (ledgerTable.value.closest('[data-page-transition="playing"]')) return;
   // Read all bounds together before starting animations. Offscreen records stay
   // readable and do not allocate compositor layers for a long filtered page.
   const rows = [...ledgerTable.value.querySelectorAll<HTMLElement>(".ledger-row")]

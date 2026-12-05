@@ -6,6 +6,7 @@ type EntranceOptions = {
   duration?: number;
   delay?: number;
   immediate?: boolean;
+  easing?: string;
   state?: (value: "pending" | "playing" | "shown") => void;
 };
 type Entrance = {
@@ -24,11 +25,17 @@ function enabled() {
 
 function start(entry: Entrance) {
   if (entry.playing) return;
-  if (!enabled()) return entry.dispose();
+  if (!enabled() || withinPageTransition(entry.element)) return entry.dispose();
   entry.playing = true;
   entry.element.style.willChange = "transform, opacity";
   entry.options.state?.("playing");
   entry.animation.play();
+}
+
+function withinPageTransition(element: HTMLElement) {
+  return Boolean(
+    element.parentElement?.closest('[data-page-transition="playing"]'),
+  );
 }
 
 // Prepare the first frame before the first IntersectionObserver callback.
@@ -37,14 +44,14 @@ export function enter(
   options: EntranceOptions,
 ): () => void {
   entrances.get(element)?.dispose();
-  if (!enabled() || !element.animate) {
+  if (!enabled() || !element.animate || withinPageTransition(element)) {
     options.state?.("shown");
     return () => {};
   }
   const animation = element.animate(options.frames, {
     duration: options.duration ?? 400,
     delay: Math.min(160, Math.max(0, options.delay ?? 0)),
-    easing: arrive,
+    easing: options.easing ?? arrive,
     fill: "both",
   });
   animation.pause();

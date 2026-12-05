@@ -3,71 +3,15 @@ const { readFileSync } = require("node:fs");
 const { test } = require("node:test");
 const ts = require("typescript");
 
-const { outputText } = ts.transpileModule(
-  readFileSync(require.resolve("../src/directives/pageEntrance.ts"), "utf8"),
-  {
-    compilerOptions: {
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.CommonJS,
+function createEnvironment(reduced = false) {
+  const listeners = new Map();
+  const events = {
+    addEventListener(type, callback) {
+      listeners.set(type, callback);
     },
-  },
-);
-
-function createPage(headingClass, reducedMotion = false) {
-  class Element {
-    constructor(className, children = []) {
-      this.className = className;
-      this.children = children;
-      this.dataset = {};
-      this.animations = [];
-      this.style = { removeProperty() {} };
-    }
-    matches(selector) {
-      return selector
-        .split(",")
-        .some((part) => part.trim() === `.${this.className}`);
-    }
-    closest(selector) {
-      return this.matches(selector) ? this : null;
-    }
-    contains(element) {
-      return element === this || this.children.includes(element);
-    }
-    querySelector() {
-      return null;
-    }
-    querySelectorAll(selector) {
-      return this.children.filter((child) => child.matches(selector));
-    }
-    addEventListener() {}
-    removeEventListener() {}
-    compareDocumentPosition() {
-      return 4;
-    }
-    animate(frames, options) {
-      const animation = {
-        frames,
-        options,
-        finished: new Promise(() => {}),
-        paused: false,
-        plays: 0,
-        cancelled: false,
-        pause() {
-          this.paused = true;
-        },
-        play() {
-          this.plays++;
-          this.paused = false;
-        },
-        cancel() {
-          this.cancelled = true;
-        },
-      };
-      this.animations.push(animation);
-      return animation;
-    }
-  }
-
+    removeEventListener() {},
+  };
+  const document = { ...events, hidden: false };
   const intersections = [];
   class IntersectionObserver {
     constructor(callback) {
@@ -81,136 +25,207 @@ function createPage(headingClass, reducedMotion = false) {
     unobserve(element) {
       this.targets.delete(element);
     }
-    disconnect() {
-      this.targets.clear();
+  }
+  const window = { ...events, IntersectionObserver };
+  class Element {
+    constructor(parent = null) {
+      this.parentElement = parent;
+      this.dataset = {};
+      this.animations = [];
+      this.style = {
+        removeProperty(key) {
+          if (key === "will-change") delete this.willChange;
+        },
+      };
+    }
+    closest() {
+      if (this.dataset.pageTransition === "playing") return this;
+      return this.parentElement?.closest() ?? null;
+    }
+    addEventListener() {}
+    removeEventListener() {}
+    animate(frames, options) {
+      let finish;
+      const animation = {
+        frames,
+        options,
+        plays: 0,
+        cancelled: false,
+        finished: new Promise((resolve) => {
+          finish = resolve;
+        }),
+        pause() {},
+        play() {
+          this.plays++;
+        },
+        cancel() {
+          this.cancelled = true;
+        },
+        finish() {
+          finish();
+        },
+      };
+      this.animations.push(animation);
+      return animation;
     }
   }
-  class MutationObserver {
-    observe() {}
-    disconnect() {}
-  }
-  const events = { addEventListener() {}, removeEventListener() {} };
-  const window = {
-    ...events,
-    IntersectionObserver,
-    matchMedia: () => ({ ...events, matches: reducedMotion }),
-  };
-  const exports = {};
-  new Function(
-    "require",
-    "exports",
-    "window",
-    "document",
-    "HTMLElement",
-    "Element",
-    "Node",
-    "IntersectionObserver",
-    "MutationObserver",
-    "requestAnimationFrame",
-    "cancelAnimationFrame",
-    outputText,
-  )(
-    (() => {
-      const entranceExports = {};
-      const source = ts.transpileModule(
-        readFileSync(require.resolve("../src/animation/entrance.ts"), "utf8"),
-        {
-          compilerOptions: {
-            target: ts.ScriptTarget.ES2022,
-            module: ts.ModuleKind.CommonJS,
-          },
+  const modules = {};
+  function load(path, dependencies) {
+    const source = ts.transpileModule(
+      readFileSync(require.resolve(path), "utf8"),
+      {
+        compilerOptions: {
+          target: ts.ScriptTarget.ES2022,
+          module: ts.ModuleKind.CommonJS,
         },
-      ).outputText;
-      new Function(
-        "require",
-        "exports",
-        "window",
-        "document",
-        "IntersectionObserver",
-        source,
-      )(
-        () => ({ motionPaused: { value: reducedMotion } }),
-        entranceExports,
-        window,
-        { ...events, hidden: false },
-        IntersectionObserver,
-      );
-      return () => entranceExports;
-    })(),
-    exports,
-    window,
-    { ...events, hidden: false },
-    Element,
-    Element,
-    { DOCUMENT_POSITION_FOLLOWING: 4 },
-    IntersectionObserver,
-    MutationObserver,
-    () => 1,
-    () => {},
-  );
-  const heading = new Element(headingClass);
-  const card = new Element("rule-row");
-  const root = new Element("page-screen", [heading, card]);
+      },
+    ).outputText;
+    const exports = {};
+    new Function(
+      "require",
+      "exports",
+      "window",
+      "document",
+      "IntersectionObserver",
+      source,
+    )(
+      (name) => dependencies[name],
+      exports,
+      window,
+      document,
+      IntersectionObserver,
+    );
+    return exports;
+  }
+  modules.entrance = load("../src/animation/entrance.ts", {
+    "../motion": { motionPaused: { value: reduced } },
+  });
+  const directive = load("../src/directives/pageEntrance.ts", {
+    "../animation/entrance": modules.entrance,
+  }).pageEntranceDirective;
   return {
-    directive: exports.pageEntranceDirective,
-    root,
-    heading,
-    card,
+    directive,
+    enter: modules.entrance.enter,
+    root: new Element(),
+    Element,
+    document,
+    listeners,
     intersections,
   };
 }
 
-for (const headingClass of ["page-head", "ledger-heading", "statement-mast"]) {
-  test(`${headingClass} 在挂载时立即淡入，交叉观察回调不会重播标题`, () => {
-    const { directive, root, heading, card, intersections } =
-      createPage(headingClass);
-    directive.mounted(root);
-    assert.equal(heading.animations.length, 1);
-    assert.equal(heading.dataset.pageEntrance, "playing");
-    const { frames, options } = heading.animations[0];
-    assert.ok(frames.every((frame) => !("transform" in frame)));
-    assert.equal(options.delay, 0);
-    assert.equal(options.duration, 200);
-    assert.equal(intersections[0].targets.has(heading), false);
-    assert.equal(intersections[0].targets.has(card), true);
-
-    intersections[0].callback([{ target: heading, isIntersecting: true }]);
-    assert.equal(heading.animations.length, 1);
-    directive.beforeUnmount(root);
-  });
-}
-
-test("重新打开页面会重新淡入标题", () => {
-  const { directive, root, heading } = createPage("page-head");
+test("导航切换用一次 1.05 秒整页入场，标题和卡片不分别抢跑", () => {
+  const { directive, root, Element, intersections } = createEnvironment();
+  const heading = new Element(root);
   directive.mounted(root);
-  directive.beforeUnmount(root);
-  directive.mounted(root);
-  assert.equal(heading.animations.length, 2);
-  directive.beforeUnmount(root);
-});
-
-test("减少动态效果时标题直接显示最终状态", () => {
-  const { directive, root, heading } = createPage("page-head", true);
-  directive.mounted(root);
+  assert.equal(root.animations.length, 1);
+  assert.equal(root.dataset.pageTransition, "playing");
+  assert.equal(root.animations[0].options.duration, 1050);
+  assert.equal(root.animations[0].options.delay, 0);
+  assert.equal(
+    root.animations[0].options.easing,
+    "cubic-bezier(0.25, 0.65, 0.35, 1)",
+  );
+  assert.equal(root.animations[0].plays, 1);
   assert.equal(heading.animations.length, 0);
-  assert.equal(heading.dataset.pageEntrance, "shown");
+  assert.equal(intersections.length, 0);
   directive.beforeUnmount(root);
 });
 
-test("内容在首次绘制前准备起点，进入视口只播放一次，卸载释放动画", () => {
-  const { directive, root, card, intersections } = createPage("page-head");
+test("再次进入同一板块重新入场，离页取消旧动画", () => {
+  const { directive, root } = createEnvironment();
   directive.mounted(root);
-  const animation = card.animations[0];
-  assert.equal(card.dataset.pageEntrance, "pending");
-  assert.equal(animation.currentTime, 0);
-  assert.equal(animation.paused, true);
-  assert.equal(animation.options.fill, "both");
-  intersections[0].callback([{ target: card, isIntersecting: true }]);
-  intersections[0].callback([{ target: card, isIntersecting: true }]);
-  assert.equal(animation.plays, 1);
-  assert.equal(card.dataset.pageEntrance, "playing");
+  const old = root.animations[0];
   directive.beforeUnmount(root);
-  assert.equal(animation.cancelled, true);
-  assert.equal(card.dataset.pageEntrance, "shown");
-  assert.equal(intersections[0].targets.size, 0);
+  assert.equal(old.cancelled, true);
+  assert.equal(root.style.willChange, undefined);
+  directive.mounted(root);
+  assert.equal(root.animations.length, 2);
+  assert.equal(root.animations[1].plays, 1);
+  directive.beforeUnmount(root);
+});
+
+test("连续切换直接播放新板块，不等待旧板块动画结束", () => {
+  const { directive, root, Element } = createEnvironment();
+  directive.mounted(root);
+  const next = new Element();
+  directive.beforeUnmount(root);
+  directive.mounted(next);
+  assert.equal(root.animations[0].cancelled, true);
+  assert.equal(next.dataset.pageTransition, "playing");
+  assert.equal(next.animations[0].plays, 1);
+  directive.beforeUnmount(next);
+});
+
+test("整页入场接管已准备的卡片动画，避免双重位移和淡入", () => {
+  const { directive, enter, root, Element, intersections } =
+    createEnvironment();
+  const card = new Element(root);
+  let state;
+  enter(card, {
+    frames: [{ opacity: 0.6 }, { opacity: 1 }],
+    state(value) {
+      state = value;
+    },
+  });
+  assert.equal(state, "pending");
+  directive.mounted(root);
+  intersections[0].callback([{ target: card, isIntersecting: true }]);
+  assert.equal(state, "shown");
+  assert.equal(card.animations[0].cancelled, true);
+  assert.equal(card.animations[0].plays, 0);
+  assert.equal(root.dataset.pageTransition, "playing");
+  directive.beforeUnmount(root);
+});
+
+test("入场期间加载的新卡片随整页出现，不启动另一轮动画", () => {
+  const { directive, enter, root, Element } = createEnvironment();
+  directive.mounted(root);
+  const card = new Element(root);
+  let state;
+  enter(card, {
+    frames: [{ opacity: 0.6 }, { opacity: 1 }],
+    state(value) {
+      state = value;
+    },
+  });
+  assert.equal(card.animations.length, 0);
+  assert.equal(state, "shown");
+  directive.beforeUnmount(root);
+});
+
+test("整页入场结束后释放 transform，恢复独立卡片入场", async () => {
+  const { directive, enter, root, Element, intersections } =
+    createEnvironment();
+  directive.mounted(root);
+  root.animations[0].finish();
+  await Promise.resolve();
+  assert.equal(root.dataset.pageTransition, "shown");
+  assert.equal(root.animations[0].cancelled, true);
+  assert.equal(root.style.willChange, undefined);
+  const card = new Element(root);
+  const dispose = enter(card, { frames: [{ opacity: 0.6 }, { opacity: 1 }] });
+  intersections[0].callback([{ target: card, isIntersecting: true }]);
+  assert.equal(card.animations[0].plays, 1);
+  dispose();
+  directive.beforeUnmount(root);
+});
+
+test("减少动态效果时直接呈现板块", () => {
+  const { directive, root } = createEnvironment(true);
+  directive.mounted(root);
+  assert.equal(root.animations.length, 0);
+  assert.equal(root.dataset.pageTransition, "shown");
+  directive.beforeUnmount(root);
+});
+
+test("切到后台时结束导航入场并释放图层", () => {
+  const { directive, root, document, listeners } = createEnvironment();
+  directive.mounted(root);
+  document.hidden = true;
+  listeners.get("visibilitychange")();
+  assert.equal(root.dataset.pageTransition, "shown");
+  assert.equal(root.animations[0].cancelled, true);
+  assert.equal(root.style.willChange, undefined);
+  directive.beforeUnmount(root);
 });
