@@ -189,14 +189,14 @@ const currentStep = ref(0);
 }
 @media (prefers-reduced-motion: no-preference) {
   .account-cover::before {
-    animation: folio-backing var(--folio-sheet-time) var(--folio-opening-ease) both;
+    animation: folio-backing var(--folio-sheet-time) var(--folio-opening-ease) backwards;
   }
   .cover-paper {
-    animation: folio-front var(--folio-sheet-time) var(--folio-opening-ease) both;
+    animation: folio-front var(--folio-sheet-time) var(--folio-opening-ease) backwards;
   }
   .cover-content {
     animation: folio-content-in 0.22s var(--folio-sheet-time)
-      var(--folio-opening-ease) both;
+      var(--folio-opening-ease) backwards;
   }
   .cover-issue::after {
     animation: folio-rule-glint 0.95s calc(var(--folio-sheet-time) + 0.12s)

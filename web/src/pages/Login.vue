@@ -349,7 +349,7 @@ async function submit() {
 }
 @media (prefers-reduced-motion: no-preference) {
   .folio-brand-name {
-    animation: folio-brand-name-in 0.75s 0.15s var(--folio-opening-ease) both;
+    animation: folio-brand-name-in 0.5s 0.08s var(--folio-opening-ease) backwards;
   }
   .folio-login
     :is(
@@ -360,26 +360,26 @@ async function submit() {
       .demo-help,
       .login-security
     ) {
-    animation: folio-form-arrive 0.96s var(--folio-form-delay, 0.2s)
+    animation: folio-form-arrive 0.52s var(--folio-form-delay, 0.08s)
       var(--folio-opening-ease) backwards;
   }
   .folio-login .folio-field {
-    --folio-form-delay: 0.34s;
+    --folio-form-delay: 0.14s;
   }
   .folio-login .folio-field + .folio-field {
-    --folio-form-delay: 0.47s;
+    --folio-form-delay: 0.2s;
   }
   .folio-login .login-submit {
-    --folio-form-delay: 0.61s;
+    --folio-form-delay: 0.26s;
   }
   .folio-login :is(.local-demo-entry, .demo-help) {
-    --folio-form-delay: 0.74s;
+    --folio-form-delay: 0.32s;
   }
   .folio-login .login-security {
-    --folio-form-delay: 0.86s;
+    --folio-form-delay: 0.38s;
   }
   .folio-login .login-foot {
-    animation: folio-brand-name-in 0.78s 0.8s var(--folio-opening-ease) both;
+    animation: folio-brand-name-in 0.5s 0.4s var(--folio-opening-ease) backwards;
   }
   .folio-login .login-welcome::after {
     animation: folio-header-rule 1.1s 0.68s var(--folio-opening-ease) both;

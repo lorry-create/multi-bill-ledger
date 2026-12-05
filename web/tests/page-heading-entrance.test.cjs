@@ -20,6 +20,7 @@ function createPage(headingClass, reducedMotion = false) {
       this.children = children;
       this.dataset = {};
       this.animations = [];
+      this.style = { removeProperty() {} };
     }
     matches(selector) {
       return selector
@@ -48,7 +49,19 @@ function createPage(headingClass, reducedMotion = false) {
         frames,
         options,
         finished: new Promise(() => {}),
-        cancel() {},
+        paused: false,
+        plays: 0,
+        cancelled: false,
+        pause() {
+          this.paused = true;
+        },
+        play() {
+          this.plays++;
+          this.paused = false;
+        },
+        cancel() {
+          this.cancelled = true;
+        },
       };
       this.animations.push(animation);
       return animation;
@@ -97,7 +110,33 @@ function createPage(headingClass, reducedMotion = false) {
     "cancelAnimationFrame",
     outputText,
   )(
-    () => ({ motionPaused: { value: false } }),
+    (() => {
+      const entranceExports = {};
+      const source = ts.transpileModule(
+        readFileSync(require.resolve("../src/animation/entrance.ts"), "utf8"),
+        {
+          compilerOptions: {
+            target: ts.ScriptTarget.ES2022,
+            module: ts.ModuleKind.CommonJS,
+          },
+        },
+      ).outputText;
+      new Function(
+        "require",
+        "exports",
+        "window",
+        "document",
+        "IntersectionObserver",
+        source,
+      )(
+        () => ({ motionPaused: { value: reducedMotion } }),
+        entranceExports,
+        window,
+        { ...events, hidden: false },
+        IntersectionObserver,
+      );
+      return () => entranceExports;
+    })(),
     exports,
     window,
     { ...events, hidden: false },
@@ -156,4 +195,22 @@ test("减少动态效果时标题直接显示最终状态", () => {
   assert.equal(heading.animations.length, 0);
   assert.equal(heading.dataset.pageEntrance, "shown");
   directive.beforeUnmount(root);
+});
+
+test("内容在首次绘制前准备起点，进入视口只播放一次，卸载释放动画", () => {
+  const { directive, root, card, intersections } = createPage("page-head");
+  directive.mounted(root);
+  const animation = card.animations[0];
+  assert.equal(card.dataset.pageEntrance, "pending");
+  assert.equal(animation.currentTime, 0);
+  assert.equal(animation.paused, true);
+  assert.equal(animation.options.fill, "both");
+  intersections[0].callback([{ target: card, isIntersecting: true }]);
+  intersections[0].callback([{ target: card, isIntersecting: true }]);
+  assert.equal(animation.plays, 1);
+  assert.equal(card.dataset.pageEntrance, "playing");
+  directive.beforeUnmount(root);
+  assert.equal(animation.cancelled, true);
+  assert.equal(card.dataset.pageEntrance, "shown");
+  assert.equal(intersections[0].targets.size, 0);
 });

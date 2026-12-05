@@ -740,7 +740,7 @@ function goCategory(category: Category, flow_type?: "income" | "expense") {
               </div>
             </div>
             <div v-if="categoryTotal" class="category-content">
-              <div v-flow-in-view class="donut" @pointerleave="leaveCategory">
+              <div v-reveal="{ type: 'chart' }" v-flow-in-view class="donut" @pointerleave="leaveCategory">
                 <svg viewBox="0 0 180 180" role="group" aria-label="支出类别环形图">
                   <defs>
                     <linearGradient
@@ -912,13 +912,11 @@ function goCategory(category: Category, flow_type?: "income" | "expense") {
                 </svg>
                 <div class="donut-hole" aria-live="polite" aria-atomic="true">
                   <div class="statement-center-label">
-                    <Transition name="statement-center">
-                      <span :key="inspectedCategory?.category ?? 'total'">{{
-                        inspectedCategory
-                          ? categories[inspectedCategory.category]
-                          : "毛支出"
-                      }}</span>
-                    </Transition>
+                    <span :key="inspectedCategory?.category ?? 'total'">{{
+                      inspectedCategory
+                        ? categories[inspectedCategory.category]
+                        : "毛支出"
+                    }}</span>
                   </div>
                   <strong
                     :style="{ '--amount-length': yuan(inspectedAmount).length }"
@@ -926,14 +924,12 @@ function goCategory(category: Category, flow_type?: "income" | "expense") {
                     <RollingAmount :value="inspectedAmount" />
                   </strong>
                   <div class="statement-center-share">
-                    <Transition name="statement-center">
-                      <small
-                        v-if="inspectedCategory"
-                        :key="inspectedCategory.category"
-                      >
-                        {{ inspectedCategory.percent.toFixed(1) }}%
-                      </small>
-                    </Transition>
+                    <small
+                      v-if="inspectedCategory"
+                      :key="inspectedCategory.category"
+                    >
+                      {{ inspectedCategory.percent.toFixed(1) }}%
+                    </small>
                   </div>
                 </div>
               </div>
@@ -985,6 +981,7 @@ function goCategory(category: Category, flow_type?: "income" | "expense") {
             <div v-if="incomeSlices.length" class="statement-income-breakdown">
               <div
                 v-flow-in-view
+                v-reveal="{ type: 'chart' }"
                 class="statement-pie-stage"
                 @pointerleave="leaveIncome"
               >

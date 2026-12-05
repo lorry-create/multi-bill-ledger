@@ -267,19 +267,25 @@ async function replayEntrance() {
     !ledgerTable.value?.animate
   )
     return;
-  const rows = ledgerTable.value.querySelectorAll<HTMLElement>(".ledger-row");
-  const step = Math.min(80, 600 / Math.max(1, rows.length - 1));
+  // Read all bounds together before starting animations. Offscreen records stay
+  // readable and do not allocate compositor layers for a long filtered page.
+  const rows = [...ledgerTable.value.querySelectorAll<HTMLElement>(".ledger-row")]
+    .filter((row) => {
+      const rect = row.getBoundingClientRect();
+      return rect.bottom > 0 && rect.top < window.innerHeight;
+    });
+  const step = Math.min(40, 160 / Math.max(1, rows.length - 1));
   for (const [index, row] of rows.entries()) {
     entranceAnimations.push(
       row.animate(
         [
-          { opacity: 0, transform: "translateX(-48px)" },
-          { opacity: 1, transform: "translateX(0)" },
+          { opacity: 0, transform: "translate3d(-24px,0,0)" },
+          { opacity: 1, transform: "translate3d(0,0,0)" },
         ],
         {
-          duration: 560,
+          duration: 420,
           delay: index * step,
-          easing: "cubic-bezier(0.16, 1, 0.3, 1)",
+          easing: "cubic-bezier(0.22, 1, 0.36, 1)",
           fill: "backwards",
         },
       ),
