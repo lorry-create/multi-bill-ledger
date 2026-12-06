@@ -258,10 +258,13 @@ def browser_ingest_file(
 )
 def agent_heartbeat(
     payload: AgentHeartbeatInput,
+    request: Request,
     auth: SyncAuthContext = Depends(require_sync_token),
     db: Session = Depends(get_db),
 ) -> AgentHeartbeatOutput:
-    return sync_service.agent_heartbeat(db, auth, payload)
+    return sync_service.agent_heartbeat(
+        db, auth, payload, request.app.state.settings.data_encryption_key
+    )
 
 
 @router.patch(

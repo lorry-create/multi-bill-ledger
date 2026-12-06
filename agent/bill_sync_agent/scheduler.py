@@ -121,13 +121,16 @@ class SyncEngine:
             if dl.files:
                 last_resp: dict[str, Any] = {}
                 for bill_path in dl.files:
-                    resp = self._api.ingest_file(
-                        source="wechat",
-                        file_path=bill_path,
-                        target_month=target_month,
-                        run_id=run_id,
-                        auto_confirm=auto_confirm,
-                    )
+                    try:
+                        resp = self._api.ingest_file(
+                            source="wechat",
+                            file_path=bill_path,
+                            target_month=target_month,
+                            run_id=run_id,
+                            auto_confirm=auto_confirm,
+                        )
+                    except SyncApiError as exc:
+                        return {"status": "failed", "error_code": exc.code, "message": exc.message}
                     last_resp = self._api.wait_for_run(resp["run_id"], timeout=60.0)
                     self._notify_run_result("微信支付", bill_path.name, last_resp)
                 return last_resp
@@ -145,30 +148,24 @@ class SyncEngine:
         auto_confirm: bool | None = None,
         trigger_type: str = "realtime",
     ) -> dict[str, Any]:
-        # 手动触发优先尝试 PC 微信「账单流水文件 → 查看详情 → 保存」全量自动下载；
-        # 若界面无账单文件卡片，再自动回退扫描 Downloads 与消费卡片采集。
+        # 指定账期的手动任务只接收该月的账单流水文件。
         if trigger_type == "manual":
             dl_resp = self.run_wechat_bill_download_sync(
                 target_month=target_month,
                 run_id=run_id,
                 auto_confirm=auto_confirm,
             )
-            if dl_resp.get("status") in {"completed", "needs_review"}:
+            if dl_resp.get("status") in {"completed", "needs_review", "running"}:
                 return dl_resp
-            if dl_resp.get("error_code") not in {
+            if target_month or dl_resp.get("error_code") not in {
                 "WECHAT_BILL_CARD_NOT_FOUND",
                 "WECHAT_AUTO_DEPS_MISSING",
             }:
                 if run_id:
                     try:
-                        st = (
-                            "waiting_login"
-                            if dl_resp.get("error_code") == "WECHAT_NOT_LOGGED_IN"
-                            else "failed"
-                        )
                         self._api.update_run(
                             run_id,
-                            status=st,
+                            status="failed",
                             error_code=dl_resp.get("error_code"),
                             message=dl_resp.get("message"),
                         )
@@ -181,14 +178,9 @@ class SyncEngine:
             if result.error_code:
                 if run_id:
                     try:
-                        status = (
-                            "waiting_login"
-                            if result.error_code == "WECHAT_NOT_LOGGED_IN"
-                            else "failed"
-                        )
                         self._api.update_run(
                             run_id,
-                            status=status,
+                            status="failed",
                             error_code=result.error_code,
                             message=result.error_message,
                         )
@@ -337,7 +329,7 @@ class SyncEngine:
                     except Exception as exc:
                         logger.warning("%s 同步任务异常：%s", src, type(exc).__name__)
                         run = self._api.get_run(task["run_id"])
-                        if not run.get("import_batch_id") and run.get("status") == "running":
+                        if not run.get("import_batch_id") and run.get("status") in {"running", "waiting_login"}:
                             self._api.update_run(
                                 task["run_id"], status="failed", error_code="AGENT_SYNC_FAILED",
                                 message=f"桌面助手处理异常（{type(exc).__name__}），可重试。",

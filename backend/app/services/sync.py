@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import calendar
 import json
 import logging
+import re
 import uuid
 from datetime import timedelta
 from pathlib import PurePath
 
-from sqlalchemy import select, update
+from sqlalchemy import case, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -38,6 +40,8 @@ from ..intelligence.base import (
     IntelligenceProvider,
     assert_one_result_per_row,
 )
+from ..intelligence.fallback import parse_occurred_at
+from ..intelligence.tables import find_header, index_of, load_table
 from ..security import new_token, token_fingerprint
 from ..sync_schemas import (
     AgentConnectorConfig,
@@ -74,6 +78,9 @@ _BROWSER_FILE_PREFIXES = {
 }
 AGENT_ONLINE_TTL_SECONDS = 90
 _ACTIVE_RUN_LOCK_MINUTES = 15
+_WECHAT_RANGE_DATE = re.compile(
+    r"(起始时间|终止时间)\s*[:：]\s*[\[［]?\s*(\d{4}[-/]\d{1,2}[-/]\d{1,2})(?!\d)"
+)
 
 _DEFAULT_CRONS = {
     Source.alipay.value: "0 10 1 * *",
@@ -125,6 +132,114 @@ def _encode_detail(key: str, error_code: str | None, message: str | None) -> str
     return encrypt_json(key, {"error_code": error_code, "message": message})
 
 
+def _unbound_active_run():
+    run = models.SyncRun
+    return (run.import_batch_id.is_(None)) & (run.status.in_(_ACTIVE_RUN_STATUSES))
+
+
+def _run_age_anchor():
+    return func.coalesce(models.SyncRun.started_at, models.SyncRun.created_at)
+
+
+def _expire_sync_runs(db: Session, user_id: str, key: str) -> None:
+    run = models.SyncRun
+    now = utcnow()
+    expired = (
+        (run.user_id == user_id) & _unbound_active_run()
+        & (_run_age_anchor() <= now - timedelta(minutes=_ACTIVE_RUN_LOCK_MINUTES))
+    )
+    if db.scalar(select(run.id).where(expired).limit(1)) is None:
+        return
+    sources = db.scalars(
+        update(run).where(expired).values(
+            status=SyncRunStatus.failed.value,
+            finished_at=now,
+            encrypted_detail=_encode_detail(
+                key, "SYNC_RUN_TIMEOUT", "同步任务等待或运行超时。确认桌面助手与支付平台已就绪后，请重试。",
+            ),
+        ).returning(run.source)
+    ).all()
+    connector = models.SyncConnector
+    if sources:
+        remaining_waits = select(run.source).where(
+            run.user_id == user_id, run.status == SyncRunStatus.waiting_login.value,
+        )
+        db.execute(
+            update(connector).where(
+                connector.user_id == user_id,
+                connector.source.in_(set(sources)),
+                connector.source.not_in(remaining_waits),
+                connector.agent_status == SyncConnectorStatus.waiting_login.value,
+            ).values(agent_status=SyncConnectorStatus.online.value, updated_at=now)
+        )
+    db.commit()
+
+
+def _run_not_active() -> ApiError:
+    return ApiError("SYNC_RUN_NOT_ACTIVE", 409, "同步任务已结束，请从同步历史重新发起。")
+
+
+def _get_ingest_run(
+    db: Session, auth: SyncAuthContext, run_id: str, source: Source, key: str,
+) -> models.SyncRun:
+    _expire_sync_runs(db, auth.user.id, key)
+    run = db.get(models.SyncRun, run_id)
+    if run is None or run.user_id != auth.user.id or run.source != source.value:
+        raise _not_found("同步任务不存在")
+    if run.import_batch_id is None and run.status not in _ACTIVE_RUN_STATUSES:
+        raise _run_not_active()
+    return run
+
+
+def _reserve_ingest_run(db: Session, run: models.SyncRun, auth: SyncAuthContext) -> None:
+    now = utcnow()
+    result = db.execute(
+        update(models.SyncRun).where(
+            models.SyncRun.id == run.id, _unbound_active_run(),
+            _run_age_anchor() > now - timedelta(minutes=_ACTIVE_RUN_LOCK_MINUTES),
+        ).values(
+            status=SyncRunStatus.running.value, token_id=auth.token.id, started_at=_run_age_anchor(),
+        )
+    )
+    if result.rowcount != 1:
+        raise _run_not_active()
+
+
+def _check_wechat_file_period(data: bytes, filename: str, target_month: str) -> None:
+    mismatch = ApiError(
+        "WECHAT_BILL_PERIOD_MISMATCH", 422,
+        f"微信账单文件的账期与 {target_month} 不符或无法确认。请重新申请该月账单后重试。",
+    )
+    try:
+        rows = load_table(data, filename)
+        table = find_header(rows, ("交易时间", "交易单号"))
+    except IntelligenceFailure as exc:
+        raise mismatch from exc
+    preamble = "\n".join(" ".join(row) for row in rows[:table.header_line - 1])
+    bounds = _WECHAT_RANGE_DATE.findall(preamble)
+    if len(bounds) != 2 or [label for label, _ in bounds] != ["起始时间", "终止时间"]:
+        raise mismatch
+    first, last = (parse_occurred_at(raw) for _, raw in bounds)
+    if first is None or last is None:
+        raise mismatch
+    start, end = first.date(), last.date()
+    today = utcnow().astimezone(CST).date()
+    if (
+        start.strftime("%Y-%m") != target_month or end.strftime("%Y-%m") != target_month
+        or start.day != 1 or end > today
+        or (end.strftime("%Y-%m") != today.strftime("%Y-%m")
+            and end.day != calendar.monthrange(end.year, end.month)[1])
+    ):
+        raise mismatch
+    column = index_of(table.header, "交易时间")
+    if column is None:
+        raise mismatch
+    for row in table.rows:
+        occurred = parse_occurred_at(row[column]) if column < len(row) else None
+        if occurred is None or not start <= occurred.date() <= end:
+            raise mismatch
+
+
 def _to_token_item(row: models.SyncToken) -> SyncTokenItem:
     exp = as_utc(row.expires_at)
     expired = exp is not None and exp <= utcnow()
@@ -142,20 +257,45 @@ def _to_token_item(row: models.SyncToken) -> SyncTokenItem:
     )
 
 
-def _to_run_item(row: models.SyncRun, key: str) -> SyncRunItem:
+def _to_run_item(
+    row: models.SyncRun,
+    key: str,
+    *,
+    review_completed: bool = False,
+    encrypted_confirmation: str | None = None,
+) -> SyncRunItem:
     error_code, message = _decode_detail(key, row.encrypted_detail)
+    status = SyncRunStatus(row.status)
+    imported_count = row.imported_count
+    skipped_duplicate_count = row.skipped_duplicate_count
+    needs_review_count = row.needs_review_count
+    if review_completed:
+        status = SyncRunStatus.completed
+        needs_review_count = 0
+        error_code = None
+        # Reused runs link to the batch without claiming its newly created transactions.
+        if row.idempotency_key is not None:
+            message = None
+            if encrypted_confirmation:
+                try:
+                    result = ConfirmResult.model_validate(decrypt_json(key, encrypted_confirmation))
+                except (CryptoError, ValueError):
+                    logger.warning("无法读取同步批次确认快照: %s", row.import_batch_id)
+                else:
+                    imported_count = result.created_count
+                    skipped_duplicate_count = result.duplicate_count
     return SyncRunItem(
         id=row.id,
         source=Source(row.source),
         trigger_type=SyncTriggerType(row.trigger_type),
         browser_upload=row.token_id is None and (row.idempotency_key or "").startswith(_BROWSER_INGEST_PREFIX),
         target_month=row.target_month,
-        status=SyncRunStatus(row.status),
+        status=status,
         import_batch_id=row.import_batch_id,
         fetched_count=row.fetched_count,
-        imported_count=row.imported_count,
-        skipped_duplicate_count=row.skipped_duplicate_count,
-        needs_review_count=row.needs_review_count,
+        imported_count=imported_count,
+        skipped_duplicate_count=skipped_duplicate_count,
+        needs_review_count=needs_review_count,
         error_code=error_code,
         message=message,
         created_at=as_utc(row.created_at),
@@ -346,8 +486,8 @@ def patch_connector(
 def create_run(
     db: Session, user_id: str, payload: SyncRunCreateInput, key: str
 ) -> SyncRunItem:
+    _expire_sync_runs(db, user_id, key)
     ensure_connectors(db, user_id)
-    cutoff = utcnow() - timedelta(minutes=_ACTIVE_RUN_LOCK_MINUTES)
     existing = db.scalars(
         select(models.SyncRun).where(
             models.SyncRun.user_id == user_id,
@@ -356,7 +496,7 @@ def create_run(
         )
     ).all()
     for row in existing:
-        if row.target_month == payload.target_month and as_utc(row.created_at) >= cutoff:
+        if row.target_month == payload.target_month:
             raise ApiError(
                 "SYNC_RUN_IN_PROGRESS",
                 409,
@@ -378,6 +518,22 @@ def create_run(
     return _to_run_item(run, key)
 
 
+def _select_run_history(user_id: str):
+    run, batch = models.SyncRun, models.ImportBatch
+    # The batch is authoritative after manual confirmation, including older history.
+    return (
+        select(run, batch.id, batch.encrypted_confirm_result)
+        .outerjoin(
+            batch,
+            (run.import_batch_id == batch.id)
+            & (run.user_id == batch.user_id)
+            & (run.status == SyncRunStatus.needs_review.value)
+            & (batch.status == imports.STATUS_COMPLETED),
+        )
+        .where(run.user_id == user_id)
+    )
+
+
 def list_runs(
     db: Session,
     user_id: str,
@@ -387,29 +543,43 @@ def list_runs(
     status: SyncRunStatus | None = None,
     limit: int = 20,
 ) -> SyncRunList:
-    stmt = select(models.SyncRun).where(models.SyncRun.user_id == user_id)
+    _expire_sync_runs(db, user_id, key)
+    stmt = _select_run_history(user_id)
     if source is not None:
         stmt = stmt.where(models.SyncRun.source == source.value)
     if status is not None:
-        stmt = stmt.where(models.SyncRun.status == status.value)
+        effective_status = case(
+            (models.ImportBatch.id.is_not(None), SyncRunStatus.completed.value),
+            else_=models.SyncRun.status,
+        )
+        stmt = stmt.where(effective_status == status.value)
     stmt = stmt.order_by(models.SyncRun.created_at.desc()).limit(max(1, min(limit, 100)))
-    rows = db.scalars(stmt).all()
-    return SyncRunList(items=[_to_run_item(row, key) for row in rows])
+    return SyncRunList(items=[
+        _to_run_item(
+            row, key, review_completed=batch_id is not None, encrypted_confirmation=confirmation,
+        )
+        for row, batch_id, confirmation in db.execute(stmt)
+    ])
 
 
 def get_run(db: Session, user_id: str, run_id: str, key: str) -> SyncRunItem:
-    row = db.get(models.SyncRun, run_id)
-    if row is None or row.user_id != user_id:
+    _expire_sync_runs(db, user_id, key)
+    match = db.execute(_select_run_history(user_id).where(models.SyncRun.id == run_id)).one_or_none()
+    if match is None:
         raise _not_found("同步任务不存在")
-    return _to_run_item(row, key)
+    row, batch_id, confirmation = match
+    return _to_run_item(
+        row, key, review_completed=batch_id is not None, encrypted_confirmation=confirmation,
+    )
 
 
 # ---------------------------------------------------------------- Agent 心跳与状态回报
 
 
 def agent_heartbeat(
-    db: Session, auth: SyncAuthContext, payload: AgentHeartbeatInput
+    db: Session, auth: SyncAuthContext, payload: AgentHeartbeatInput, key: str
 ) -> AgentHeartbeatOutput:
+    _expire_sync_runs(db, auth.user.id, key)
     now = utcnow()
     auth.token.last_seen_at = now
     by_source = ensure_connectors(db, auth.user.id)
@@ -434,9 +604,13 @@ def agent_heartbeat(
         connector = by_source[run.source]
         if not connector.enabled:
             continue
-        run.status = SyncRunStatus.running.value
-        run.token_id = auth.token.id
-        run.started_at = now
+        claimed = db.execute(
+            update(models.SyncRun).where(
+                models.SyncRun.id == run.id, models.SyncRun.status == SyncRunStatus.queued.value,
+            ).values(status=SyncRunStatus.running.value, token_id=auth.token.id, started_at=now)
+        )
+        if claimed.rowcount != 1:
+            continue
         pending.append(
             AgentPendingRun(
                 run_id=run.id,
@@ -470,28 +644,30 @@ def agent_update_run(
     payload: AgentRunUpdateInput,
     key: str,
 ) -> SyncRunItem:
+    _expire_sync_runs(db, auth.user.id, key)
     run = db.get(models.SyncRun, run_id)
     if run is None or run.user_id != auth.user.id:
         raise _not_found("同步任务不存在")
 
     now = utcnow()
-    run.status = payload.status.value
-    run.token_id = auth.token.id
-    if run.started_at is None and payload.status.value in {
-        SyncRunStatus.running.value,
-        SyncRunStatus.waiting_login.value,
-    }:
-        run.started_at = now
-    if payload.status.value in _TERMINAL_RUN_STATUSES:
-        run.finished_at = now
-    if payload.error_code is not None or payload.message is not None:
-        run.encrypted_detail = _encode_detail(key, payload.error_code, payload.message)
-
     by_source = ensure_connectors(db, auth.user.id)
+    changes = {"status": payload.status.value, "token_id": auth.token.id}
+    if payload.status in {SyncRunStatus.running, SyncRunStatus.waiting_login}:
+        changes["started_at"] = _run_age_anchor()
+    if payload.status.value in _TERMINAL_RUN_STATUSES:
+        changes["finished_at"] = now
+    if payload.error_code is not None or payload.message is not None:
+        changes["encrypted_detail"] = _encode_detail(key, payload.error_code, payload.message)
+    updated = db.execute(
+        update(models.SyncRun).where(models.SyncRun.id == run.id, _unbound_active_run()).values(**changes)
+    )
+    if updated.rowcount != 1:
+        raise _run_not_active()
+
     connector = by_source[run.source]
     if payload.status == SyncRunStatus.waiting_login:
         connector.agent_status = SyncConnectorStatus.waiting_login.value
-    elif payload.status in {SyncRunStatus.running, SyncRunStatus.completed}:
+    elif payload.status == SyncRunStatus.running or payload.status.value in _TERMINAL_RUN_STATUSES:
         connector.agent_status = SyncConnectorStatus.online.value
     connector.updated_at = now
 
@@ -847,10 +1023,19 @@ def agent_ingest_file(
     settings: Settings,
 ) -> AgentFileIngestResult:
     request_key = _require_idempotency_key(idempotency_key)
+    key = settings.data_encryption_key
+    bound_run = _get_ingest_run(db, auth, run_id, source, key) if run_id else None
     target = imports.resolve_target(IngestionMethod.file, filename, settings)
     data = imports.read_limited(file_stream, target)
     imports.check_content(target, data)
-    key = settings.data_encryption_key
+    if (
+        bound_run is not None and source == Source.wechat
+        and bound_run.trigger_type == SyncTriggerType.manual.value and bound_run.target_month
+    ):
+        if target_month and target_month != bound_run.target_month:
+            raise ApiError("WECHAT_BILL_PERIOD_MISMATCH", 422, f"本次微信同步账期为 {bound_run.target_month}，请按该账期重试。")
+        _check_wechat_file_period(data, target.file_name, bound_run.target_month)
+        target_month = bound_run.target_month
     digest = file_digest(key, data)
     # Manual download and filesystem watch may see the same saved WeChat file.
     idem = f"wechat-file:{digest}" if source == Source.wechat else request_key
@@ -883,20 +1068,15 @@ def agent_ingest_file(
     )
 
     now = utcnow()
-    if run_id:
-        run = db.get(models.SyncRun, run_id)
-        if run is None or run.user_id != auth.user.id or run.source != source.value:
-            raise _not_found("同步任务不存在")
+    if bound_run is not None:
+        run = bound_run
         if run.import_batch_id is not None:
             raise ApiError("SYNC_RUN_ALREADY_BOUND", 409, "该同步任务已关联其他批次")
-        run.token_id = auth.token.id
+        _reserve_ingest_run(db, run, auth)
         run.idempotency_key = idem
         run.auto_confirm = effective_auto_confirm
         if target_month:
             run.target_month = target_month
-        if run.started_at is None:
-            run.started_at = now
-        run.status = SyncRunStatus.running.value
     else:
         run = models.SyncRun(
             id=str(uuid.uuid4()),
@@ -956,22 +1136,27 @@ def _reuse_agent_file_run(
             raise _not_found("同步任务不存在")
         if run.import_batch_id not in (None, batch.id):
             raise ApiError("SYNC_RUN_ALREADY_BOUND", 409, "该同步任务已关联其他批次")
-        run.import_batch_id = batch.id
-        run.status = (
-            SyncRunStatus.completed.value if batch.status == imports.STATUS_COMPLETED
-            else existing.status
-        )
-        run.token_id = auth.token.id
-        run.fetched_count = existing.fetched_count
-        run.needs_review_count = (
-            existing.needs_review_count if run.status == SyncRunStatus.needs_review.value else 0
-        )
-        run.finished_at = utcnow() if run.status in _TERMINAL_RUN_STATUSES else None
-        run.encrypted_detail = _encode_detail(key, None, "相同账单已提交，已复用原批次")
-        db.commit()
+        if run.import_batch_id is None:
+            _reserve_ingest_run(db, run, auth)
+            run.import_batch_id = batch.id
+            run.status = (
+                SyncRunStatus.completed.value if batch.status == imports.STATUS_COMPLETED
+                else existing.status
+            )
+            run.fetched_count = existing.fetched_count
+            run.needs_review_count = (
+                existing.needs_review_count if run.status == SyncRunStatus.needs_review.value else 0
+            )
+            run.finished_at = utcnow() if run.status in _TERMINAL_RUN_STATUSES else None
+            run.encrypted_detail = _encode_detail(key, None, "相同账单已提交，已复用原批次")
+            db.commit()
     return AgentFileIngestResult(
         run_id=run.id, batch_id=batch.id, batch_status=batch.status,
-        run_status=SyncRunStatus(run.status), poll_url=f"/api/sync/runs/{run.id}",
+        run_status=(
+            SyncRunStatus.completed if batch.status == imports.STATUS_COMPLETED
+            else SyncRunStatus(run.status)
+        ),
+        poll_url=f"/api/sync/runs/{run.id}",
     )
 
 
@@ -986,6 +1171,15 @@ def agent_ingest_records(
 ) -> AgentRecordsIngestResult:
     """PC 微信支付通知卡片等结构化流水的批量投递、分类、判重与安全自动入账。"""
     idem = _require_idempotency_key(idempotency_key)
+    key = settings.data_encryption_key
+    bound_run = (
+        _get_ingest_run(db, auth, payload.run_id, payload.source, key) if payload.run_id else None
+    )
+    if (
+        bound_run is not None and payload.source == Source.wechat
+        and bound_run.trigger_type == SyncTriggerType.manual.value and bound_run.target_month
+    ):
+        raise ApiError("WECHAT_BILL_FILE_REQUIRED", 422, "按账期同步微信只接受该月的账单流水文件。")
     existing_run = db.scalar(
         select(models.SyncRun).where(
             models.SyncRun.user_id == auth.user.id,
@@ -1003,7 +1197,6 @@ def agent_ingest_records(
             needs_review_count=existing_run.needs_review_count,
         )
 
-    key = settings.data_encryption_key
     now = utcnow()
     by_source = ensure_connectors(db, auth.user.id)
     connector = by_source[payload.source.value]
@@ -1013,14 +1206,12 @@ def agent_ingest_records(
         else bool(payload.auto_confirm)
     )
 
-    if payload.run_id:
-        run = db.get(models.SyncRun, payload.run_id)
-        if run is None or run.user_id != auth.user.id:
-            raise _not_found("同步任务不存在")
-        run.token_id = auth.token.id
+    if bound_run is not None:
+        run = bound_run
+        if run.import_batch_id is not None:
+            raise ApiError("SYNC_RUN_ALREADY_BOUND", 409, "该同步任务已关联其他批次")
+        _reserve_ingest_run(db, run, auth)
         run.idempotency_key = idem
-        if run.started_at is None:
-            run.started_at = now
     else:
         run = models.SyncRun(
             id=str(uuid.uuid4()),
