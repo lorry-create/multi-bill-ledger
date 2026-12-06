@@ -7,6 +7,7 @@ type EntranceOptions = {
   delay?: number;
   immediate?: boolean;
   easing?: string;
+  finishOnFocus?: boolean;
   state?: (value: "pending" | "playing" | "shown") => void;
 };
 type Entrance = {
@@ -27,7 +28,11 @@ function start(entry: Entrance) {
   if (entry.playing) return;
   if (!enabled() || withinPageTransition(entry.element)) return entry.dispose();
   entry.playing = true;
-  entry.element.style.willChange = "transform, opacity";
+  entry.element.style.willChange = ["opacity", "transform"]
+    .filter((property) =>
+      entry.options.frames.some((frame) => property in frame),
+    )
+    .join(", ");
   entry.options.state?.("playing");
   entry.animation.play();
 }
@@ -76,7 +81,8 @@ export function enter(
   };
   entrances.set(element, entry);
   animation.finished.then(dispose, () => {});
-  element.addEventListener("focusin", dispose);
+  if (options.finishOnFocus !== false)
+    element.addEventListener("focusin", dispose);
   options.state?.("pending");
   if (options.immediate || !window.IntersectionObserver) start(entry);
   else {

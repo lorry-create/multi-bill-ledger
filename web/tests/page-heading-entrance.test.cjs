@@ -32,6 +32,7 @@ function createEnvironment(reduced = false) {
       this.parentElement = parent;
       this.dataset = {};
       this.animations = [];
+      this.listeners = new Map();
       this.style = {
         removeProperty(key) {
           if (key === "will-change") delete this.willChange;
@@ -42,8 +43,12 @@ function createEnvironment(reduced = false) {
       if (this.dataset.pageTransition === "playing") return this;
       return this.parentElement?.closest() ?? null;
     }
-    addEventListener() {}
-    removeEventListener() {}
+    addEventListener(type, callback) {
+      this.listeners.set(type, callback);
+    }
+    removeEventListener(type) {
+      this.listeners.delete(type);
+    }
     animate(frames, options) {
       let finish;
       const animation = {
@@ -114,7 +119,7 @@ function createEnvironment(reduced = false) {
   };
 }
 
-test("导航切换用一次 1.05 秒整页入场，标题和卡片不分别抢跑", () => {
+test("导航切换在最终位置淡入 1.05 秒，整页没有变换或位置跳变", () => {
   const { directive, root, Element, intersections } = createEnvironment();
   const heading = new Element(root);
   directive.mounted(root);
@@ -124,8 +129,12 @@ test("导航切换用一次 1.05 秒整页入场，标题和卡片不分别抢�
   assert.equal(root.animations[0].options.delay, 0);
   assert.equal(
     root.animations[0].options.easing,
-    "cubic-bezier(0.25, 0.65, 0.35, 1)",
+    "cubic-bezier(0.25, 0, 0.2, 1)",
   );
+  assert.ok(
+    root.animations[0].frames.every((frame) => !("transform" in frame)),
+  );
+  assert.equal(root.style.willChange, "opacity");
   assert.equal(root.animations[0].plays, 1);
   assert.equal(heading.animations.length, 0);
   assert.equal(intersections.length, 0);
@@ -194,7 +203,7 @@ test("入场期间加载的新卡片随整页出现，不启动另一轮动画",
   directive.beforeUnmount(root);
 });
 
-test("整页入场结束后释放 transform，恢复独立卡片入场", async () => {
+test("整页淡入结束后释放图层提示，恢复独立卡片入场", async () => {
   const { directive, enter, root, Element, intersections } =
     createEnvironment();
   directive.mounted(root);
@@ -228,4 +237,29 @@ test("切到后台时结束导航入场并释放图层", () => {
   assert.equal(root.animations[0].cancelled, true);
   assert.equal(root.style.willChange, undefined);
   directive.beforeUnmount(root);
+});
+
+test("导航入场不会因焦点进入内容区而突然完成", () => {
+  const { directive, root } = createEnvironment();
+  directive.mounted(root);
+  root.listeners.get("focusin")?.();
+  assert.equal(root.dataset.pageTransition, "playing");
+  assert.equal(root.animations[0].cancelled, false);
+  directive.beforeUnmount(root);
+});
+
+test("独立卡片仍在键盘聚焦时显现，卡片变换只用于自身图层", () => {
+  const { enter, root, intersections } = createEnvironment();
+  const dispose = enter(root, {
+    frames: [
+      { opacity: 0.6, transform: "translateX(-14px)" },
+      { opacity: 1, transform: "translateX(0)" },
+    ],
+  });
+  intersections[0].callback([{ target: root, isIntersecting: true }]);
+  assert.equal(root.style.willChange, "opacity, transform");
+  root.listeners.get("focusin")();
+  assert.equal(root.animations[0].cancelled, true);
+  assert.equal(root.style.willChange, undefined);
+  dispose();
 });

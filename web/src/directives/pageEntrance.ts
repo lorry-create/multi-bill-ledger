@@ -10,13 +10,13 @@ export const pageEntranceDirective: Directive<HTMLElement> = {
     cleanup.set(
       element,
       enter(element, {
-        frames: [
-          { opacity: 0.18, transform: "translate3d(-24px,0,0)" },
-          { opacity: 1, transform: "translate3d(0,0,0)" },
-        ],
+        // The page stays in its final layout throughout navigation. Moving the
+        // whole screen also changed the containing block of fixed descendants.
+        frames: [{ opacity: 0.18 }, { opacity: 1 }],
         duration: 1050,
-        easing: "cubic-bezier(0.25, 0.65, 0.35, 1)",
+        easing: "cubic-bezier(0.25, 0, 0.2, 1)",
         immediate: true,
+        finishOnFocus: false,
         state: (value) => {
           element.dataset.pageTransition = value;
         },

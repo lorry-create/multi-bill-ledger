@@ -1,4 +1,8 @@
 /* Horizontal navigation aligned with the ledger below. */
+html { scrollbar-gutter: stable; }
+@supports not (scrollbar-gutter: stable) {
+  html { overflow-y: scroll; }
+}
 .shell.horizontal-shell { display: block; min-height: 100dvh; }
 .horizontal-shell > .main { margin: 0; padding: 0; width: 100%; min-width: 0; z-index: auto; }
 .horizontal-shell .page-wrap { width: 100%; max-width: 1440px; margin: 0 auto; padding: 36px clamp(24px, 4vw, 64px) 64px; }
