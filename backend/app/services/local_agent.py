@@ -34,6 +34,7 @@ logger = logging.getLogger("app.services.local_agent")
 
 _AGENT_DIR = REPO_ROOT / "agent"
 _LOG_FILE = LOCAL_DATA_DIR / "local_agent.log"
+_PID_FILE = LOCAL_DATA_DIR / "local_agent.pid"
 _REQUIRED_AGENT_MODULES = ("httpx", "apscheduler", "watchdog", "playwright")
 _WINDOWS_AGENT_MODULES = ("uiautomation", "PIL", "rapidocr_onnxruntime")
 
@@ -44,6 +45,35 @@ def _missing_agent_deps() -> list[str]:
     if os.name == "nt":
         modules.extend(_WINDOWS_AGENT_MODULES)
     return [mod for mod in modules if importlib.util.find_spec(mod) is None]
+
+
+def _terminate_stale_pid_file(exclude_pid: int | None = None) -> None:
+    """清理上一次后端遗留的孤儿 bill_sync_agent 进程（仅当确认为同目录助手进程时终止）。"""
+    if not _PID_FILE.is_file():
+        return
+    try:
+        pid = int(_PID_FILE.read_text(encoding="utf-8").strip())
+    except Exception:
+        _PID_FILE.unlink(missing_ok=True)
+        return
+    if pid <= 0 or pid == exclude_pid:
+        return
+    try:
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/PID", str(pid), "/F", "/T"],
+                capture_output=True,
+                timeout=5,
+                check=False,
+            )
+        else:
+            import signal  # noqa: PLC0415
+
+            os.kill(pid, signal.SIGTERM)
+    except Exception:
+        pass
+    finally:
+        _PID_FILE.unlink(missing_ok=True)
 
 
 class LocalAgentManager:
@@ -82,6 +112,7 @@ class LocalAgentManager:
         self._owner_user_id = None
         self._started_at = None
         self._close_log_unlocked()
+        _terminate_stale_pid_file()
 
     def status(self, settings: Settings, user_id: str) -> dict[str, Any]:
         available = (not settings.is_production) and _AGENT_DIR.is_dir()
@@ -339,6 +370,10 @@ class LocalAgentManager:
             self._token_prefix = created_token_prefix
             self._started_at = utcnow()
             pid = self._proc.pid
+            try:
+                _PID_FILE.write_text(str(pid), encoding="utf-8")
+            except OSError:
+                pass
 
         # 短暂等待确认进程没有秒退
         time.sleep(0.8)

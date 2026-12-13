@@ -112,7 +112,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.daemon:
             engine.start()
             try:
-                threading.Event().wait()
+                engine.fatal_stop_event.wait()
             except KeyboardInterrupt:
                 pass
             finally:

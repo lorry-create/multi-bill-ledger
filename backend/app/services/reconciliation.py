@@ -265,7 +265,17 @@ def _counts_for_user(db: Session, user_id: str, *, month: str | None = None) -> 
         models.ReconciliationLink.user_id == user_id
     )
     if month:
-        stmt = stmt.where(models.ReconciliationLink.month_index == month)
+        month_txn_ids = select(models.Transaction.id).where(
+            models.Transaction.user_id == user_id,
+            models.Transaction.month_index == month,
+        )
+        stmt = stmt.where(
+            or_(
+                models.ReconciliationLink.month_index == month,
+                models.ReconciliationLink.primary_txn_id.in_(month_txn_ids),
+                models.ReconciliationLink.secondary_txn_id.in_(month_txn_ids),
+            )
+        )
     statuses = db.scalars(stmt).all()
     counts = {"pending": 0, "confirmed": 0, "dismissed": 0, "reverted": 0}
     for st in statuses:
@@ -358,7 +368,17 @@ def list_reconciliations(
     if status:
         stmt = stmt.where(models.ReconciliationLink.status == status)
     if month:
-        stmt = stmt.where(models.ReconciliationLink.month_index == month)
+        month_txn_ids = select(models.Transaction.id).where(
+            models.Transaction.user_id == user_id,
+            models.Transaction.month_index == month,
+        )
+        stmt = stmt.where(
+            or_(
+                models.ReconciliationLink.month_index == month,
+                models.ReconciliationLink.primary_txn_id.in_(month_txn_ids),
+                models.ReconciliationLink.secondary_txn_id.in_(month_txn_ids),
+            )
+        )
     if relation_type:
         stmt = stmt.where(models.ReconciliationLink.relation_type == relation_type)
     stmt = stmt.order_by(
@@ -439,15 +459,32 @@ def scan_reconciliations(
 
     ai_evaluated = 0
     ai_fallback_reason: str | None = None
+    ai_targets: list[ReconciliationCandidate] = []
     if use_ai and candidates:
+        for cand in candidates:
+            existing = existing_by_pair.get(cand.pair_key)
+            if existing is not None and existing.status == "pending" and existing.match_source == "deepseek":
+                try:
+                    old_detail = decrypt_json(key, existing.encrypted_detail)
+                    if old_detail.get("ai_reason"):
+                        cand.match_source = "deepseek"
+                        cand.confidence = existing.confidence
+                        cand.ai_reason = str(old_detail.get("ai_reason"))
+                        cand.reason = str(old_detail.get("reason") or cand.reason)
+                        continue
+                except CryptoError:
+                    pass
+            ai_targets.append(cand)
+
+    if use_ai and ai_targets:
         if ai_verifier is not None:
-            ai_evaluated, ai_fallback_reason = ai_verifier(candidates)
+            ai_evaluated, ai_fallback_reason = ai_verifier(ai_targets)
         else:
             api_key = settings.deepseek_api_key if settings else None
             base_url = settings.deepseek_base_url if settings else None
             model = settings.deepseek_model if settings else None
             ai_evaluated, ai_fallback_reason = verify_candidates_with_deepseek(
-                candidates,
+                ai_targets,
                 api_key=api_key,
                 base_url=base_url,
                 model=model,

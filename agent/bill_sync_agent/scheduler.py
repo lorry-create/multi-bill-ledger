@@ -47,6 +47,7 @@ class SyncEngine:
             shared_watch_dirs=shared_dirs,
         )
         self._stop = threading.Event()
+        self.fatal_stop_event = threading.Event()
         self._sync_lock = threading.Lock()
         self._scheduler = None
         self._hb_thread: threading.Thread | None = None
@@ -336,6 +337,15 @@ class SyncEngine:
                             )
             except SyncApiError as exc:
                 logger.warning("同步心跳返回错误：%s", exc)
+                if exc.status_code == 401 or exc.code in {
+                    "SYNC_TOKEN_REVOKED",
+                    "SYNC_TOKEN_INVALID",
+                    "SYNC_TOKEN_EXPIRED",
+                }:
+                    logger.error("同步令牌已失效或被吊销，桌面助手自动退出以避免无效重试")
+                    self._stop.set()
+                    self.fatal_stop_event.set()
+                    break
             except Exception as exc:
                 logger.debug("无法连接后端或心跳异常：%s", exc)
             self._stop.wait(self._config.heartbeat_interval_seconds)

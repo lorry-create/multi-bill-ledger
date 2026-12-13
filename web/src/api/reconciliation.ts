@@ -1,4 +1,4 @@
-import { ApiError } from "./index";
+import { ApiError, isDemo } from "./index";
 import type { ApiErrorResponse } from "./index";
 
 export type ReconciliationRelationType =
@@ -23,7 +23,7 @@ export interface ReconciliationTxnSummary {
   time_precision: "datetime" | "date";
   amount_fen: number;
   currency: string;
-  flow_type: "expense" | "income" | "refund" | "transfer";
+  flow_type: "expense" | "income" | "refund" | "transfer" | "repayment";
   merchant: string;
   description: string;
   category: string;
@@ -165,11 +165,26 @@ async function req<T>(
   return (await response.json()) as T;
 }
 
+const demoCounts: ReconciliationCounts = {
+  pending: 0,
+  confirmed: 0,
+  dismissed: 0,
+  reverted: 0,
+};
+
 export function listReconciliations(params: {
   status?: ReconciliationStatus | "";
   month?: string;
   relation_type?: ReconciliationRelationType | "";
 } = {}): Promise<ReconciliationListResponse> {
+  if (isDemo) {
+    return Promise.resolve({
+      items: [],
+      counts: { ...demoCounts },
+      ai_enabled: false,
+      ai_model: null,
+    });
+  }
   const search = new URLSearchParams();
   if (params.status) search.set("status", params.status);
   if (params.month) search.set("month", params.month);
@@ -185,6 +200,17 @@ export function scanReconciliations(
   body: { month?: string | null; use_ai?: boolean },
   csrfToken: string,
 ): Promise<ReconciliationScanResponse> {
+  if (isDemo) {
+    return Promise.resolve({
+      scanned_transactions: 0,
+      created_candidates: 0,
+      updated_candidates: 0,
+      ai_evaluated: 0,
+      ai_fallback_reason: null,
+      items: [],
+      counts: { ...demoCounts },
+    });
+  }
   return req<ReconciliationScanResponse>("POST", "/api/reconciliations/scan", {
     body,
     csrfToken,

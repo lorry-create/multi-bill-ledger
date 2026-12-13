@@ -592,6 +592,104 @@ class ReconciliationApiTest(unittest.TestCase):
             )
             self.assertEqual(404, res.status_code, res.text)
 
+    def test_credit_card_three_source_dedup_repayment_and_cross_month(self) -> None:
+        """赛题B核心：微信/支付宝同绑一张信用卡 + 银行信用卡账单三源去重、零钱防误召回、repayment R3 与跨月筛选。"""
+        cmb_credit_id = self.client.post(
+            "/api/accounts",
+            json={"bank_code": "cmb", "alias": "招商信用卡", "account_type": "credit", "card_last4": "8848"},
+            headers={"X-CSRF-Token": self.csrf},
+        ).json()["id"]
+        icbc_debit_id = self._create_account("icbc", "工商储蓄卡", "debit")
+
+        # 1) 同一天同一金额：微信走零钱、支付宝走招行信用卡(8848)、招行信用卡(8848) T+3 记账
+        wx_wallet_id = self._insert_txn(
+            source="wechat",
+            occurred_at="2026-10-31T12:00:00+08:00",
+            amount_fen=6800,
+            flow_type="expense",
+            merchant="星巴克",
+            description="咖啡 · 支付方式：零钱",
+            category="dining",
+        )
+        ali_card_id = self._insert_txn(
+            source="alipay",
+            occurred_at="2026-10-31T18:00:00+08:00",
+            amount_fen=6800,
+            flow_type="expense",
+            merchant="星巴克",
+            description="拿铁 · 支付方式：招商银行信用卡(8848)",
+            category="dining",
+        )
+        cmb_card_id = self._insert_txn(
+            source="bank",
+            account_id=cmb_credit_id,
+            occurred_at="2026-11-02T00:00:00+08:00",
+            time_precision="date",
+            amount_fen=6800,
+            flow_type="expense",
+            merchant="支付宝-星巴克",
+            description="快捷消费",
+            category="other",
+        )
+        # 2) 储蓄卡 repayment 还信用卡（R3 必能召回）
+        repay_out_id = self._insert_txn(
+            source="bank",
+            account_id=icbc_debit_id,
+            occurred_at="2026-11-10T09:00:00+08:00",
+            amount_fen=100000,
+            flow_type="repayment",
+            merchant="招商银行信用卡",
+            description="信用卡自动还款",
+            category="other",
+        )
+        repay_in_id = self._insert_txn(
+            source="bank",
+            account_id=cmb_credit_id,
+            occurred_at="2026-11-10T09:05:00+08:00",
+            amount_fen=100000,
+            flow_type="income",
+            merchant="掌上生活还款",
+            description="信用卡还款入账",
+            category="other",
+        )
+
+        scan = self.client.post(
+            "/api/reconciliations/scan",
+            json={"use_ai": False},
+            headers={"X-CSRF-Token": self.csrf},
+        )
+        self.assertEqual(200, scan.status_code, scan.text)
+        items = scan.json()["items"]
+
+        # 微信零钱不能误配信用卡，只能召回 支付宝(8848)+招行(8848) 与 还款R3
+        r1_items = [i for i in items if i["relation_type"] == "r1_same_expense"]
+        self.assertEqual(1, len(r1_items))
+        self.assertEqual({ali_card_id, cmb_card_id}, {r1_items[0]["primary_txn"]["id"], r1_items[0]["secondary_txn"]["id"]})
+        self.assertNotIn(wx_wallet_id, {r1_items[0]["primary_txn"]["id"], r1_items[0]["secondary_txn"]["id"]})
+
+        r3_items = [i for i in items if i["relation_type"] == "r3_internal_transfer"]
+        self.assertEqual(1, len(r3_items))
+        self.assertEqual({repay_out_id, repay_in_id}, {r3_items[0]["primary_txn"]["id"], r3_items[0]["secondary_txn"]["id"]})
+
+        # 确认 R1 后，10-31 消费 & 11-02 信用卡入账，在 2026-11 月视图下也能查到
+        decided = self.client.post(
+            f"/api/reconciliations/{r1_items[0]['id']}/decision",
+            json={"action": "confirm", "expected_version": r1_items[0]["version"]},
+            headers={"X-CSRF-Token": self.csrf},
+        )
+        self.assertEqual(200, decided.status_code, decided.text)
+        nov_links = self.client.get("/api/reconciliations?status=confirmed&month=2026-11").json()["items"]
+        self.assertEqual(1, len(nov_links))
+
+        # 编辑已对账交易的分类，响应必须保留 reconciliation_info
+        patched = self.client.patch(
+            f"/api/transactions/{ali_card_id}",
+            json={"expected_version": 1, "changes": {"category": "other"}},
+            headers={"X-CSRF-Token": self.csrf},
+        )
+        self.assertEqual(200, patched.status_code, patched.text)
+        self.assertEqual("r1_primary", patched.json()["reconciliation_status"])
+
 
 if __name__ == "__main__":
     unittest.main()

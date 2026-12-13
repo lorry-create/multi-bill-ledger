@@ -269,6 +269,29 @@ class WeChatBillDownloaderTest(unittest.TestCase):
         self.assertIs(window, popup)
         self.assertIs(frame, popup_frame)
 
+    def test_heartbeat_401_revoked_stops_engine_immediately(self) -> None:
+        """验证收到 401 SYNC_TOKEN_REVOKED 时心跳循环立即熔断退出，不再死循环刷日志。"""
+        from bill_sync_agent.api_client import SyncApiError
+        from bill_sync_agent.config import AgentConfig
+        from bill_sync_agent.scheduler import SyncEngine
+
+        with tempfile.TemporaryDirectory(prefix="mbl_401_test_") as tmp:
+            cfg = AgentConfig(
+                backend_url="http://127.0.0.1:8000",
+                data_dir=Path(tmp),
+                inbox_dir=Path(tmp) / "inbox",
+                browser_profile_dir=Path(tmp) / "profile",
+                download_dir=Path(tmp) / "dl",
+                cache_db_path=Path(tmp) / "state.db",
+                heartbeat_interval_seconds=1,
+            )
+            api = MagicMock()
+            api.heartbeat.side_effect = SyncApiError(401, "SYNC_TOKEN_REVOKED", "令牌已吊销")
+            engine = SyncEngine(cfg, api)
+            engine._heartbeat_loop()
+            self.assertTrue(engine.fatal_stop_event.is_set())
+            self.assertEqual(1, api.heartbeat.call_count)
+
     def test_history_scan_starts_from_bottom_and_finds_latest_bill(self) -> None:
         window, auto = MagicMock(), MagicMock()
         window.NativeWindowHandle = auto.GetForegroundWindow.return_value = 9
