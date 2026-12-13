@@ -1,4 +1,4 @@
-import { ApiError } from "./index";
+import { ApiError, isDemo } from "./index";
 import type { ApiErrorResponse } from "./index";
 
 export type MailProvider = "qq" | "163" | "126" | "gmail" | "outlook" | "custom";
@@ -58,6 +58,7 @@ export interface MailFetchResponse {
   scanned_emails: number;
   matched_attachments: number;
   imported_count: number;
+  skipped_count?: number;
   needs_password_count: number;
   items: MailFetchedItem[];
 }
@@ -99,7 +100,36 @@ async function req<T>(
   return (await response.json()) as T;
 }
 
+const demoMailConfig: MailSyncConfig = {
+  configured: false,
+  provider: "qq",
+  imap_host: "imap.qq.com",
+  imap_port: 993,
+  folder: "INBOX",
+  enabled: true,
+  email_masked: "",
+  has_auth_code: false,
+  last_checked_at: null,
+  presets: [
+    {
+      code: "qq",
+      label: "QQ 邮箱",
+      imap_host: "imap.qq.com",
+      imap_port: 993,
+      hint: "在 QQ 邮箱网页版 → 设置 → 账户 → 开启 POP3/IMAP 获取 16 位授权码",
+    },
+    {
+      code: "163",
+      label: "网易 163 邮箱",
+      imap_host: "imap.163.com",
+      imap_port: 993,
+      hint: "在 163 邮箱网页版 → 设置 → POP3/SMTP/IMAP → 开启 IMAP 并新增授权密码",
+    },
+  ],
+};
+
 export function getMailSyncConfig(): Promise<MailSyncConfig> {
+  if (isDemo) return Promise.resolve({ ...demoMailConfig });
   return req<MailSyncConfig>("GET", "/api/sync/mail/config");
 }
 
@@ -107,6 +137,16 @@ export function saveMailSyncConfig(
   body: MailSyncConfigInput,
   csrfToken: string,
 ): Promise<MailSyncConfig> {
+  if (isDemo) {
+    demoMailConfig.configured = true;
+    demoMailConfig.provider = body.provider;
+    demoMailConfig.imap_host = body.imap_host || "imap.qq.com";
+    demoMailConfig.imap_port = body.imap_port || 993;
+    demoMailConfig.folder = body.folder || "INBOX";
+    demoMailConfig.email_masked = body.email_address;
+    demoMailConfig.has_auth_code = Boolean(body.auth_code || demoMailConfig.has_auth_code);
+    return Promise.resolve({ ...demoMailConfig });
+  }
   return req<MailSyncConfig>("PUT", "/api/sync/mail/config", { body, csrfToken });
 }
 
@@ -114,6 +154,16 @@ export function fetchBillsFromMail(
   body: MailFetchRequest,
   csrfToken: string,
 ): Promise<MailFetchResponse> {
+  if (isDemo) {
+    return Promise.resolve({
+      scanned_emails: 0,
+      matched_attachments: 0,
+      imported_count: 0,
+      skipped_count: 0,
+      needs_password_count: 0,
+      items: [],
+    });
+  }
   return req<MailFetchResponse>("POST", "/api/sync/mail/fetch", {
     body,
     csrfToken,

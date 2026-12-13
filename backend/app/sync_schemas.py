@@ -240,5 +240,6 @@ class LocalAgentStatusOut(BaseModel):
     pid: Optional[int] = None
     token_prefix: Optional[str] = None
     started_at: Optional[datetime] = None
+    missing_deps: list[str] = Field(default_factory=list)
     log_tail: list[str] = Field(default_factory=list)
     message: Optional[str] = None

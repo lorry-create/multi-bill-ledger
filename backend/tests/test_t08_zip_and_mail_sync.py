@@ -160,6 +160,8 @@ class ZipAndMailSyncApiTest(unittest.TestCase):
         )
 
     def setUp(self) -> None:
+        while self.worker.tick():
+            pass
         self.username = f"zm_{uuid.uuid4().hex[:10]}"
         _make_user(self.username)
         self.client = TestClient(app)
@@ -327,6 +329,159 @@ class ZipAndMailSyncApiTest(unittest.TestCase):
             self.assertEqual([("wechat", wx_file.name)], captured)
             # 二次扫描必须幂等不重复上传
             self.assertEqual(0, watcher.scan_once())
+
+    def test_browser_ingest_encrypted_wechat_zip_and_bank_csv(self) -> None:
+        zip_bytes = _make_encrypted_zip(
+            "微信支付账单(20261102-20261202).csv", _REAL_WECHAT_2026_CSV, "654321"
+        )
+        # 1) 不传密码 -> 422 ZIP_PASSWORD_REQUIRED，且不产生 SyncRun
+        r1 = self.client.post(
+            "/api/sync/browser/ingest-file",
+            data={"source": "wechat"},
+            files={"file": ("微信支付账单(20261102-20261202).zip", zip_bytes, "application/zip")},
+            headers={"X-CSRF-Token": self.csrf},
+        )
+        self.assertEqual(422, r1.status_code, r1.text)
+        self.assertEqual("ZIP_PASSWORD_REQUIRED", r1.json()["error"]["details"]["fields"][0]["code"])
+
+        # 2) 错误密码 -> 422 ZIP_PASSWORD_INVALID
+        r2 = self.client.post(
+            "/api/sync/browser/ingest-file",
+            data={"source": "wechat", "file_password": "999999"},
+            files={"file": ("微信支付账单(20261102-20261202).zip", zip_bytes, "application/zip")},
+            headers={"X-CSRF-Token": self.csrf},
+        )
+        self.assertEqual(422, r2.status_code, r2.text)
+        self.assertEqual("ZIP_PASSWORD_INVALID", r2.json()["error"]["details"]["fields"][0]["code"])
+
+        # 3) 正确密码 -> 202 入库并可被 Worker 解析
+        r3 = self.client.post(
+            "/api/sync/browser/ingest-file",
+            data={"source": "wechat", "file_password": "654321"},
+            files={"file": ("微信支付账单(20261102-20261202).zip", zip_bytes, "application/zip")},
+            headers={"X-CSRF-Token": self.csrf},
+        )
+        self.assertEqual(202, r3.status_code, r3.text)
+        self.assertTrue(self.worker.tick())
+        detail = self.client.get(f"/api/imports/{r3.json()['batch_id']}").json()
+        self.assertEqual(3, len(detail["rows"]))
+
+        # 4) 银行 CSV + account_id
+        acc_resp = self.client.post(
+            "/api/accounts",
+            json={"bank_code": "cmb", "alias": "招行储蓄卡", "account_type": "debit", "card_last4": "8899"},
+            headers={"X-CSRF-Token": self.csrf},
+        )
+        self.assertEqual(201, acc_resp.status_code, acc_resp.text)
+        bank_csv = "交易日期,摘要,支出金额,收入金额\n2026-12-01,咖啡店,35.00,\n".encode("utf-8-sig")
+        r_bank = self.client.post(
+            "/api/sync/browser/ingest-file",
+            data={"source": "bank", "account_id": acc_resp.json()["id"]},
+            files={"file": ("招商银行交易流水.csv", bank_csv, "text/csv")},
+            headers={"X-CSRF-Token": self.csrf},
+        )
+        self.assertEqual(202, r_bank.status_code, r_bank.text)
+        self.assertTrue(self.worker.tick())
+
+    def test_mail_imap_fetch_deduplicates_and_creates_sync_run(self) -> None:
+        zip_bytes = _make_encrypted_zip(
+            "微信支付账单(20261102-20261202).csv", _REAL_WECHAT_2026_CSV, "654321"
+        )
+        wx_email = _make_email_bytes(
+            "微信支付-账单流水文件",
+            "微信支付 <wechatpay@tencent.com>",
+            "微信支付账单(20261102-20261202).zip",
+            zip_bytes,
+        )
+        fake_imap_factory = lambda _h, _p, _t: _FakeImap({b"1": wx_email})
+
+        with patch.object(mail_sync_service, "_default_imap_factory", fake_imap_factory):
+            self.client.put(
+                "/api/sync/mail/config",
+                json={
+                    "provider": "qq",
+                    "email_address": "rrylmm0@qq.com",
+                    "auth_code": "valid-auth-code",
+                    "test_connection": False,
+                },
+                headers={"X-CSRF-Token": self.csrf},
+            )
+            f1 = self.client.post(
+                "/api/sync/mail/fetch",
+                json={"lookback_days": 30, "source_filter": "wechat", "file_password": "654321"},
+                headers={"X-CSRF-Token": self.csrf},
+            )
+            self.assertEqual(200, f1.status_code, f1.text)
+            self.assertEqual(1, f1.json()["imported_count"])
+            self.assertEqual(0, f1.json()["skipped_count"])
+
+            # 二次拉取同一封邮件必须幂等跳过
+            f2 = self.client.post(
+                "/api/sync/mail/fetch",
+                json={"lookback_days": 30, "source_filter": "wechat", "file_password": "654321"},
+                headers={"X-CSRF-Token": self.csrf},
+            )
+            self.assertEqual(200, f2.status_code, f2.text)
+            self.assertEqual(0, f2.json()["imported_count"])
+            self.assertEqual(1, f2.json()["skipped_count"])
+            self.assertEqual("skipped", f2.json()["items"][0]["status"])
+
+            # 验证已写入 SyncRun 统一历史
+            runs = self.client.get("/api/sync/runs?source=wechat").json()["items"]
+            self.assertTrue(any(r["import_batch_id"] == f1.json()["items"][0]["batch_id"] for r in runs))
+        while self.worker.tick():
+            pass
+
+    def test_local_agent_missing_deps_does_not_leak_tokens(self) -> None:
+        from app.services import local_agent as local_agent_service
+
+        before = len(self.client.get("/api/sync/tokens").json()["items"])
+        with patch.object(local_agent_service, "_missing_agent_deps", return_value=["httpx"]):
+            resp = self.client.post(
+                "/api/sync/local-agent/bind",
+                json={"auto_create_token": True, "token_name": "测试不应泄露"},
+                headers={"X-CSRF-Token": self.csrf},
+            )
+        self.assertEqual(422, resp.status_code, resp.text)
+        self.assertEqual("LOCAL_AGENT_DEPS_MISSING", resp.json()["error"]["code"])
+        after = len(self.client.get("/api/sync/tokens").json()["items"])
+        self.assertEqual(before, after)
+
+    def test_local_agent_status_missing_deps_and_token_dedupe(self) -> None:
+        from app.services import local_agent as local_agent_service
+
+        with patch.object(local_agent_service, "_missing_agent_deps", return_value=["playwright"]):
+            st = self.client.get("/api/sync/local-agent/status")
+            self.assertEqual(200, st.status_code, st.text)
+            self.assertEqual(["playwright"], st.json()["missing_deps"])
+
+        db = app.state.session_factory()
+        try:
+            uid = _make_user(self.username)
+            local_agent_service.local_agent_manager.bind_and_start(
+                db,
+                app.state.settings,
+                user_id=uid,
+                auto_create_token=True,
+                token_name="自动采集同名令牌",
+                spawn_process=False,
+            )
+            local_agent_service.local_agent_manager.bind_and_start(
+                db,
+                app.state.settings,
+                user_id=uid,
+                auto_create_token=True,
+                token_name="自动采集同名令牌",
+                spawn_process=False,
+            )
+        finally:
+            db.close()
+
+        tokens = self.client.get("/api/sync/tokens").json()["items"]
+        active_same_name = [
+            t for t in tokens if t["name"] == "自动采集同名令牌" and t["revoked_at"] is None
+        ]
+        self.assertEqual(1, len(active_same_name))
 
 
 if __name__ == "__main__":

@@ -24,6 +24,7 @@ import {
   createSyncRun,
   createSyncToken,
   getLocalAgentStatus,
+  installLocalAgentDeps,
   listSyncConnectors,
   listSyncRuns,
   listSyncTokens,
@@ -120,6 +121,7 @@ const copiedKey = ref("");
 const localAgent = ref<LocalAgentStatus | null>(null);
 const pasteToken = ref("");
 const bindingLocalAgent = ref(false);
+const installingDeps = ref(false);
 const stoppingLocalAgent = ref(false);
 
 let pollTimer: number | undefined;
@@ -136,10 +138,11 @@ const activeTokens = computed(() =>
 
 const bindCommand = computed(() => {
   if (!newlyCreatedToken.value) return "";
-  const origin = window.location.origin.includes("5173")
-    ? "http://127.0.0.1:8000"
-    : window.location.origin;
-  return `python -m bill_sync_agent.main --bind-token ${newlyCreatedToken.value.plain_token} --backend-url ${origin}`;
+  const origin =
+    window.location.origin.includes("5173") || window.location.origin.includes("5174")
+      ? "http://127.0.0.1:8000"
+      : window.location.origin;
+  return `cd agent && pip install -e . && python -m bill_sync_agent.main --bind-token ${newlyCreatedToken.value.plain_token} --backend-url ${origin} --daemon`;
 });
 
 function schedulePolling() {
@@ -175,7 +178,7 @@ async function loadAll(silent = false) {
     runs.value = runRes.items;
     tokens.value = tokRes.items;
     if (agentRes) localAgent.value = agentRes;
-    error.value = "";
+    if (!silent) error.value = "";
   } catch (e) {
     if (!silent) error.value = errorText(e);
   } finally {
@@ -350,6 +353,22 @@ async function handleBindLocalAgent(options: {
   }
 }
 
+async function handleInstallAndStartLocalAgent() {
+  if (installingDeps.value || bindingLocalAgent.value) return;
+  installingDeps.value = true;
+  error.value = "";
+  try {
+    notify("正在自动安装桌面采集助手依赖，请稍候…");
+    const installed = await withCsrfRetry((token) => installLocalAgentDeps(token));
+    localAgent.value = installed;
+    installingDeps.value = false;
+    await handleBindLocalAgent({ autoCreate: true });
+  } catch (e) {
+    error.value = errorText(e);
+    installingDeps.value = false;
+  }
+}
+
 async function handleStopLocalAgent() {
   if (stoppingLocalAgent.value) return;
   stoppingLocalAgent.value = true;
@@ -371,25 +390,42 @@ async function handleStopLocalAgent() {
   <section class="sync-center">
     <header class="page-head">
       <div>
-        <h1>自动同步与导入历史</h1>
-        <p>电脑端登录支付宝或 PC 微信后，由本地桌面助手自动取件、校验、判重并同步入账。</p>
+        <h1>自动采集与同步中心</h1>
+        <p>电脑端登录支付宝或 PC 微信后，由桌面助手自动点击采集账单、校验判重并同步入账。</p>
       </div>
       <div class="sync-head-actions">
         <span class="agent-pill" :class="{ online: agentOnline }">
           <Wifi v-if="agentOnline" :size="15" />
           <WifiOff v-else :size="15" />
-          <span>{{ agentOnline ? "桌面助手在线" : "桌面助手未连接" }}</span>
+          <span>{{ agentOnline ? "桌面助手在线" : "桌面助手未启动" }}</span>
           <small v-if="agentLastSeenAt">· {{ formatDateTime(agentLastSeenAt) }}</small>
         </span>
         <button
-          v-if="localAgent?.available && !localAgent.running"
+          v-if="localAgent?.available && !localAgent.running && (localAgent.missing_deps?.length ?? 0) > 0"
+          type="button"
+          class="primary-btn"
+          :disabled="installingDeps || bindingLocalAgent"
+          @click="handleInstallAndStartLocalAgent"
+        >
+          <LoaderCircle v-if="installingDeps || bindingLocalAgent" :size="15" class="spinning" />
+          <Play v-else :size="15" />
+          {{
+            installingDeps
+              ? "正在安装依赖…"
+              : bindingLocalAgent
+                ? "正在启动助手…"
+                : "一键安装依赖并启动"
+          }}
+        </button>
+        <button
+          v-else-if="localAgent?.available && !localAgent.running"
           type="button"
           class="primary-btn"
           :disabled="bindingLocalAgent"
           @click="handleBindLocalAgent({ autoCreate: true })"
         >
           <Play :size="15" />
-          {{ bindingLocalAgent ? "正在启动助手…" : "一键启动本机助手" }}
+          {{ bindingLocalAgent ? "正在启动助手…" : "一键启动自动采集助手" }}
         </button>
         <button
           v-else-if="localAgent?.available && localAgent.running"
@@ -408,8 +444,8 @@ async function handleStopLocalAgent() {
         >
           <RefreshCw :size="15" :class="{ spinning: refreshing }" /> 刷新
         </button>
-        <button type="button" class="primary-btn" @click="openTokenModal">
-          <KeyRound :size="16" /> 设备令牌
+        <button type="button" class="secondary-btn" @click="openTokenModal">
+          <KeyRound :size="15" /> 设备令牌
           <span v-if="activeTokens.length" class="token-badge">{{ activeTokens.length }}</span>
         </button>
       </div>
@@ -417,14 +453,10 @@ async function handleStopLocalAgent() {
 
     <div v-if="error" class="alert error" role="alert">{{ error }}</div>
 
-    <MonthlyReminderBanner />
-    <BrowserWatchPanel @uploaded="loadAll(true)" />
-    <MailSyncPanel />
-
-    <!-- T01: 平台自动获取卡片 -->
     <div v-if="loading" class="empty-state">正在读取同步状态…</div>
     <template v-else>
-      <section v-reveal class="connector-grid" aria-label="电脑账单助手连接器">
+      <!-- 第一屏主路径：支付宝 & PC 微信全自动采集 -->
+      <section v-reveal class="connector-grid" aria-label="自动采集账单连接器">
         <article
           v-for="item in connectors"
           :key="item.source"
@@ -439,8 +471,8 @@ async function handleStopLocalAgent() {
                 <small>
                   {{
                     item.source === "alipay"
-                      ? "Playwright 持久化浏览器 · 按月自动导出 CSV"
-                      : "PC 微信「账单流水文件 → 查看详情」自动下载保存 + 卡片采集"
+                      ? "Playwright 自动化 · 扫码登录后自动按月导出 CSV"
+                      : "PC 微信自动打开「微信支付 → 账单流水文件 → 查看详情」另存并入账"
                   }}
                 </small>
               </div>
@@ -474,7 +506,8 @@ async function handleStopLocalAgent() {
             <button
               type="button"
               class="primary-btn trigger-btn"
-              :disabled="!item.enabled || triggering === item.source"
+              :disabled="!item.enabled || !agentOnline || triggering === item.source"
+              :title="!agentOnline ? '请先点击右上角「一键启动自动采集助手」' : ''"
               @click="triggerSync(item.source)"
             >
               <LoaderCircle
@@ -483,11 +516,11 @@ async function handleStopLocalAgent() {
                 class="spinning"
               />
               <Play v-else :size="15" />
-              <span>{{ triggering === item.source ? "派发中…" : "获取账单" }}</span>
+              <span>{{ triggering === item.source ? "自动采集中…" : "自动获取账单" }}</span>
             </button>
           </div>
           <p v-if="item.source === 'wechat'" id="wechat-period-hint" class="period-hint">
-            先在手机微信申请所选月份的账单，收到卡片后再获取。历史月份需申请整月，当月可从 1 日起。
+            手机微信申请对应月份账单后点「自动获取账单」，助手会自动点击 PC 微信「查看详情 → 保存」并入账。
           </p>
 
           <div class="connector-switches">
@@ -533,24 +566,40 @@ async function handleStopLocalAgent() {
         </article>
       </section>
 
-      <!-- 离线引导提示 -->
       <div v-if="!agentOnline" class="helper-banner">
         <ShieldCheck :size="18" />
         <div>
-          <strong>尚未检测到本机桌面助手心跳</strong>
-          <p>
-            请先点击右上角「设备令牌」生成绑定命令并在电脑终端启动
-            <code>bill-sync-agent</code>；支付账号登录态仅保留在你本机，归账服务端不保存支付密码或 Cookie。
+          <strong>
+            {{
+              (localAgent?.missing_deps?.length ?? 0) > 0
+                ? `检测到缺少 ${localAgent?.missing_deps?.length} 个桌面采集依赖（${localAgent?.missing_deps?.join("、")}）`
+                : "桌面自动采集助手尚未启动"
+            }}
+          </strong>
+          <p v-if="localAgent?.available">
+            直接点击右上角
+            <strong>{{ (localAgent.missing_deps?.length ?? 0) > 0 ? "「一键安装依赖并启动」" : "「一键启动自动采集助手」" }}</strong>
+            即可自动连接；若需自动点击 PC 微信窗口，请从桌面双击项目根目录 <code>start_all.bat</code> 启动服务。
+          </p>
+          <p v-else>
+            当前为远程或生产环境：请在本机运行 <code>bill-sync-agent</code> 并使用右上角「设备令牌」绑定，或使用下方「其他补充方式」。
           </p>
         </div>
       </div>
+
+      <details v-if="localAgent?.log_tail?.length" class="agent-log-details">
+        <summary>查看桌面助手运行日志（最近 {{ localAgent.log_tail.length }} 行）</summary>
+        <div class="agent-log-box">
+          <pre>{{ localAgent.log_tail.join("\n") }}</pre>
+        </div>
+      </details>
 
       <!-- T02: 导入历史与恢复 -->
       <section v-reveal class="history-section" aria-label="同步与导入历史">
         <div class="history-head">
           <div>
             <h2>同步与导入历史</h2>
-            <p>追踪每次采集的账期、阶段与失败原因；受阻或待核对任务可直接接续处理。</p>
+            <p>追踪每次自动采集的账期、阶段与失败原因；受阻或待核对任务可直接接续处理。</p>
           </div>
           <div class="history-filters">
             <select
@@ -561,6 +610,7 @@ async function handleStopLocalAgent() {
               <option value="">全部平台</option>
               <option value="alipay">支付宝</option>
               <option value="wechat">微信支付</option>
+              <option value="bank">银行账单</option>
             </select>
             <select
               v-model="filterStatus"
@@ -579,8 +629,8 @@ async function handleStopLocalAgent() {
         </div>
 
         <div v-if="!runs.length" class="empty-state history-empty">
-          <strong>暂无自动同步记录</strong>
-          <span>选择上方平台与账期点击「获取账单」，或将账单文件放入本机 MultiBillInbox 目录。</span>
+          <strong>暂无自动采集记录</strong>
+          <span>先启动上方桌面助手，然后选择平台与账期点击「自动获取账单」。</span>
         </div>
 
         <ul v-else class="run-list">
@@ -638,7 +688,7 @@ async function handleStopLocalAgent() {
                 查看批次 <ArrowUpRight :size="15" />
               </RouterLink>
               <button
-                v-if="run.status === 'failed' && !run.browser_upload"
+                v-if="run.status === 'failed' && !run.browser_upload && agentOnline"
                 type="button"
                 class="secondary-btn compact-btn"
                 :disabled="triggering === run.source"
@@ -650,6 +700,22 @@ async function handleStopLocalAgent() {
           </li>
         </ul>
       </section>
+
+      <MonthlyReminderBanner />
+
+      <!-- 补充方式（默认折叠，不影响自动化采集主视觉） -->
+      <details class="experimental-desktop-section">
+        <summary class="experimental-summary">
+          <div>
+            <strong>其他补充方式（无需桌面助手：网页目录监听 / 邮箱 IMAP 拉取 / 手动上传）</strong>
+            <small class="muted">适合手机端导出发邮箱、银行 PDF 或公网远程访问场景。</small>
+          </div>
+        </summary>
+        <div class="experimental-body">
+          <BrowserWatchPanel @uploaded="loadAll(true)" />
+          <MailSyncPanel @fetched="loadAll(true)" />
+        </div>
+      </details>
     </template>
   </section>
 
@@ -1312,6 +1378,59 @@ async function handleStopLocalAgent() {
 }
 .spinning {
   animation: spin 1s linear infinite;
+}
+.experimental-desktop-section {
+  margin-top: 20px;
+  border: 1px dashed var(--line, #cbd5e1);
+  border-radius: 14px;
+  background: var(--surface, #fff);
+  padding: 12px 16px;
+}
+.experimental-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+  list-style: none;
+}
+.experimental-summary small {
+  display: block;
+  margin-top: 2px;
+}
+.experimental-body {
+  margin-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.experimental-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.agent-log-details {
+  margin-top: 12px;
+  font-size: 13px;
+}
+.agent-log-details summary {
+  cursor: pointer;
+  color: var(--muted, #64748b);
+}
+.agent-log-box {
+  background: #0f172a;
+  color: #e2e8f0;
+  border-radius: 10px;
+  padding: 12px;
+  font-size: 12px;
+}
+.agent-log-box pre {
+  margin: 8px 0 0;
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 220px;
+  overflow-y: auto;
 }
 @keyframes spin {
   from {

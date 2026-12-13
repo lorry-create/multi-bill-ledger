@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import atexit
+import importlib.util
 import logging
 import os
 import subprocess
@@ -33,6 +34,16 @@ logger = logging.getLogger("app.services.local_agent")
 
 _AGENT_DIR = REPO_ROOT / "agent"
 _LOG_FILE = LOCAL_DATA_DIR / "local_agent.log"
+_REQUIRED_AGENT_MODULES = ("httpx", "apscheduler", "watchdog", "playwright")
+_WINDOWS_AGENT_MODULES = ("uiautomation", "PIL", "rapidocr_onnxruntime")
+
+
+def _missing_agent_deps() -> list[str]:
+    """检查运行自动采集桌面助手所需的可选 Python 依赖是否已安装。"""
+    modules = list(_REQUIRED_AGENT_MODULES)
+    if os.name == "nt":
+        modules.extend(_WINDOWS_AGENT_MODULES)
+    return [mod for mod in modules if importlib.util.find_spec(mod) is None]
 
 
 class LocalAgentManager:
@@ -94,8 +105,44 @@ class LocalAgentManager:
             "pid": pid,
             "token_prefix": prefix,
             "started_at": started_at,
+            "missing_deps": _missing_agent_deps() if available else [],
             "log_tail": tail,
         }
+
+    def install_deps(self, settings: Settings, user_id: str) -> dict[str, Any]:
+        """在本地开发环境一键安装 agent 自动采集所需依赖（不创建令牌）。"""
+        if settings.is_production:
+            raise ApiError("LOCAL_AGENT_DISABLED", 403, "生产环境不支持在线安装本机依赖", ErrorDetails())
+        if not _AGENT_DIR.is_dir():
+            raise ApiError("AGENT_NOT_FOUND", 422, "未找到本地 agent/ 目录", ErrorDetails())
+
+        target_spec = f"{_AGENT_DIR}[windows]" if os.name == "nt" else str(_AGENT_DIR)
+        LOCAL_DATA_DIR.mkdir(parents=True, exist_ok=True)
+        proc = subprocess.run(
+            [sys.executable, "-m", "pip", "install", "-e", target_spec],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=300,
+        )
+        log_content = (proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")
+        try:
+            _LOG_FILE.write_text(log_content[-8000:], encoding="utf-8")
+        except OSError:
+            pass
+
+        if proc.returncode != 0:
+            raise ApiError(
+                "LOCAL_AGENT_INSTALL_FAILED",
+                500,
+                f"安装桌面助手依赖失败：{log_content.strip()[-300:]}",
+                ErrorDetails(),
+            )
+        st = self.status(settings, user_id)
+        st["message"] = "自动采集助手依赖安装完成"
+        return st
 
     def bind_and_start(
         self,
@@ -123,16 +170,45 @@ class LocalAgentManager:
                 "未找到本地 agent/ 目录，无法启动桌面同步助手",
                 ErrorDetails(),
             )
+        if spawn_process:
+            missing_deps = _missing_agent_deps()
+            if missing_deps:
+                raise ApiError(
+                    "LOCAL_AGENT_DEPS_MISSING",
+                    422,
+                    (
+                        f"缺少桌面助手可选依赖：{', '.join(missing_deps)}。"
+                        "主同步功能（网页目录监听与邮箱拉取）无需安装；"
+                        "如需使用实验性桌面助手，请先运行：pip install -e ./agent"
+                    ),
+                    ErrorDetails(),
+                )
 
         token_str = (plain_token or "").strip()
         created_token_prefix: str | None = None
+        newly_created_token_id: str | None = None
 
         if auto_create_token and not token_str:
+            clean_name = token_name.strip() or "本机网页一键助手"
+            old_tokens = db.scalars(
+                select(models.SyncToken).where(
+                    models.SyncToken.user_id == user_id,
+                    models.SyncToken.name == clean_name,
+                    models.SyncToken.revoked_at.is_(None),
+                )
+            ).all()
+            if old_tokens:
+                now = utcnow()
+                for old in old_tokens:
+                    old.revoked_at = now
+                db.commit()
+
             created = sync_service.create_token(
-                db, user_id, token_name.strip() or "本机网页一键助手", expires_in_days=90
+                db, user_id, clean_name, expires_in_days=90
             )
             token_str = created.plain_token
             created_token_prefix = created.token_prefix
+            newly_created_token_id = created.id
         else:
             if not token_str:
                 raise ApiError(
@@ -235,6 +311,10 @@ class LocalAgentManager:
             env["MBL_SYNC_TOKEN"] = token_str
             env["MBL_BACKEND_URL"] = backend_url.rstrip("/")
             env["PYTHONUNBUFFERED"] = "1"
+            existing_pp = env.get("PYTHONPATH", "").strip()
+            env["PYTHONPATH"] = (
+                f"{_AGENT_DIR}{os.pathsep}{existing_pp}" if existing_pp else str(_AGENT_DIR)
+            )
 
             creationflags = 0
             if os.name == "nt":
@@ -265,6 +345,11 @@ class LocalAgentManager:
         with self._lock:
             if not self._is_running_unlocked():
                 self._close_log_unlocked()
+                if newly_created_token_id is not None:
+                    row = db.get(models.SyncToken, newly_created_token_id)
+                    if row is not None and row.revoked_at is None:
+                        row.revoked_at = utcnow()
+                        db.commit()
                 err_tail = ""
                 if _LOG_FILE.is_file():
                     err_tail = _LOG_FILE.read_text(encoding="utf-8", errors="replace")[-300:]

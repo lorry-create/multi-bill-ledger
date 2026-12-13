@@ -2,6 +2,27 @@
 
 多源账单导入与个人财务管理。契约版本 0.2.0，日期 2026 年 11 月 10 日。
 
+## 新环境 3 步克隆运行（开箱即用，零额外依赖）
+
+> **说明**：Windows 克隆后直接双击根目录 `start_all.bat`，脚本会自动初始化数据库并自动补齐桌面自动采集依赖（`agent[windows]`），打开 `/sync` 页面点击 **「一键启动自动采集助手」** 即可全自动采集微信 / 支付宝账单；若当前环境暂缺依赖，网页顶部也提供 **「一键安装依赖并启动」**。同时内置网页目录监听与邮箱 IMAP 拉取作为补充方式。
+
+```bash
+# 1. 安装后端与前端依赖
+pip install -r backend/requirements.txt
+cd web && npm install && cd ..
+
+# 2. 初始化数据库（16 张表，幂等可重复执行）
+cd backend && python -m app.migrate && cd ..
+
+# 3. 启动服务（Windows 可直接双击根目录 start_all.bat；或分别启动前后端）
+cd backend && python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+cd web && npm run dev
+```
+
+（若仓库默认分支尚未合并 `feat/auto-sync`，拉取完整自动同步与银行对账功能请先执行 `git checkout feat/auto-sync`。）
+
+---
+
 **当前状态：后端契约 19 个接口已实现并测试，Vue 前端位于 [`web/`](web/README.md)。**
 完整闭环可跑：上传 → 后台解析分类 → 轮询 → 回读原件 → 确认入账 → 列表筛选分页 →
 纠错（可记住商户）→ 规则页停用/启用 → 月报（分类构成/日趋势/预算执行）→ 设置预算 →

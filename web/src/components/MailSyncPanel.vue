@@ -3,7 +3,6 @@ import { computed, onMounted, reactive, ref } from "vue";
 import {
   ArrowUpRight,
   CheckCircle2,
-  FolderDown,
   LockKeyhole,
   Mail,
   RefreshCw,
@@ -22,6 +21,7 @@ import { notify } from "../motion";
 import { errorText, withCsrfRetry } from "../session";
 import PlatformLogo from "./PlatformLogo.vue";
 
+const emit = defineEmits<{ fetched: [] }>();
 const config = ref<MailSyncConfig | null>(null);
 const configOpen = ref(false);
 const saving = ref(false);
@@ -126,8 +126,11 @@ async function handleFetch() {
     fetchForm.file_password = "";
     if (res.imported_count > 0) {
       notify(`已从邮箱自动拉取并导入 ${res.imported_count} 份账单附件`);
+      emit("fetched");
     } else if (res.needs_password_count > 0) {
       notify("发现加密账单压缩包/PDF，请填写解压密码后重新拉取");
+    } else if ((res.skipped_count ?? 0) > 0) {
+      notify(`已扫描最近 ${res.scanned_emails} 封邮件，${res.skipped_count} 份相同账单已自动跳过`);
     } else {
       notify(`已扫描最近 ${res.scanned_emails} 封邮件，暂未发现新的账单附件`);
     }
@@ -170,13 +173,6 @@ onMounted(() => {
       </div>
     </header>
 
-    <div class="wechat-pc-tip">
-      <FolderDown :size="16" />
-      <span>
-        <strong>微信电脑版免密码捷径：</strong>在手机微信申请账单后，PC 微信「微信支付」会弹出「账单流水文件 → 查看详情」，点保存（<code>微信支付账单流水文件(...).xlsx</code>）到本机 <strong>下载</strong> 目录，运行中的桌面助手将在 3 秒内自动抓取并导入网站！
-      </span>
-    </div>
-
     <div v-if="error" class="alert error" role="alert">{{ error }}</div>
 
     <!-- 邮箱 IMAP 配置表单 -->
@@ -200,7 +196,7 @@ onMounted(() => {
             v-model="form.email_address"
             type="email"
             required
-            placeholder="例如 yourname@qq.com"
+            :placeholder="config?.email_masked ? `已绑定 ${config.email_masked}（修改请重填）` : '例如 yourname@qq.com'"
           />
         </label>
         <label>
@@ -219,6 +215,14 @@ onMounted(() => {
         <label v-if="form.provider === 'custom'">
           IMAP 服务器
           <input v-model="form.imap_host" type="text" placeholder="imap.example.com" />
+        </label>
+        <label v-if="form.provider === 'custom'">
+          IMAP 端口
+          <input v-model.number="form.imap_port" type="number" min="1" max="65535" placeholder="993" />
+        </label>
+        <label v-if="form.provider === 'custom'">
+          邮箱文件夹
+          <input v-model="form.folder" type="text" placeholder="INBOX" />
         </label>
       </div>
       <p v-if="currentPreset?.hint" class="preset-hint muted">
@@ -280,6 +284,9 @@ onMounted(() => {
         扫描 {{ fetchResult.scanned_emails }} 封邮件 · 匹配
         {{ fetchResult.matched_attachments }} 份账单附件 · 成功导入
         <strong>{{ fetchResult.imported_count }}</strong> 份
+        <template v-if="(fetchResult.skipped_count ?? 0) > 0">
+          · 已跳过重复 {{ fetchResult.skipped_count }} 份
+        </template>
         <template v-if="fetchResult.needs_password_count > 0">
           · <span class="warn-text">{{ fetchResult.needs_password_count }} 份需填写解压密码</span>
         </template>

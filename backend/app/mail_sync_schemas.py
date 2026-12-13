@@ -58,7 +58,7 @@ class MailFetchRequest(BaseModel):
         description="可选：微信/支付宝 ZIP 6位解压码或银行 PDF 密码，仅内存中解密不落库",
     )
     account_id: str | None = None
-    max_emails: int = Field(default=20, ge=1, le=100)
+    max_emails: int = Field(default=50, ge=1, le=100)
 
 
 class MailFetchedItem(BaseModel):
@@ -76,5 +76,6 @@ class MailFetchResponse(BaseModel):
     scanned_emails: int
     matched_attachments: int
     imported_count: int
+    skipped_count: int = 0
     needs_password_count: int
     items: list[MailFetchedItem] = Field(default_factory=list)

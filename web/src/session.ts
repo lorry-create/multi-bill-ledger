@@ -70,7 +70,10 @@ export function errorText(error: unknown): string {
       return error.payload?.error?.message || "数据已更新，请刷新后核对再保存。";
     if (error.status === 413) return "文件超过上传大小限制。";
     if (error.status === 415)
-      return "文件格式暂不支持，请使用 CSV、XLSX、PNG 或 JPEG。";
+      return (
+        error.payload?.error?.message ||
+        "文件格式暂不支持，请使用 CSV、XLSX、ZIP、PDF、PNG 或 JPEG。"
+      );
     if (code === "EXPORT_UNAVAILABLE" || error.status === 503)
       return error.payload?.error?.message || "服务暂时不可用，请稍后重试。";
     return error.payload?.error?.message || `请求失败（${error.status}）`;

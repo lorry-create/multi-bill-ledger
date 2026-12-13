@@ -10,7 +10,7 @@ import uuid
 from datetime import timedelta
 from pathlib import PurePath
 
-from sqlalchemy import case, func, select, update
+from sqlalchemy import case, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -34,6 +34,7 @@ from ..crypto import CryptoError, decrypt_json, encrypt_bytes, encrypt_json, fil
 from ..db import as_utc, utcnow
 from ..deps import SyncAuthContext
 from ..errors import ApiError
+from ..intelligence.bank_parser import decrypt_pdf_in_memory
 from ..intelligence.base import (
     ISSUE_DUPLICATE_EXISTING,
     IntelligenceFailure,
@@ -65,6 +66,7 @@ from ..sync_schemas import (
     SyncTokenList,
     SyncTriggerType,
 )
+from . import accounts as accounts_service
 from . import imports
 from .dedupe import CST, month_index
 
@@ -72,9 +74,10 @@ logger = logging.getLogger("app.services.sync")
 
 SYNC_TOKEN_PREFIX = "mbl_sync_"
 _BROWSER_INGEST_PREFIX = "browser:"
+_MAIL_INGEST_PREFIX = "mail:"
 _BROWSER_FILE_PREFIXES = {
-    Source.wechat: ("微信支付账单流水文件", "微信支付账单明细"),
-    Source.alipay: ("alipay_record",),
+    Source.wechat: ("微信支付账单流水文件", "微信支付账单明细", "微信支付账单"),
+    Source.alipay: ("alipay_record", "支付宝"),
 }
 AGENT_ONLINE_TTL_SECONDS = 90
 _ACTIVE_RUN_LOCK_MINUTES = 15
@@ -918,7 +921,10 @@ def record_browser_confirmation(
             models.SyncRun.user_id == batch.user_id,
             models.SyncRun.import_batch_id == batch.id,
             models.SyncRun.token_id.is_(None),
-            models.SyncRun.idempotency_key.startswith(_BROWSER_INGEST_PREFIX),
+            or_(
+                models.SyncRun.idempotency_key.startswith(_BROWSER_INGEST_PREFIX),
+                models.SyncRun.idempotency_key.startswith(_MAIL_INGEST_PREFIX),
+            ),
         )
         .values(
             status=SyncRunStatus.completed.value,
@@ -938,19 +944,45 @@ def browser_ingest_file(
     source: Source,
     filename: str | None,
     file_stream,  # noqa: ANN001
+    file_password: str | None = None,
+    account_id: str | None = None,
     settings: Settings,
 ) -> AgentFileIngestResult:
     name = (filename or "").lower()
-    if (
-        not name.startswith(_BROWSER_FILE_PREFIXES.get(source, ()))
-        or PurePath(name).suffix not in {".csv", ".xlsx"}
-    ):
-        raise ApiError("BROWSER_BILL_UNSUPPORTED", 415, "该账单文件不符合目录监听规则，请手动上传")
+    suffix = PurePath(name).suffix
+    if source in {Source.wechat, Source.alipay}:
+        if (
+            not any(p in name if p == "支付宝" else name.startswith(p) for p in _BROWSER_FILE_PREFIXES[source])
+            or suffix not in {".csv", ".xlsx", ".zip"}
+        ):
+            raise ApiError("BROWSER_BILL_UNSUPPORTED", 415, "该账单文件不符合目录监听规则，请手动上传")
+    elif source == Source.bank:
+        if suffix not in {".csv", ".xlsx", ".pdf", ".zip"}:
+            raise ApiError("BROWSER_BILL_UNSUPPORTED", 415, "银行账单仅支持 CSV、XLSX、PDF 或 ZIP 格式")
+    else:
+        raise ApiError("BROWSER_BILL_UNSUPPORTED", 415, "暂不支持该来源的目录监听导入")
+
+    clean_account_id = (account_id or "").strip() or None
+    if clean_account_id is not None:
+        accounts_service.load_owned_account(db, user_id, clean_account_id)
 
     target = imports.resolve_target(IngestionMethod.file, filename, settings, source=source)
     data = imports.read_limited(file_stream, target)
     imports.check_content(target, data)
-    idem = f"{_BROWSER_INGEST_PREFIX}{source.value}:{file_digest(settings.data_encryption_key, data)}"
+
+    final_target = target
+    final_bytes = data
+    if target.media_type == "application/zip":
+        final_target, final_bytes = imports.unpack_zip_in_memory(
+            data,
+            file_password,
+            source=source,
+            settings=settings,
+        )
+    if final_target.media_type == "application/pdf":
+        final_bytes = decrypt_pdf_in_memory(final_bytes, file_password)
+
+    idem = f"{_BROWSER_INGEST_PREFIX}{source.value}:{file_digest(settings.data_encryption_key, final_bytes)}"
     lookup = select(models.SyncRun).where(
         models.SyncRun.user_id == user_id, models.SyncRun.idempotency_key == idem
     )
@@ -958,8 +990,15 @@ def browser_ingest_file(
     if run is None:
         now = utcnow()
         batch = imports.create_batch(
-            db, user_id=user_id, source=source, method=IngestionMethod.file,
-            target=target, data=data, settings=settings, commit=False,
+            db,
+            user_id=user_id,
+            source=source,
+            method=IngestionMethod.file,
+            target=final_target,
+            data=final_bytes,
+            account_id=clean_account_id if source is Source.bank else None,
+            settings=settings,
+            commit=False,
         )
         run = models.SyncRun(
             id=str(uuid.uuid4()), user_id=user_id, source=source.value,
