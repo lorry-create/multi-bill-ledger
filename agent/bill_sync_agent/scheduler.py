@@ -347,5 +347,5 @@ class SyncEngine:
                     self.fatal_stop_event.set()
                     break
             except Exception as exc:
-                logger.debug("无法连接后端或心跳异常：%s", exc)
+                logger.warning("助手心跳或任务处理异常（%s），稍后重试", type(exc).__name__)
             self._stop.wait(self._config.heartbeat_interval_seconds)

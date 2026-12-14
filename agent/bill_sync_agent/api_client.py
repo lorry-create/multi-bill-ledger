@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import logging
 import mimetypes
 import socket
@@ -15,6 +16,16 @@ import httpx
 from . import __version__
 
 logger = logging.getLogger("bill_sync_agent.api_client")
+
+
+def _is_loopback(url: str) -> bool:
+    host = httpx.URL(url).host.rstrip(".").lower()
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 class SyncApiError(RuntimeError):
@@ -39,6 +50,8 @@ class SyncApiClient:
         self._owns_client = client is None
         self._client = client or httpx.Client(
             base_url=self._base_url,
+            # Windows 系统代理可能接管本机心跳。仅回环地址直连，远程部署沿用环境配置。
+            trust_env=not _is_loopback(self._base_url),
             timeout=timeout,
             headers={"Authorization": f"Bearer {self._token}"},
         )
