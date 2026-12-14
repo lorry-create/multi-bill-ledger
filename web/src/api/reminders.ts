@@ -1,4 +1,4 @@
-import { ApiError } from "./index";
+import { ApiError, isDemo } from "./index";
 import type { ApiErrorResponse } from "./index";
 
 export interface ReminderConfig {
@@ -98,9 +98,34 @@ async function req<T>(
   return (await response.json()) as T;
 }
 
+const demoReminderConfig: ReminderConfig = {
+  enabled: true,
+  day_of_month: 5,
+  remind_wechat: true,
+  remind_alipay: true,
+  remind_bank_accounts: true,
+  remind_reconciliation: true,
+  dismissed_month: null,
+};
+
 export function getMonthlyReminders(
   month?: string,
 ): Promise<MonthlyReminderResponse> {
+  if (isDemo) {
+    const targetMonth = month || new Date().toISOString().slice(0, 7);
+    return Promise.resolve({
+      target_month: targetMonth,
+      reference_date: new Date().toISOString().slice(0, 10),
+      is_due: false,
+      dismissed: false,
+      all_complete: true,
+      pending_reconciliation_count: 0,
+      uncategorized_count: 0,
+      config: { ...demoReminderConfig },
+      coverage: [],
+      items: [],
+    });
+  }
   const path = month
     ? `/api/reminders/monthly?month=${encodeURIComponent(month)}`
     : "/api/reminders/monthly";
@@ -111,6 +136,10 @@ export function updateReminderConfig(
   body: ReminderConfigPatch,
   csrfToken: string,
 ): Promise<ReminderConfig> {
+  if (isDemo) {
+    Object.assign(demoReminderConfig, body);
+    return Promise.resolve({ ...demoReminderConfig });
+  }
   return req<ReminderConfig>("PUT", "/api/reminders/config", {
     body,
     csrfToken,

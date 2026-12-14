@@ -12,19 +12,23 @@ import email
 import imaplib
 import logging
 import os
+import uuid
 from datetime import datetime, timedelta, timezone
 from email.header import decode_header
 from typing import Any, Callable
 
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .. import models
 from ..config import Settings
 from ..contracts import ErrorDetails, FieldError, IngestionMethod, Source
-from ..crypto import CryptoError, decrypt_json, encrypt_json
+from ..crypto import CryptoError, decrypt_json, encrypt_json, file_digest
 from ..db import utcnow
 from ..errors import ApiError
 from ..intelligence.bank_parser import decrypt_pdf_in_memory
+from ..sync_schemas import SyncRunStatus, SyncTriggerType
 from ..mail_sync_schemas import (
     MailFetchedItem,
     MailFetchRequest,
@@ -73,7 +77,7 @@ MAIL_PRESETS: tuple[MailProviderPreset, ...] = (
         label="Outlook / Hotmail",
         imap_host="outlook.office365.com",
         imap_port=993,
-        hint="使用 Outlook 邮箱地址及应用密码登录 IMAP",
+        hint="注意：微软个人版 Outlook 已逐步停用普通密码 IMAP，若登录失败建议改用 QQ / 163 / 126 邮箱",
     ),
     MailProviderPreset(
         code="custom",
@@ -338,6 +342,7 @@ def fetch_bills_from_mail(
     scanned = 0
     matched = 0
     imported = 0
+    skipped = 0
     needs_pwd = 0
 
     try:
@@ -430,6 +435,31 @@ def fetch_bills_from_mail(
                     if final_target.media_type == "application/pdf":
                         final_bytes = decrypt_pdf_in_memory(final_bytes, req.file_password)
 
+                    idem = f"mail:{user_id}:{detected.value}:{file_digest(settings.data_encryption_key, final_bytes)}"
+                    existing_run = db.scalar(
+                        select(models.SyncRun).where(
+                            models.SyncRun.user_id == user_id,
+                            models.SyncRun.idempotency_key == idem,
+                            models.SyncRun.status != SyncRunStatus.failed.value,
+                        )
+                    )
+                    if existing_run is not None:
+                        skipped += 1
+                        items.append(
+                            MailFetchedItem(
+                                email_subject=subject or filename,
+                                email_from=sender,
+                                email_date=date_str,
+                                file_name=final_target.file_name,
+                                detected_source=detected.value,  # type: ignore[arg-type]
+                                status="skipped",
+                                batch_id=existing_run.import_batch_id,
+                                message="相同账单附件已导入，已自动跳过",
+                            )
+                        )
+                        continue
+
+                    now = utcnow()
                     batch = imports_service.create_batch(
                         db,
                         user_id=user_id,
@@ -439,7 +469,48 @@ def fetch_bills_from_mail(
                         data=final_bytes,
                         settings=settings,
                         account_id=clean_account_id if detected is Source.bank else None,
+                        commit=False,
                     )
+                    run = models.SyncRun(
+                        id=str(uuid.uuid4()),
+                        user_id=user_id,
+                        source=detected.value,
+                        trigger_type=SyncTriggerType.manual.value,
+                        status=SyncRunStatus.running.value,
+                        auto_confirm=False,
+                        idempotency_key=idem,
+                        import_batch_id=batch.id,
+                        created_at=now,
+                        started_at=now,
+                    )
+                    db.add(run)
+                    try:
+                        db.commit()
+                    except IntegrityError:
+                        db.rollback()
+                        existing_run = db.scalar(
+                            select(models.SyncRun).where(
+                                models.SyncRun.user_id == user_id,
+                                models.SyncRun.idempotency_key == idem,
+                            )
+                        )
+                        if existing_run is None:
+                            raise
+                        skipped += 1
+                        items.append(
+                            MailFetchedItem(
+                                email_subject=subject or filename,
+                                email_from=sender,
+                                email_date=date_str,
+                                file_name=final_target.file_name,
+                                detected_source=detected.value,  # type: ignore[arg-type]
+                                status="skipped",
+                                batch_id=existing_run.import_batch_id,
+                                message="相同账单附件已导入，已自动跳过",
+                            )
+                        )
+                        continue
+
                     imported += 1
                     items.append(
                         MailFetchedItem(
@@ -508,6 +579,7 @@ def fetch_bills_from_mail(
         scanned_emails=scanned,
         matched_attachments=matched,
         imported_count=imported,
+        skipped_count=skipped,
         needs_password_count=needs_pwd,
         items=items,
     )

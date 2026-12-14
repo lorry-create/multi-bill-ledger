@@ -231,6 +231,67 @@ class WeChatBillDownloaderTest(unittest.TestCase):
         self.assertIs(window, popup)
         self.assertIs(frame, popup_frame)
 
+    def test_dark_theme_q_search_placeholder_and_missing_service_header(self) -> None:
+        """验证深色模式下 'Q搜索' 占位符及暗灰 '服务号' 未被 OCR 识别时仍能精准选中微信支付。"""
+        dark_main_boxes = [OcrBox("Q搜索", 82, 49, 136, 70)]
+        dark_dropdown_boxes = [
+            OcrBox("微信支付", 100, 49, 162, 69),
+            OcrBox("微信支付", 135, 131, 203, 155),
+            OcrBox("最近使用过的小程序", 95, 186, 207, 203),
+            OcrBox("聊天记录", 87, 356, 143, 374),
+        ]
+        self.assertEqual((169, 143), locate_wechat_pay_search_result(dark_dropdown_boxes, 1024, 813))
+
+        main, popup, auto = MagicMock(), MagicMock(), MagicMock()
+        main.NativeWindowHandle, popup.NativeWindowHandle = 8, 9
+        main.ProcessId = popup.ProcessId = 20
+        main.EditControl.return_value.Exists.return_value = False
+        auto.GetForegroundWindow.return_value = 8
+        auto.ControlFromHandle.return_value = popup
+
+        main_bounds = (0, 0, 1024, 813)
+        popup_frame = _ChatFrame(
+            (100, 100, 900, 750), [OcrBox("微信支付", 24, 67, 110, 97)], b"popup", True,
+        )
+
+        def click(x, y):
+            if (x, y) == (169, 143):
+                auto.GetForegroundWindow.return_value = 9
+
+        auto.Click.side_effect = click
+        capture = MagicMock(side_effect=[_ChatFrame(main_bounds, dark_dropdown_boxes, b"search", False), popup_frame])
+        downloader = WeChatBillFileDownloader(download_dir=Path("unused"))
+        initial = _ChatFrame(main_bounds, dark_main_boxes, b"main", False)
+        with patch("bill_sync_agent.collectors.wechat_bill_file_downloader.time.sleep"):
+            window, frame = downloader._open_wechat_pay(auto, main, initial, capture)
+        auto.SendKeys.assert_called_once_with("{Ctrl}a微信支付")
+        self.assertEqual((169, 143), auto.Click.call_args.args)
+        self.assertIs(window, popup)
+        self.assertIs(frame, popup_frame)
+
+    def test_heartbeat_401_revoked_stops_engine_immediately(self) -> None:
+        """验证收到 401 SYNC_TOKEN_REVOKED 时心跳循环立即熔断退出，不再死循环刷日志。"""
+        from bill_sync_agent.api_client import SyncApiError
+        from bill_sync_agent.config import AgentConfig
+        from bill_sync_agent.scheduler import SyncEngine
+
+        with tempfile.TemporaryDirectory(prefix="mbl_401_test_") as tmp:
+            cfg = AgentConfig(
+                backend_url="http://127.0.0.1:8000",
+                data_dir=Path(tmp),
+                inbox_dir=Path(tmp) / "inbox",
+                browser_profile_dir=Path(tmp) / "profile",
+                download_dir=Path(tmp) / "dl",
+                cache_db_path=Path(tmp) / "state.db",
+                heartbeat_interval_seconds=1,
+            )
+            api = MagicMock()
+            api.heartbeat.side_effect = SyncApiError(401, "SYNC_TOKEN_REVOKED", "令牌已吊销")
+            engine = SyncEngine(cfg, api)
+            engine._heartbeat_loop()
+            self.assertTrue(engine.fatal_stop_event.is_set())
+            self.assertEqual(1, api.heartbeat.call_count)
+
     def test_history_scan_starts_from_bottom_and_finds_latest_bill(self) -> None:
         window, auto = MagicMock(), MagicMock()
         window.NativeWindowHandle = auto.GetForegroundWindow.return_value = 9

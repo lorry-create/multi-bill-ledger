@@ -417,10 +417,12 @@ def patch_transaction(
     if not before and rule_id is None:
         # 提交内容与原值完全相同，也没有要新建的规则：不动版本。
         # 改了又改回原值不该让前端手里的 expected_version 失效。
+        rec_idx = reconciliation_service.confirmed_reconciliation_index(db, user_id)
         return to_contract(
             record,
             payload,
             ingestion_method=payload.get("ingestion_method") or "file",
+            reconciliation_info=rec_idx.get(record.id),
         )
 
     db.add(
@@ -442,11 +444,13 @@ def patch_transaction(
     )
     db.commit()
     db.refresh(record)
+    rec_idx = reconciliation_service.confirmed_reconciliation_index(db, user_id)
 
     return to_contract(
         record,
         merged,
         ingestion_method=merged.get("ingestion_method") or "file",
+        reconciliation_info=rec_idx.get(record.id),
     )
 
 

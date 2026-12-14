@@ -23,6 +23,8 @@ from ..reminder_schemas import (
     SourceCoverageItem,
 )
 
+from . import reconciliation as reconciliation_service
+
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 _MONTH_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 
@@ -123,9 +125,11 @@ def build_monthly_reminders(
 
     dismissed = bool(config.dismissed_month == target)
 
-    # 1) 统计 target 月已确认交易（按 source 与 account_id）
+    # 1) 统计 target 月已确认交易（排除已确认对账中剔除的重复/互转记录，按 source 与 account_id）
+    excluded_ids = reconciliation_service.excluded_txn_ids_for_user(db, user_id)
     txn_rows = db.execute(
         select(
+            models.Transaction.id,
             models.Transaction.source,
             models.Transaction.account_id,
             models.Transaction.category,
@@ -138,7 +142,9 @@ def build_monthly_reminders(
     by_source: dict[str, int] = {}
     by_account: dict[str, int] = {}
     uncategorized = 0
-    for src, acc_id, cat in txn_rows:
+    for txn_id, src, acc_id, cat in txn_rows:
+        if txn_id in excluded_ids:
+            continue
         by_source[src] = by_source.get(src, 0) + 1
         if acc_id:
             by_account[acc_id] = by_account.get(acc_id, 0) + 1

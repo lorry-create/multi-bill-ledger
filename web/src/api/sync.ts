@@ -87,6 +87,7 @@ export interface LocalAgentStatus {
   pid: number | null;
   token_prefix: string | null;
   started_at: string | null;
+  missing_deps?: string[];
   log_tail: string[];
   message?: string | null;
 }
@@ -203,14 +204,17 @@ const demoState: {
 // ---------------------------------------------------------------- Public API
 
 export async function ingestBrowserBill(
-  source: "wechat" | "alipay",
+  source: "wechat" | "alipay" | "bank",
   file: File,
   csrfToken: string,
   signal: AbortSignal,
+  options?: { filePassword?: string; accountId?: string },
 ): Promise<{ run_id: string; batch_id: string }> {
   const body = new FormData();
   body.set("source", source);
   body.set("file", file);
+  if (options?.filePassword) body.set("file_password", options.filePassword);
+  if (options?.accountId) body.set("account_id", options.accountId);
   return syncRequest("POST", "/api/sync/browser/ingest-file", { body, csrfToken, signal });
 }
 
@@ -356,10 +360,22 @@ export async function getLocalAgentStatus(): Promise<LocalAgentStatus> {
       pid: null,
       token_prefix: null,
       started_at: null,
+      missing_deps: [],
       log_tail: [],
     };
   }
   return syncRequest<LocalAgentStatus>("GET", "/api/sync/local-agent/status");
+}
+
+export async function installLocalAgentDeps(
+  csrfToken: string,
+): Promise<LocalAgentStatus> {
+  if (isDemo) {
+    return getLocalAgentStatus();
+  }
+  return syncRequest<LocalAgentStatus>("POST", "/api/sync/local-agent/install-deps", {
+    csrfToken,
+  });
 }
 
 export async function bindAndStartLocalAgent(

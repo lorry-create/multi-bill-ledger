@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 from typing import Optional
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, File, Form, Header, Query, Request, Response, UploadFile
 from sqlalchemy.orm import Session
@@ -108,6 +110,15 @@ def get_local_agent_status(
     return LocalAgentStatusOut.model_validate(data)
 
 
+def _resolve_local_backend_url(request: Request) -> str:
+    raw = str(request.base_url).rstrip("/")
+    parsed = urlparse(raw)
+    if parsed.hostname in {"127.0.0.1", "localhost"} and parsed.port in {5173, 5174}:
+        port = os.environ.get("APP_PORT", "8000").strip() or "8000"
+        return f"http://127.0.0.1:{port}"
+    return raw
+
+
 @router.post(
     "/local-agent/bind",
     response_model=LocalAgentStatusOut,
@@ -119,7 +130,7 @@ def bind_and_start_local_agent(
     auth: AuthContext = Depends(require_csrf),
     db: Session = Depends(get_db),
 ) -> LocalAgentStatusOut:
-    base_url = str(request.base_url).rstrip("/")
+    base_url = _resolve_local_backend_url(request)
     data = local_agent_service.local_agent_manager.bind_and_start(
         db,
         request.app.state.settings,
@@ -128,6 +139,21 @@ def bind_and_start_local_agent(
         auto_create_token=payload.auto_create_token,
         token_name=payload.token_name,
         backend_url=base_url,
+    )
+    return LocalAgentStatusOut.model_validate(data)
+
+
+@router.post(
+    "/local-agent/install-deps",
+    response_model=LocalAgentStatusOut,
+    responses={401: _ERR, 403: _ERR, 422: _ERR, 500: _ERR},
+)
+def install_local_agent_deps(
+    request: Request,
+    auth: AuthContext = Depends(require_csrf),
+) -> LocalAgentStatusOut:
+    data = local_agent_service.local_agent_manager.install_deps(
+        request.app.state.settings, auth.user.id
     )
     return LocalAgentStatusOut.model_validate(data)
 
@@ -239,12 +265,20 @@ def browser_ingest_file(
     request: Request,
     source: Source = Form(...),
     file: UploadFile = File(...),
+    file_password: Optional[str] = Form(default=None),
+    account_id: Optional[str] = Form(default=None),
     auth: AuthContext = Depends(require_csrf),
     db: Session = Depends(get_db),
 ) -> AgentFileIngestResult:
     return sync_service.browser_ingest_file(
-        db, user_id=auth.user.id, source=source, filename=file.filename,
-        file_stream=file.file, settings=request.app.state.settings,
+        db,
+        user_id=auth.user.id,
+        source=source,
+        filename=file.filename,
+        file_stream=file.file,
+        file_password=file_password,
+        account_id=account_id,
+        settings=request.app.state.settings,
     )
 
 

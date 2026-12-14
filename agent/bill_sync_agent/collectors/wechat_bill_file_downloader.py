@@ -218,6 +218,11 @@ def _locate_monthly_bill(
     return None
 
 
+def _is_search_placeholder(text: str) -> bool:
+    """匹配搜索框占位符，兼容深色模式下放大镜图标被误识为 Q/O/0 等前缀的情况。"""
+    return text.replace(" ", "").lstrip("QO0o🔍") == "搜索"
+
+
 def locate_wechat_pay_search_result(
     boxes: Iterable[OcrBox], width: int, height: int
 ) -> tuple[int, int] | None:
@@ -227,7 +232,10 @@ def locate_wechat_pay_search_result(
         (b for b in box_list if b.cx <= width * 0.40 and b.cy >= height * 0.08),
         key=lambda b: b.y1,
     )
-    sections = [b for b in rows if b.text.replace(" ", "") == "服务号"]
+    sections = [
+        b for b in rows
+        if b.cy <= height * 0.50 and b.text.replace(" ", "") == "服务号"
+    ]
     if not any(
         b.text.replace(" ", "") == "微信支付" and b.cx < width * 0.23
         and b.cy < height * 0.12 for b in box_list
@@ -242,6 +250,22 @@ def locate_wechat_pay_search_result(
                 break
             if label == "微信支付" and following.cy - section.cy <= height * 0.15:
                 return following.cx, following.cy
+    if not sections:
+        # 深色模式下最顶部的灰字「服务号」可能未被 OCR 识别，仅当存在后续非服务号分组标题时兜底命中第一条结果
+        other_sections = [
+            b for b in rows
+            if b.text.replace(" ", "").startswith(_SEARCH_SECTION_END)
+        ]
+        if other_sections:
+            first_other_y = other_sections[0].y1
+            for cand in rows:
+                if (
+                    height * 0.11 <= cand.cy < first_other_y
+                    and cand.cy <= height * 0.28
+                    and cand.cx <= width * 0.35
+                    and cand.text.replace(" ", "") == "微信支付"
+                ):
+                    return cand.cx, cand.cy
     return None
 
 
@@ -371,7 +395,7 @@ class WeChatBillFileDownloader:
         boxes, _, _ = run_rapidocr_on_image(image, engine=engine)
         if not detached and not any(
             b.cx < width * 0.23 and b.cy < height * 0.13
-            and b.text.replace(" ", "") in {"搜索", "微信支付"}
+            and (_is_search_placeholder(b.text) or b.text.replace(" ", "") == "微信支付")
             for b in boxes
         ):
             # The dark-theme search placeholder can be too faint in full-window OCR.
@@ -384,7 +408,39 @@ class WeChatBillFileDownloader:
             search_boxes, _, _ = run_rapidocr_on_image(enlarged, engine=engine)
             boxes.extend(
                 OcrBox(b.text, b.x1 / 2, b.y1 / 2, b.x2 / 2, b.y2 / 2, b.score)
-                for b in search_boxes if b.text.replace(" ", "") in {"搜索", "微信支付"}
+                for b in search_boxes
+                if _is_search_placeholder(b.text) or b.text.replace(" ", "") == "微信支付"
+            )
+        if (
+            not detached
+            and any(
+                b.cx < width * 0.23 and b.cy < height * 0.12 and b.text.replace(" ", "") == "微信支付"
+                for b in boxes
+            )
+            and not any(
+                b.cx <= width * 0.40 and height * 0.08 <= b.cy <= height * 0.28 and b.text.replace(" ", "") == "服务号"
+                for b in boxes
+            )
+        ):
+            from PIL import ImageOps
+
+            dx0, dy0 = int(width * 0.04), int(height * 0.08)
+            dropdown_strip = ImageOps.autocontrast(image.crop(
+                (dx0, dy0, int(width * 0.36), int(height * 0.28)),
+            ).convert("L"))
+            enlarged_dd = dropdown_strip.resize((dropdown_strip.width * 2, dropdown_strip.height * 2))
+            dd_boxes, _, _ = run_rapidocr_on_image(enlarged_dd, engine=engine)
+            boxes.extend(
+                OcrBox(
+                    b.text,
+                    dx0 + b.x1 / 2,
+                    dy0 + b.y1 / 2,
+                    dx0 + b.x2 / 2,
+                    dy0 + b.y2 / 2,
+                    b.score,
+                )
+                for b in dd_boxes
+                if b.text.replace(" ", "") in {"服务号", "微信支付"}
             )
         message_area = image.crop((
             int(width * (0.08 if detached else 0.27)), int(height * 0.14),
@@ -421,13 +477,16 @@ class WeChatBillFileDownloader:
                 search.Click(simulateMove=False)
             else:
                 search_label = next((
-                    b for b in frame.boxes if b.text.replace(" ", "") == "搜索"
+                    b for b in frame.boxes if _is_search_placeholder(b.text)
                     and frame.width * 0.04 <= b.cx <= frame.width * 0.23
                     and frame.height * 0.025 <= b.cy <= frame.height * 0.13
                 ), None)
-                if search_label is None:
-                    return None
-                auto.Click(*frame.position((search_label.cx, search_label.cy)))
+                if search_label is not None:
+                    auto.Click(*frame.position((search_label.cx, search_label.cy)))
+                else:
+                    self._require_foreground(auto, main)
+                    auto.SendKeys("{Ctrl}f")
+                    time.sleep(0.2)
             self._require_foreground(auto, main)
             auto.SendKeys("{Ctrl}a微信支付")
             for _ in range(5):
@@ -608,6 +667,11 @@ class WeChatBillFileDownloader:
                         auto.SendKeys(str(target_path).translate(str.maketrans({"{": "{{}", "}": "{}}"})))
                         entered = (vp.Value or "").strip().strip('"')
                         if not entered or Path(entered) != target_path:
+                            # 中文输入法可能会拦截 SendKeys，兜底改用 SetValue 写入完整路径
+                            vp.SetValue(str(target_path))
+                            time.sleep(0.15)
+                            entered = (vp.Value or "").strip().strip('"')
+                        if not entered or Path(entered) != target_path:
                             return None
                     else:
                         vp.SetValue(str(target_path))
@@ -678,7 +742,7 @@ class WeChatBillFileDownloader:
                 source="wechat",
                 target_month=target_month,
                 error_code="WECHAT_AUTO_DEPS_MISSING",
-                error_message=f"缺少本机自动化依赖（uiautomation / Pillow）：{exc}",
+                error_message=f"缺少本机自动化依赖（uiautomation / Pillow / rapidocr-onnxruntime）：{exc}",
             )
 
         if not _has_interactive_desktop():
@@ -691,6 +755,16 @@ class WeChatBillFileDownloader:
                     "请在本机桌面运行 start_all.bat 启动服务（或点击微信「查看详情 → 保存」到下载目录，助手会在 3 秒内自动抓取导入）。"
                 ),
             )
+
+        try:
+            import ctypes  # noqa: PLC0415
+
+            try:
+                ctypes.windll.shcore.SetProcessDpiAwareness(2)
+            except Exception:
+                ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:
+            pass
 
         before_downloads = _snapshot_bill_files(self._system_downloads)
 

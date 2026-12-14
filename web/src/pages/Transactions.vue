@@ -1081,7 +1081,13 @@ async function exportLedger(format: "csv" | "xlsx") {
               <dl class="ledger-inspector-meta">
                 <div>
                   <dt>交易时间</dt>
-                  <dd>{{ dateTime(editing.occurred_at) }}</dd>
+                  <dd>
+                    {{
+                      editing.time_precision === "date"
+                        ? `${editing.occurred_at.slice(0, 10)}（当日记账）`
+                        : dateTime(editing.occurred_at)
+                    }}
+                  </dd>
                 </div>
                 <div>
                   <dt>支付平台</dt>

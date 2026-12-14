@@ -11,6 +11,7 @@ import {
 } from "@lucide/vue";
 import {
   auditActionLabels,
+  createManualReconciliation,
   decideReconciliation,
   listReconciliationAudits,
   listReconciliations,
@@ -47,6 +48,15 @@ const aiModel = ref<string | null>(null);
 const loading = ref(false);
 const scanning = ref(false);
 const busyId = ref<string | null>(null);
+const batchConfirming = ref(false);
+const showManualBox = ref(false);
+const manualSubmitting = ref(false);
+const manualForm = reactive({
+  primary_txn_id: "",
+  secondary_txn_id: "",
+  relation_type: "r1_same_expense" as ReconciliationRelationType,
+  note: "",
+});
 const error = ref("");
 const lastScan = ref<ReconciliationScanResponse | null>(null);
 
@@ -200,6 +210,75 @@ async function decide(
   }
 }
 
+const highConfidencePending = computed(() =>
+  activeTab.value === "pending" ? items.value.filter((x) => x.confidence >= 85) : [],
+);
+
+async function confirmHighConfidence() {
+  if (batchConfirming.value || !highConfidencePending.value.length) return;
+  batchConfirming.value = true;
+  error.value = "";
+  let okCount = 0;
+  try {
+    for (const item of highConfidencePending.value) {
+      const chosenRelation = selectedRelation[item.id] ?? item.relation_type;
+      await withCsrfRetry((token) =>
+        decideReconciliation(
+          item.id,
+          {
+            action: "confirm",
+            relation_type: chosenRelation,
+            expected_version: item.version,
+          },
+          token,
+        ),
+      );
+      okCount += 1;
+    }
+    notify(`已批量确认 ${okCount} 组高置信度（≥85%）对账关联`);
+    await load();
+  } catch (e) {
+    error.value = errorText(e);
+    if (okCount > 0) await load();
+  } finally {
+    batchConfirming.value = false;
+  }
+}
+
+async function submitManualLink() {
+  if (manualSubmitting.value) return;
+  if (!manualForm.primary_txn_id.trim() || !manualForm.secondary_txn_id.trim()) {
+    error.value = "请填写主记录与从记录交易 ID";
+    return;
+  }
+  manualSubmitting.value = true;
+  error.value = "";
+  try {
+    await withCsrfRetry((token) =>
+      createManualReconciliation(
+        {
+          primary_txn_id: manualForm.primary_txn_id.trim(),
+          secondary_txn_id: manualForm.secondary_txn_id.trim(),
+          relation_type: manualForm.relation_type,
+          note: manualForm.note.trim() || undefined,
+        },
+        token,
+      ),
+    );
+    manualForm.primary_txn_id = "";
+    manualForm.secondary_txn_id = "";
+    manualForm.note = "";
+    showManualBox.value = false;
+    notify("已完成手动对账关联，相关月报已重算");
+    activeTab.value = "confirmed";
+    await load();
+  } catch (e) {
+    error.value = errorText(e);
+  } finally {
+    manualSubmitting.value = false;
+  }
+}
+
 async function toggleAudits(linkId: string) {
   if (openAuditId.value === linkId) {
     openAuditId.value = null;
@@ -236,6 +315,23 @@ onMounted(() => {
         </p>
       </div>
       <div class="reconcile-head-actions">
+        <button
+          v-if="highConfidencePending.length > 0"
+          type="button"
+          class="primary-btn"
+          :disabled="batchConfirming"
+          @click="confirmHighConfidence"
+        >
+          <CheckCircle2 :size="15" />
+          {{ batchConfirming ? "批量确认中…" : `一键确认高置信 (${highConfidencePending.length})` }}
+        </button>
+        <button
+          type="button"
+          class="secondary-btn"
+          @click="showManualBox = !showManualBox"
+        >
+          {{ showManualBox ? "收起手动关联" : "手动关联" }}
+        </button>
         <label class="month-picker">
           <span>账期</span>
           <input v-model="monthFilter" type="month" aria-label="按月份筛选待对账" />
@@ -294,6 +390,24 @@ onMounted(() => {
     </div>
 
     <div v-if="error" class="alert error" role="alert">{{ error }}</div>
+
+    <form
+      v-if="showManualBox"
+      style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:12px 14px;margin-bottom:14px;border:1px solid #cbd5e1;border-radius:10px;background:#f8fafc;"
+      @submit.prevent="submitManualLink"
+    >
+      <input v-model="manualForm.primary_txn_id" type="text" placeholder="主记录交易 ID（保留分类）" style="flex:1 1 180px;padding:6px 10px;" />
+      <input v-model="manualForm.secondary_txn_id" type="text" placeholder="从记录交易 ID（待排除重复）" style="flex:1 1 180px;padding:6px 10px;" />
+      <select v-model="manualForm.relation_type" style="padding:6px 10px;">
+        <option value="r1_same_expense">R1 同笔消费</option>
+        <option value="r3_internal_transfer">R3 内部转账/还款</option>
+        <option value="r4_refund_dedupe">R4 跨来源退款</option>
+      </select>
+      <input v-model="manualForm.note" type="text" placeholder="备注（可选）" style="flex:1 1 140px;padding:6px 10px;" />
+      <button type="submit" class="primary-btn" :disabled="manualSubmitting">
+        {{ manualSubmitting ? "关联中…" : "确认手动关联" }}
+      </button>
+    </form>
 
     <section class="reconcile-toolbar">
       <div class="reconcile-tabs" role="tablist" aria-label="对账状态" :style="{ '--tab-index': tabs.findIndex(tab => tab.key === activeTab) }">
@@ -473,6 +587,12 @@ onMounted(() => {
           <div class="reason-text">
             <strong>匹配理由：</strong>{{ item.reason }}
           </div>
+          <div v-if="item.ai_reason && item.rule_reason && item.ai_reason !== item.rule_reason" class="effect-hint muted">
+            <strong>规则依据：</strong>{{ item.rule_reason }}
+          </div>
+          <div v-if="item.confidence < 65" style="color:#b45309;font-size:13px;font-weight:600;">
+            提示：当前匹配度偏低（{{ item.confidence }}%）或 AI 判定为独立交易，建议优先点「保留独立」。
+          </div>
           <div v-if="item.signals.length" class="signal-chips">
             <span v-for="sig in item.signals" :key="sig" class="signal-chip">
               {{ sig }}
@@ -511,7 +631,7 @@ onMounted(() => {
             <template v-if="item.status === 'pending'">
               <button
                 type="button"
-                class="secondary-btn"
+                :class="item.confidence < 65 ? 'primary-btn' : 'secondary-btn'"
                 :disabled="busyId === item.id"
                 @click="decide(item, 'dismiss')"
               >
@@ -519,7 +639,7 @@ onMounted(() => {
               </button>
               <button
                 type="button"
-                class="primary-btn"
+                :class="item.confidence < 65 ? 'secondary-btn' : 'primary-btn'"
                 :disabled="busyId === item.id"
                 @click="decide(item, 'confirm')"
               >

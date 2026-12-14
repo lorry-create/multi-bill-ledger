@@ -80,6 +80,47 @@ _TRANSFER_CUES = (
     "手机银行",
 )
 _REFUND_CUES = ("退款", "冲正", "退货", "返还", "退回", "撤销")
+_WALLET_ONLY_CUES = ("零钱", "零钱通", "余额宝", "账户余额")
+_BANK_BRAND_CUES = (
+    ("招商", "招行", "cmb"),
+    ("工商", "工行", "icbc"),
+    ("建设", "建行", "ccb"),
+    ("农业", "农行", "abc"),
+    ("中国银行", "中行", "boc"),
+    ("交通", "交行", "bcm"),
+    ("平安", "pingan"),
+    ("浦发", "spdb"),
+    ("中信", "citic"),
+    ("兴业", "cib"),
+    ("民生", "cmbc"),
+    ("广发", "cgb"),
+    ("光大", "ceb"),
+)
+_LAST4_RE = re.compile(r"(?:尾号|\(|（)(\d{4})(?:\)|）)?")
+
+
+def _extract_payment_channel(text: str) -> tuple[str, str | None, str | None]:
+    """从平台摘要/备注提取支付方式：(通道类型, 银行族名, 4位卡尾号)。"""
+    lower = (text or "").lower()
+    if not lower.strip():
+        return "unknown", None, None
+
+    bank_family: str | None = None
+    for aliases in _BANK_BRAND_CUES:
+        if any(alias in lower for alias in aliases):
+            bank_family = aliases[0]
+            break
+
+    last4_m = _LAST4_RE.search(text or "")
+    last4 = last4_m.group(1) if last4_m else None
+
+    if bank_family or last4 or "信用卡" in lower or "储蓄卡" in lower or "借记卡" in lower:
+        return "bank_card", bank_family, last4
+
+    if any(cue in lower for cue in _WALLET_ONLY_CUES) and "银行" not in lower and "卡" not in lower:
+        return "wallet_only", None, None
+
+    return "unknown", None, None
 
 _TOKEN_RE = re.compile(r"[\u4e00-\u9fff]{2,}|[a-z0-9]{3,}", re.IGNORECASE)
 _STOP_TOKENS = {
@@ -263,11 +304,29 @@ def _evaluate_pair(a: TxnView, b: TxnView) -> ReconciliationCandidate | None:
     ):
         plat, bank = (a, b) if a.source in _PLATFORM_SOURCES else (b, a)
         if plat.flow_type == "expense" and bank.flow_type == "expense":
+            plat_text = _combined_text(plat)
+            bank_text = _combined_text(bank)
+            ch_kind, plat_bank_fam, plat_last4 = _extract_payment_channel(plat_text)
+            if ch_kind == "wallet_only":
+                return None
+
+            _, bank_acct_fam, bank_acct_last4 = _extract_payment_channel(bank_text)
+            if plat_last4 and bank_acct_last4 and plat_last4 != bank_acct_last4:
+                return None
+            if plat_bank_fam and bank_acct_fam and plat_bank_fam != bank_acct_fam:
+                return None
+
+            channel_matched = bool(
+                (plat_last4 and bank_acct_last4 and plat_last4 == bank_acct_last4)
+                or (plat_bank_fam and bank_acct_fam and plat_bank_fam == bank_acct_fam)
+            )
             ok, time_desc, delta_min = _time_relation(
-                plat, bank, max_dt_minutes=120, max_date_days=2
+                plat,
+                bank,
+                max_dt_minutes=48 * 60 if (channel_matched or bank.account_type == "credit") else 120,
+                max_date_days=3 if (channel_matched or bank.account_type == "credit") else 2,
             )
             if ok:
-                bank_text = _combined_text(bank)
                 channel_cues = (
                     _WECHAT_CHANNEL_CUES if plat.source == "wechat" else _ALIPAY_CHANNEL_CUES
                 )
@@ -275,9 +334,16 @@ def _evaluate_pair(a: TxnView, b: TxnView) -> ReconciliationCandidate | None:
                 generic_hits = _has_any(bank_text, _GENERIC_PAY_CHANNEL_CUES)
                 shared = _shared_merchant_tokens(plat, bank)
 
-                # 若两条都是精确时间且相差 >30 分钟，且既无通道线索也无商户重合，不误召回
+                # 若两条都是精确时间且相差 >30 分钟，且既无通道线索、也无银行卡/尾号匹配、也无商户重合，不误召回
                 both_dt = plat.time_precision == "datetime" and bank.time_precision == "datetime"
-                if both_dt and delta_min > 30 and not ch_hits and not generic_hits and not shared:
+                if (
+                    both_dt
+                    and delta_min > 30
+                    and not ch_hits
+                    and not generic_hits
+                    and not shared
+                    and not channel_matched
+                ):
                     return None
 
                 signals = ["同金额精确匹配", time_desc]
@@ -297,11 +363,16 @@ def _evaluate_pair(a: TxnView, b: TxnView) -> ReconciliationCandidate | None:
                     score += 7
                     signals.append(f"银行摘要命中快捷/清算特征：{generic_hits[0]}")
 
+                if channel_matched:
+                    score += 12
+                    card_hint = f"{plat_bank_fam or ''}{'(' + plat_last4 + ')' if plat_last4 else ''}"
+                    signals.append(f"平台支付方式命中同一银行卡：{card_hint}")
+
                 if shared:
                     score += 10
                     signals.append(f"商户名称重合：{shared[0]}")
 
-                score = min(98, score)
+                score = min(99, score)
                 plat_label = "微信支付" if plat.source == "wechat" else "支付宝"
                 bank_name = bank.account_label or "银行卡"
                 reason = (
@@ -321,7 +392,7 @@ def _evaluate_pair(a: TxnView, b: TxnView) -> ReconciliationCandidate | None:
 
     # ---- R3：内部转账 / 零钱充值提现 / 信用卡还款 ----
     opposite_flows = {a.flow_type, b.flow_type} == {"expense", "income"}
-    has_transfer_flow = "transfer" in (a.flow_type, b.flow_type)
+    has_transfer_flow = "transfer" in (a.flow_type, b.flow_type) or "repayment" in (a.flow_type, b.flow_type)
     if opposite_flows or has_transfer_flow:
         ok, time_desc, delta_min = _time_relation(
             a, b, max_dt_minutes=24 * 60, max_date_days=2
@@ -414,9 +485,23 @@ def find_reconciliation_candidates(
                     seen_pairs.add(pk)
                     candidates.append(cand)
 
-    candidates.sort(key=lambda c: (-c.confidence, c.primary.occurred_at_str), reverse=False)
-    candidates.sort(key=lambda c: c.confidence, reverse=True)
-    return candidates
+    candidates.sort(
+        key=lambda c: (
+            -c.confidence,
+            abs((c.primary.occurred_at - c.secondary.occurred_at).total_seconds()),
+            c.primary.occurred_at_str,
+        )
+    )
+    # 1 对 1 最优贪心匹配：同一笔交易不重复挂入多组交叉候选，防止交叉确认冲突
+    chosen: list[ReconciliationCandidate] = []
+    used_txn_ids: set[str] = set()
+    for cand in candidates:
+        if cand.primary.id in used_txn_ids or cand.secondary.id in used_txn_ids:
+            continue
+        used_txn_ids.add(cand.primary.id)
+        used_txn_ids.add(cand.secondary.id)
+        chosen.append(cand)
+    return chosen
 
 
 # ------------------------------------------------------------------ DeepSeek 语义复核

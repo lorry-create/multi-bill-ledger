@@ -12,6 +12,7 @@ import {
   ChevronDown,
 } from "@lucide/vue";
 import { api, isDemo } from "../api";
+import { listReconciliations } from "../api/reconciliation";
 import type {
   BudgetStatus,
   Category,
@@ -29,6 +30,7 @@ import { notify } from "../motion";
 
 const router = useRouter();
 const route = useRoute();
+const dedupStats = ref<{ count: number; savedFen: number } | null>(null);
 const currentMonth = new Date()
   .toLocaleDateString("sv-SE", { timeZone: "Asia/Shanghai" })
   .slice(0, 7);
@@ -418,7 +420,13 @@ async function load() {
     const totals = new Map<string, IncomePart>();
     while (nextReport.totals.income_fen > 0) {
       const result = await api.listTransactions({
-        query: { ...dates, flow_type: "income", page, page_size: 100 },
+        query: {
+          ...dates,
+          flow_type: "income",
+          exclude_reconciled: true,
+          page,
+          page_size: 100,
+        },
       });
       if (request !== reportRequest) return;
       for (const item of result.items) {
@@ -437,6 +445,18 @@ async function load() {
     report.value = nextReport;
     incomeParts.value = [...totals.values()]
       .sort((a, b) => b.amount_fen - a.amount_fen);
+    void listReconciliations({ status: "confirmed", month: month.value })
+      .then((res) => {
+        if (request !== reportRequest) return;
+        let saved = 0;
+        for (const item of res.items) {
+          saved += item.primary_txn.amount_fen * (item.excluded_txn_ids.length || 1);
+        }
+        dedupStats.value = { count: res.items.length, savedFen: saved };
+      })
+      .catch(() => {
+        if (request === reportRequest) dedupStats.value = null;
+      });
   } catch (e) {
     if (request === reportRequest) {
       report.value = null;
@@ -527,6 +547,7 @@ function goCategory(category: Category, flow_type?: "income" | "expense") {
       flow_type,
       date_from: `${month.value}-01`,
       date_to: `${month.value}-${last}`,
+      exclude_reconciled: "true",
     },
   });
 }
@@ -581,6 +602,17 @@ function goCategory(category: Category, flow_type?: "income" | "expense") {
     <div v-if="loading" class="empty-state" role="status">正在读取月报…</div>
     <template v-else-if="report">
       <MonthlyReminderBanner v-if="!isDemo" :month="month" />
+      <div
+        v-if="dedupStats && dedupStats.count > 0"
+        style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding:10px 14px;margin-bottom:14px;border-radius:10px;border:1px solid #bbf7d0;background:#f0fdf4;color:#166534;font-size:13px;"
+        role="status"
+      >
+        <span>
+          跨源去重已生效：本月已剔除 <strong>{{ dedupStats.count }}</strong> 组跨来源重复/互转，避免重复计账
+          <strong>{{ yuan(dedupStats.savedFen) }}</strong>
+        </span>
+        <RouterLink to="/reconciliation" style="color:#15803d;font-weight:600;">查看对账明细 →</RouterLink>
+      </div>
       <div v-if="!confirmedActivity" class="statement-empty">
         <div>
           <h2>本月还没有已确认的账单</h2>

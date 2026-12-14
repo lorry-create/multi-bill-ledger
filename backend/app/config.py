@@ -127,6 +127,18 @@ class Settings:
     # PDF 字体路径留空表示按内置候选列表自动搜索（见 app/services/exporting.py）
     export_max_rows: int
     pdf_font_path: str
+    # 官方账单 JSON API 直连（Phase 2：支付宝开放平台 / Plaid Open Banking / Stripe REST）
+    alipay_openapi_app_id: str = ""
+    alipay_openapi_private_key: str = ""
+    alipay_openapi_gateway: str = "https://openapi-sandbox.dl.alipaydev.com/gateway.do"
+    plaid_client_id: str = ""
+    plaid_secret: str = ""
+    plaid_env: str = "sandbox"
+    stripe_secret_key: str = ""
+    stripe_api_base: str = "https://api.stripe.com"
+    fx_usd_to_cny: float = 7.20
+    # 单进程公网托管前端静态资源（SERVE_WEB_DIST=1 时由 FastAPI 托管 web/dist）
+    serve_web_dist: bool = False
 
     @property
     def is_production(self) -> bool:
@@ -227,4 +239,17 @@ def load_settings() -> Settings:
         # 留空则由 exporting._find_cjk_font() 按候选列表找；容器里显式指到
         # /usr/share/fonts/truetype/wqy/wqy-zenhei.ttc（TrueType 轮廓，reportlab 能嵌入）
         pdf_font_path=_env("PDF_FONT_PATH", ""),
+        alipay_openapi_app_id=_env("ALIPAY_OPENAPI_APP_ID", ""),
+        alipay_openapi_private_key=_env("ALIPAY_OPENAPI_PRIVATE_KEY", ""),
+        alipay_openapi_gateway=_env(
+            "ALIPAY_OPENAPI_GATEWAY",
+            "https://openapi-sandbox.dl.alipaydev.com/gateway.do",
+        ),
+        plaid_client_id=_env("PLAID_CLIENT_ID", ""),
+        plaid_secret=_env("PLAID_SECRET", ""),
+        plaid_env=_env("PLAID_ENV", "sandbox").lower() or "sandbox",
+        stripe_secret_key=_env("STRIPE_SECRET_KEY", ""),
+        stripe_api_base=_env("STRIPE_API_BASE", "https://api.stripe.com"),
+        fx_usd_to_cny=max(0.01, _env_float("FX_USD_TO_CNY", 7.20)),
+        serve_web_dist=_env_bool("SERVE_WEB_DIST", False),
     )

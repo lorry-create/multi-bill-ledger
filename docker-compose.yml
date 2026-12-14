@@ -3,7 +3,9 @@
 # 用法：
 #   cp .env.example .env        # 填 POSTGRES_PASSWORD、SESSION_SECRET、DATA_ENCRYPTION_KEY
 #   docker compose up -d --build
-#   docker compose exec api python -m app.seed_demo --username demo_a --password 你的密码
+#   # 访问 http://localhost:8080 （或配置的公网域名）
+#   # 若未在 .env 配 DEMO_SEED_USERNAME/PASSWORD，也可手动导入演示账号：
+#   docker compose exec api python -m app.seed_demo --username demo_a --password 你的密码 --if-missing
 #
 # 说明：
 # - 数据库用命名卷 pgdata，容器重建不丢数据；备份恢复见 docs/16。
@@ -45,6 +47,9 @@ services:
       - "${APP_PORT_HOST:-8000}:8000"
     command: >
       sh -c "python -m app.migrate &&
+             if [ -n \"$$DEMO_SEED_USERNAME\" ] && [ -n \"$$DEMO_SEED_PASSWORD\" ]; then
+               python -m app.seed_demo --username \"$$DEMO_SEED_USERNAME\" --password \"$$DEMO_SEED_PASSWORD\" --if-missing;
+             fi &&
              uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips='*'"
     healthcheck:
       test:
@@ -56,6 +61,18 @@ services:
       timeout: 5s
       retries: 3
       start_period: 20s
+    networks: [ledger]
+
+  web:
+    build:
+      context: .
+      dockerfile: web/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "${WEB_PORT_HOST:-8080}:80"
     networks: [ledger]
 
 volumes:
