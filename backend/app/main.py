@@ -17,10 +17,12 @@ from __future__ import annotations
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
-from .config import Settings, load_settings
+from .config import REPO_ROOT, Settings, load_settings
 from .contracts import CONTRACT_VERSION
 from .db import build_engine, build_session_factory
 from .errors import register_error_handlers
@@ -28,6 +30,7 @@ from .intelligence.factory import build_intelligence
 from .middleware import ContractVersionMiddleware, OpsMetrics
 from .routers import (
     accounts,
+    api_sync,
     auth,
     budgets,
     exports,
@@ -176,9 +179,43 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # 以下为 v2.0 扩展能力（T01–T05/T07），独立于 v0.2.0 赛题核心 OpenAPI 契约（contracts/openapi.json）
     app.include_router(sync.router, include_in_schema=False)
     app.include_router(mail_sync.router, include_in_schema=False)
+    app.include_router(api_sync.router, include_in_schema=False)
     app.include_router(accounts.router, include_in_schema=False)
     app.include_router(reconciliation.router, include_in_schema=False)
     app.include_router(reminders.router, include_in_schema=False)
+
+    # 可选单端口前端静态托管（SERVE_WEB_DIST=1 且 web/dist 已构建时启用，用于轻量公网/PaaS 预览）
+    dist_dir = (REPO_ROOT / "web" / "dist").resolve()
+    index_html = dist_dir / "index.html"
+    if settings.serve_web_dist and index_html.is_file():
+        assets_dir = dist_dir / "assets"
+        if assets_dir.is_dir():
+            app.mount(
+                "/assets",
+                StaticFiles(directory=str(assets_dir)),
+                name="web-assets",
+            )
+
+        @app.get("/{full_path:path}", include_in_schema=False)
+        def serve_spa(full_path: str):
+            clean = (full_path or "").lstrip("/")
+            if clean == "api" or clean.startswith("api/") or clean in {
+                "health",
+                "ready",
+                "openapi.json",
+                "docs",
+                "redoc",
+            } or clean.startswith("ops/"):
+                raise HTTPException(status_code=404, detail="Not Found")
+            if clean:
+                candidate = (dist_dir / clean).resolve()
+                try:
+                    candidate.relative_to(dist_dir)
+                except ValueError:
+                    raise HTTPException(status_code=404, detail="Not Found")
+                if candidate.is_file():
+                    return FileResponse(str(candidate))
+            return FileResponse(str(index_html))
 
     # 后端的 /openapi.json 是"已实现部分"的自描述，得和权威契约对得上
     _original_openapi = app.openapi

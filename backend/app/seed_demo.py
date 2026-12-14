@@ -111,6 +111,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--fixtures", type=Path, default=DEFAULT_FIXTURES)
     parser.add_argument("--reset", action="store_true", help="先清空该用户的业务数据")
     parser.add_argument("--yes", action="store_true", help="配合 --reset 确认执行")
+    parser.add_argument(
+        "--if-missing",
+        action="store_true",
+        help="若目标用户已存在则直接跳过且不修改密码或业务数据（适合容器启动幂等脚本）",
+    )
     args = parser.parse_args(argv)
 
     if args.reset and not args.yes:
@@ -129,6 +134,13 @@ def main(argv: list[str] | None = None) -> int:
     failure = False
 
     with session_scope(factory) as db:
+        if args.if_missing:
+            existing = db.scalar(
+                select(models.User.id).where(models.User.username == args.username)
+            )
+            if existing is not None:
+                print(f"[跳过] 演示账号已存在：{args.username}")
+                return 0
         user = _get_or_create_user(db, args.username, args.password)
         if args.reset:
             _reset_user_data(db, user.id)

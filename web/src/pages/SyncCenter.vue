@@ -44,6 +44,7 @@ import PlatformLogo from "../components/PlatformLogo.vue";
 import MonthlyReminderBanner from "../components/MonthlyReminderBanner.vue";
 import MailSyncPanel from "../components/MailSyncPanel.vue";
 import BrowserWatchPanel from "../components/BrowserWatchPanel.vue";
+import OfficialApiSyncPanel from "../components/OfficialApiSyncPanel.vue";
 import { sources } from "../format";
 import { notify } from "../motion";
 import { errorText, withCsrfRetry } from "../session";
@@ -593,6 +594,9 @@ async function handleStopLocalAgent() {
           <pre>{{ localAgent.log_tail.join("\n") }}</pre>
         </div>
       </details>
+
+      <!-- 官方账单 JSON API 直连（公网在线部署立即可用） -->
+      <OfficialApiSyncPanel @synced="loadAll(true)" />
 
       <!-- T02: 导入历史与恢复 -->
       <section v-reveal class="history-section" aria-label="同步与导入历史">

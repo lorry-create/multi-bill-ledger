@@ -400,6 +400,34 @@ class MailSyncConfig(Base):
     )
 
 
+class ApiBillConnection(Base):
+    """官方账单 JSON API 直连配置与增量游标（支付宝开放平台 / Plaid / Stripe）。"""
+
+    __tablename__ = "api_bill_connections"
+    __table_args__ = (
+        UniqueConstraint("user_id", "provider", name="uq_api_bill_user_provider"),
+        Index("ix_api_bill_user", "user_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    provider: Mapped[str] = mapped_column(String(32), nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    gateway_url: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    encrypted_credentials: Mapped[str] = mapped_column(Text, nullable=False)
+    last_cursor: Mapped[str | None] = mapped_column(Text, nullable=True)
+    last_trace_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    last_synced_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
 class SchemaMigration(Base):
     """已执行的建表版本。运维表，不含用户数据。"""
 
