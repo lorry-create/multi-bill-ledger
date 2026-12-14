@@ -125,6 +125,14 @@ const pasteToken = ref("");
 const bindingLocalAgent = ref(false);
 const installingDeps = ref(false);
 const stoppingLocalAgent = ref(false);
+const waitingForAgent = computed(() => localAgent.value?.running && !agentOnline.value);
+const agentLabel = computed(() => {
+  if (agentOnline.value) return "桌面助手在线";
+  if (waitingForAgent.value) return "助手已启动，等待连接";
+  if (bindingLocalAgent.value) return "桌面助手启动中";
+  if (loading.value) return "正在检查桌面助手";
+  return localAgent.value?.available ? "桌面助手未启动" : "桌面助手未连接";
+});
 
 let pollTimer: number | undefined;
 let disposed = false;
@@ -154,7 +162,7 @@ function schedulePolling() {
     window.clearTimeout(pollTimer);
     pollTimer = undefined;
   }
-  const interval = hasActiveRun.value ? 3000 : 15000;
+  const interval = waitingForAgent.value || hasActiveRun.value ? 3000 : 15000;
   pollTimer = window.setTimeout(() => {
     void loadAll(true);
   }, interval);
@@ -346,10 +354,6 @@ async function handleBindLocalAgent(options: {
     localAgent.value = res;
     pasteToken.value = "";
     notify(res.message || "本机桌面助手已自动绑定并启动，几秒后将显示在线");
-    // 2 秒后刷新心跳状态，让顶部徽章立刻变绿
-    window.setTimeout(() => {
-      void loadAll(true);
-    }, 2000);
     await loadAll(true);
   } catch (e) {
     const msg = errorText(e);
@@ -404,7 +408,7 @@ async function handleStopLocalAgent() {
         <span class="agent-pill" :class="{ online: agentOnline }">
           <Wifi v-if="agentOnline" :size="15" />
           <WifiOff v-else :size="15" />
-          <span>{{ agentOnline ? "桌面助手在线" : "桌面助手未启动" }}</span>
+          <span role="status">{{ agentLabel }}</span>
           <small v-if="agentLastSeenAt">· {{ formatDateTime(agentLastSeenAt) }}</small>
         </span>
         <button
@@ -489,7 +493,7 @@ async function handleStopLocalAgent() {
               </div>
             </div>
             <span class="status-chip" :class="item.agent_status">
-              {{ connectorStatusLabels[item.agent_status] }}
+              {{ waitingForAgent ? "等待助手连接" : connectorStatusLabels[item.agent_status] }}
             </span>
           </div>
 
@@ -518,7 +522,7 @@ async function handleStopLocalAgent() {
               type="button"
               class="primary-btn trigger-btn"
               :disabled="!item.enabled || !agentOnline || triggering === item.source"
-              :title="!agentOnline ? '请先点击右上角「一键启动自动采集助手」' : ''"
+              :title="agentOnline ? '' : agentLabel"
               @click="triggerSync(item.source)"
             >
               <LoaderCircle
@@ -579,12 +583,16 @@ async function handleStopLocalAgent() {
 
       <div v-if="!agentOnline" class="helper-banner">
         <ShieldCheck :size="18" />
-        <div>
+        <div v-if="waitingForAgent">
+          <strong>桌面助手已启动，正在等待后端收到心跳</strong>
+          <p>连接后会自动更新微信和支付宝的状态。若长时间没有连接，请展开下方运行日志，检查后端地址和代理设置。</p>
+        </div>
+        <div v-else>
           <strong>
             {{
               (localAgent?.missing_deps?.length ?? 0) > 0
                 ? `检测到缺少 ${localAgent?.missing_deps?.length} 个桌面采集依赖（${localAgent?.missing_deps?.join("、")}）`
-                : "桌面自动采集助手尚未启动"
+                : agentLabel
             }}
           </strong>
           <p v-if="localAgent?.available">
