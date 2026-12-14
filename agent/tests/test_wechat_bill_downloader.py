@@ -417,7 +417,9 @@ class WeChatBillDownloaderTest(unittest.TestCase):
         from app.config import load_settings  # noqa: PLC0415
         from app.db import Base  # noqa: PLC0415
         from app.intelligence.fallback import FallbackIntelligence  # noqa: PLC0415
-        from app.main import create_app  # noqa: PLC0415
+        # 本机助手服务在导入时确定进程号文件，退出时会清理它。测试不能碰开发环境的助手。
+        with patch("app.config.LOCAL_DATA_DIR", tmp_db.parent):
+            from app.main import create_app  # noqa: PLC0415
         from app.security import hash_password  # noqa: PLC0415
         from app.services.worker import ImportWorker  # noqa: PLC0415
 
