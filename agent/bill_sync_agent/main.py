@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
+import os
 import logging
 import sys
-import threading
 
 from .api_client import SyncApiClient
 from .collectors.wechat_pc_uia import WeChatPcUiaCollector
 from .config import load_config, save_backend_url
 from .credentials import load_token, save_token
+from .parent_guard import start_parent_guard
 from .scheduler import SyncEngine
 from .tray import run_tray
 
@@ -54,7 +56,32 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="自动操作本机 PC 微信点击「微信支付 → 账单流水文件 → 查看详情 → 保存」并上传归账",
     )
+    parser.add_argument("--requested-only", action="store_true", help="只处理网页版发起的任务，不监控目录或执行定时同步")
+    parser.add_argument("--check-direct", action="store_true", help="仅检查桌面依赖，不打开客户端、不读取个人资料")
     args = parser.parse_args(argv)
+
+    if args.check_direct:
+        from .desktop import browser_ready, windows_desktop_ready
+
+        # 这里只检测组件并运行合成图像，不枚举窗口、不截屏、不碰凭据。
+        missing = [name for name in ("playwright", "uiautomation", "comtypes", "PIL",
+                                     "rapidocr_onnxruntime", "pyzipper")
+                   if importlib.util.find_spec(name) is None]
+        print(f"DIRECT CHECK desktop_ready={windows_desktop_ready()} "
+              f"browser_ready={browser_ready()} missing={missing}")
+        if missing:
+            return 1
+        if sys.platform == "win32":
+            from .wechat_supervisor import check_wechat_native
+
+            failure = check_wechat_native()
+            if failure:
+                print(f"WECHAT NATIVE CHECK FAILED: {failure}", file=sys.stderr)
+                return 1
+            print("WECHAT NATIVE CHECK OK: UIA COM, RapidOCR synthetic image, parent pipe EOF")
+        return 0
+    if args.requested_only and not args.daemon:
+        parser.error("--requested-only 需要 --daemon")
 
     if args.test_wechat_uia:
         collector = WeChatPcUiaCollector()
@@ -80,7 +107,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     config = load_config(backend_url=args.backend_url)
-    token = load_token()
+    # 网页托管进程不碰系统凭据；令牌不传给 Playwright 浏览器子进程。
+    token = os.environ.pop("MBL_SYNC_TOKEN", None) if args.requested_only else load_token()
     if not token:
         print(
             "[ERROR] 未找到同步令牌。请先在网页端生成令牌后运行：\n"
@@ -90,7 +118,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     client = SyncApiClient(config.backend_url, token)
-    engine = SyncEngine(config, client)
+    engine = SyncEngine(config, client, requested_only=args.requested_only)
     try:
         if args.scan_inbox_now:
             count = engine._inbox.scan_once()
@@ -110,6 +138,9 @@ def main(argv: list[str] | None = None) -> int:
             return 0 if res.get("status") in {"completed", "needs_review"} else 1
 
         if args.daemon:
+            if args.requested_only:
+                # Web 后端持有管道写端；终端意外关闭时也不留下孤立进程。
+                start_parent_guard(engine.fatal_stop_event.set)
             engine.start()
             try:
                 engine.fatal_stop_event.wait()

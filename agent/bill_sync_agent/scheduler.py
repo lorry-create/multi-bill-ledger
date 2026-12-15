@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import logging
+import tempfile
 import threading
+from contextlib import nullcontext
+
+from httpx import HTTPError
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +19,7 @@ from .collectors.wechat_pc_uia import WeChatPcUiaCollector, discover_wechat_file
 from .config import AgentConfig
 from .notifier import notify
 from .utils.fingerprint import LocalFingerprintStore
+from .wechat_supervisor import UPLOAD, collect_wechat_bounded
 
 logger = logging.getLogger("bill_sync_agent.scheduler")
 
@@ -22,7 +27,8 @@ logger = logging.getLogger("bill_sync_agent.scheduler")
 class SyncEngine:
     """核心同步运行时，既可供托盘模式后台运行，也可供 CLI 单次触发。"""
 
-    def __init__(self, config: AgentConfig, api_client: SyncApiClient) -> None:
+    def __init__(self, config: AgentConfig, api_client: SyncApiClient, *, requested_only: bool = False) -> None:
+        self._requested_only = requested_only
         self._config = config
         self._api = api_client
         self._store = LocalFingerprintStore(config.cache_db_path)
@@ -34,12 +40,14 @@ class SyncEngine:
         self._wechat = WeChatPcUiaCollector()
         self._wechat_downloader = WeChatBillFileDownloader(
             download_dir=config.download_dir,
+            system_downloads_dir=config.download_dir if requested_only else None,
         )
         shared_dirs: list[Path] = []
-        downloads_dir = Path.home() / "Downloads"
-        if downloads_dir.is_dir():
-            shared_dirs.append(downloads_dir)
-        shared_dirs.extend(discover_wechat_file_dirs())
+        if not requested_only:
+            downloads_dir = Path.home() / "Downloads"
+            if downloads_dir.is_dir():
+                shared_dirs.append(downloads_dir)
+            shared_dirs.extend(discover_wechat_file_dirs())
         self._inbox = InboxWatcher(
             config.inbox_dir,
             self._store,
@@ -51,6 +59,7 @@ class SyncEngine:
         self._sync_lock = threading.Lock()
         self._scheduler = None
         self._hb_thread: threading.Thread | None = None
+        self._active_task: threading.Thread | None = None
 
     # ---------------------------------------------------------------- 单次同步动作
 
@@ -107,33 +116,42 @@ class SyncEngine:
         auto_confirm: bool | None = None,
     ) -> dict[str, Any]:
         """优先执行 PC 微信「账单流水文件 → 查看详情 → 自动另存为 → 上传入账」全自动流程。"""
-        with self._sync_lock:
+        isolated = self._requested_only and target_month is not None
+        with self._sync_lock, (
+            tempfile.TemporaryDirectory(prefix="wechat-run-", dir=self._config.download_dir)
+            if isolated else nullcontext()
+        ) as folder:
             def _on_status(msg: str) -> None:
                 logger.info(msg)
                 if run_id:
                     try:
                         self._api.update_run(run_id, status="running", message=msg)
-                    except SyncApiError:
-                        pass
+                    except (SyncApiError, HTTPError):
+                        # A brief loopback outage cannot remove the local hard deadline.
+                        logger.warning("无法回报微信采集进度")
 
-            dl = self._wechat_downloader.download_latest_bill(
-                target_month=target_month, on_status=_on_status
-            )
+            if isolated:
+                dl = collect_wechat_bounded(
+                    target_month, Path(folder), status=_on_status, cancelled=self._stop.is_set,
+                )
+            else:
+                dl = self._wechat_downloader.download_latest_bill(
+                    target_month=target_month, on_status=_on_status,
+                )
             if dl.files:
+                if isolated:
+                    _on_status(UPLOAD)
                 last_resp: dict[str, Any] = {}
                 for bill_path in dl.files:
                     try:
                         resp = self._api.ingest_file(
-                            source="wechat",
-                            file_path=bill_path,
-                            target_month=target_month,
-                            run_id=run_id,
-                            auto_confirm=auto_confirm,
+                            source="wechat", file_path=bill_path, target_month=target_month,
+                            run_id=run_id, auto_confirm=auto_confirm,
                         )
                     except SyncApiError as exc:
                         return {"status": "failed", "error_code": exc.code, "message": exc.message}
                     last_resp = self._api.wait_for_run(resp["run_id"], timeout=60.0)
-                    self._notify_run_result("微信支付", bill_path.name, last_resp)
+                    self._notify_run_result("微信支付", target_month or "账单", last_resp)
                 return last_resp
             return {
                 "status": "failed",
@@ -255,17 +273,20 @@ class SyncEngine:
 
     def start(self) -> None:
         self._stop.clear()
-        self._inbox.start()
+        if not self._requested_only:
+            self._inbox.start()
         self._hb_thread = threading.Thread(
             target=self._heartbeat_loop, name="sync-heartbeat", daemon=True
         )
         self._hb_thread.start()
-        self._start_scheduler()
+        if not self._requested_only:
+            self._start_scheduler()
         logger.info("自动同步引擎已启动 backend=%s inbox=%s", self._config.backend_url, self._config.inbox_dir)
 
     def stop(self) -> None:
         self._stop.set()
-        self._inbox.stop()
+        if not self._requested_only:
+            self._inbox.stop()
         if self._scheduler is not None:
             try:
                 self._scheduler.shutdown(wait=False)
@@ -275,6 +296,9 @@ class SyncEngine:
         if self._hb_thread is not None:
             self._hb_thread.join(timeout=3)
             self._hb_thread = None
+        if self._active_task is not None:
+            self._active_task.join(timeout=4)
+            self._active_task = None
 
     def _start_scheduler(self) -> None:
         try:
@@ -307,34 +331,23 @@ class SyncEngine:
     def _heartbeat_loop(self) -> None:
         while not self._stop.is_set():
             try:
-                wx_status = self._wechat.check_online()
-                hb = self._api.heartbeat(
-                    connector_statuses={"alipay": "online", "wechat": wx_status}
-                )
-                for task in hb.get("pending_runs", []):
-                    src = task["source"]
-                    try:
-                        if src == "alipay":
-                            self.run_alipay_sync(
-                                target_month=task.get("target_month"),
-                                run_id=task["run_id"],
-                                auto_confirm=task.get("auto_confirm"),
-                            )
-                        elif src == "wechat":
-                            self.run_wechat_sync(
-                                target_month=task.get("target_month"),
-                                run_id=task["run_id"],
-                                auto_confirm=task.get("auto_confirm"),
-                                trigger_type="manual",
-                            )
-                    except Exception as exc:
-                        logger.warning("%s 同步任务异常：%s", src, type(exc).__name__)
-                        run = self._api.get_run(task["run_id"])
-                        if not run.get("import_batch_id") and run.get("status") in {"running", "waiting_login"}:
-                            self._api.update_run(
-                                task["run_id"], status="failed", error_code="AGENT_SYNC_FAILED",
-                                message=f"桌面助手处理异常（{type(exc).__name__}），可重试。",
-                            )
+                # 只为用户点选的平台打开窗口。心跳不等同于平台已登录。
+                statuses = {} if self._requested_only else {
+                    "alipay": "online", "wechat": self._wechat.check_online()
+                }
+                if self._requested_only:
+                    busy = self._active_task is not None and self._active_task.is_alive()
+                    hb = self._api.heartbeat(connector_statuses=statuses, claim_limit=int(not busy))
+                else:
+                    hb = self._api.heartbeat(connector_statuses=statuses)
+                tasks = hb.get("pending_runs", [])
+                if self._requested_only and tasks:
+                    self._active_task = threading.Thread(
+                        target=self._run_pending_tasks, args=(tasks,), name="sync-requested-job", daemon=True,
+                    )
+                    self._active_task.start()
+                else:
+                    self._run_pending_tasks(tasks)
             except SyncApiError as exc:
                 logger.warning("同步心跳返回错误：%s", exc)
                 if exc.status_code == 401 or exc.code in {
@@ -349,3 +362,27 @@ class SyncEngine:
             except Exception as exc:
                 logger.debug("无法连接后端或心跳异常：%s", exc)
             self._stop.wait(self._config.heartbeat_interval_seconds)
+
+    def _run_pending_tasks(self, tasks: list[dict[str, Any]]) -> None:
+        for task in tasks:
+            job_id, src = task["run_id"], task["source"]
+            try:
+                if src == "alipay":
+                    self.run_alipay_sync(
+                        target_month=task.get("target_month"), run_id=job_id, auto_confirm=task.get("auto_confirm"),
+                    )
+                elif src == "wechat":
+                    self.run_wechat_sync(
+                        target_month=task.get("target_month"), run_id=job_id, auto_confirm=task.get("auto_confirm"),
+                        trigger_type="manual",
+                    )
+            except Exception as exc:
+                logger.warning("%s 同步任务异常：%s", src, type(exc).__name__)
+                try:
+                    # Server refuses to overwrite an expired or already imported job.
+                    self._api.update_run(
+                        job_id, status="failed", error_code="AGENT_SYNC_FAILED",
+                        message="桌面助手处理异常，可重试。",
+                    )
+                except (SyncApiError, HTTPError):
+                    logger.warning("无法回报桌面助手终态")

@@ -151,7 +151,7 @@ class Settings:
 
 def _load_dotenv_if_local() -> None:
     """开发期自动加载 REPO_ROOT/.env 或 BACKEND_DIR/.env，不覆盖已显式设置的环境变量。"""
-    if (os.environ.get("APP_ENV") or "").strip().lower() == "test":
+    if (os.environ.get("APP_ENV") or "").strip().lower() in {"test", "portable"}:
         return
     for candidate in (BACKEND_DIR / ".env", REPO_ROOT / ".env"):
         if not candidate.is_file():

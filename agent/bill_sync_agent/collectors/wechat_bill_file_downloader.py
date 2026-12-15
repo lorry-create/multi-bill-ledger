@@ -28,6 +28,8 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Iterable
 
+from ..desktop import windows_desktop_ready
+from ..wechat_supervisor import INIT, OCR, WINDOW
 from .base import CollectResult
 
 logger = logging.getLogger("bill_sync_agent.wechat_bill_downloader")
@@ -332,24 +334,15 @@ def _snapshot_bill_files(directory: Path) -> dict[Path, float]:
 
 
 def _has_interactive_desktop() -> bool:
-    """检测当前进程是否运行在可访问桌面窗口的交互式 Windows 会话中。"""
-    try:
-        import ctypes  # noqa: PLC0415
+    return windows_desktop_ready()
 
-        user32 = ctypes.windll.user32
-        enum_proc = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
-        visible_count = [0]
 
-        def _cb(hwnd, _):  # noqa: ANN001
-            if user32.IsWindowVisible(hwnd) and user32.GetWindowTextLengthW(hwnd) > 0:
-                visible_count[0] += 1
-                return False
-            return True
+def _load_components():
+    import uiautomation as auto  # noqa: PLC0415
+    from PIL import ImageGrab  # noqa: PLC0415
+    from rapidocr_onnxruntime import RapidOCR  # noqa: PLC0415
 
-        user32.EnumWindows(enum_proc(_cb), 0)
-        return visible_count[0] > 0
-    except Exception:
-        return True
+    return auto, ImageGrab, RapidOCR
 
 
 class WeChatBillFileDownloader:
@@ -733,18 +726,8 @@ class WeChatBillFileDownloader:
         on_status: Callable[[str], None] | None = None,
     ) -> CollectResult:
         """执行完整自动下载：唤醒微信 -> 进入微信支付 -> 点查看详情 -> 自动另存为。"""
-        try:
-            import uiautomation as auto  # noqa: PLC0415
-            from PIL import ImageGrab  # noqa: PLC0415
-            from rapidocr_onnxruntime import RapidOCR  # noqa: PLC0415
-        except ImportError as exc:
-            return CollectResult(
-                source="wechat",
-                target_month=target_month,
-                error_code="WECHAT_AUTO_DEPS_MISSING",
-                error_message=f"缺少本机自动化依赖（uiautomation / Pillow / rapidocr-onnxruntime）：{exc}",
-            )
-
+        if on_status:
+            on_status(INIT)
         if not _has_interactive_desktop():
             return CollectResult(
                 source="wechat",
@@ -752,8 +735,17 @@ class WeChatBillFileDownloader:
                 error_code="NON_INTERACTIVE_SESSION",
                 error_message=(
                     "当前后端/助手运行在后台隔离会话中，无法读取桌面微信窗口。"
-                    "请在本机桌面运行 start_all.bat 启动服务（或点击微信「查看详情 → 保存」到下载目录，助手会在 3 秒内自动抓取导入）。"
+                    "请在已解锁的 Windows 桌面运行 start_all.bat，打开并登录电脑版微信后重试。"
                 ),
+            )
+        try:
+            auto, ImageGrab, RapidOCR = _load_components()
+        except ImportError:
+            return CollectResult(
+                source="wechat",
+                target_month=target_month,
+                error_code="WECHAT_AUTO_DEPS_MISSING",
+                error_message="微信采集依赖不完整，请重新运行 start_all.bat。",
             )
 
         try:
@@ -766,8 +758,10 @@ class WeChatBillFileDownloader:
         except Exception:
             pass
 
-        before_downloads = _snapshot_bill_files(self._system_downloads)
+        before_downloads = {} if target_month else _snapshot_bill_files(self._system_downloads)
 
+        if on_status:
+            on_status(WINDOW)
         with auto.UIAutomationInitializerInThread():
             win = self._find_wechat_window(auto)
             if win is None:
@@ -788,9 +782,11 @@ class WeChatBillFileDownloader:
                 )
 
             if on_status:
-                on_status("正在定位 PC 微信「微信支付」账单流水文件卡片…")
+                on_status(OCR)
 
             engine = RapidOCR()
+            if on_status:
+                on_status("正在定位 PC 微信「微信支付」账单流水文件卡片…")
 
             def capture(window, *, detached):
                 return self._capture_chat(window, ImageGrab, engine, detached=detached)
@@ -858,7 +854,7 @@ class WeChatBillFileDownloader:
                     error_message="已点击保存但未在目标目录检测到落盘的微信账单文件",
                 )
 
-            logger.info("已自动从 PC 微信下载账单文件：%s", saved_path)
+            logger.info("已自动从 PC 微信下载账单文件")
             return CollectResult(
                 source="wechat",
                 target_month=target_month,

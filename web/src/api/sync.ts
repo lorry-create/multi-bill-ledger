@@ -55,6 +55,7 @@ export interface SyncConnectorPatch {
 
 export interface SyncRunCreateInput {
   source: Source;
+  require_review?: boolean;
   target_month?: string | null;
 }
 
@@ -83,6 +84,8 @@ export interface SyncRunList {
 
 export interface LocalAgentStatus {
   available: boolean;
+  desktop_ready?: boolean | null;
+  browser_ready?: boolean | null;
   running: boolean;
   pid: number | null;
   token_prefix: string | null;
@@ -92,16 +95,33 @@ export interface LocalAgentStatus {
   message?: string | null;
 }
 
-async function syncRequest<T>(
-  method: "GET" | "POST" | "PATCH" | "DELETE",
-  path: string,
-  options: {
-    body?: unknown;
-    csrfToken?: string;
-    noContent?: boolean;
-    signal?: AbortSignal;
-  } = {},
-): Promise<T> {
+type SyncMethod = "GET" | "POST" | "PATCH" | "DELETE";
+interface SyncOptions {
+  body?: unknown;
+  csrfToken?: string;
+  noContent?: boolean;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+const SYNC_READ_TIMEOUT = 8000;
+
+async function syncRequest<T>(method: SyncMethod, path: string, options: SyncOptions = {}): Promise<T> {
+  const { signal, timeoutMs = method === "GET" ? SYNC_READ_TIMEOUT : undefined } = options;
+  if (!timeoutMs) return fetchSync<T>(method, path, options);
+  signal?.throwIfAborted();
+  const controller = new AbortController();
+  const cancel = () => controller.abort(signal?.reason);
+  const timeout = setTimeout(() => controller.abort(new DOMException("Sync request timed out", "TimeoutError")), timeoutMs);
+  signal?.addEventListener("abort", cancel, { once: true });
+  try {
+    return await fetchSync<T>(method, path, { ...options, signal: controller.signal });
+  } finally {
+    signal?.removeEventListener("abort", cancel);
+    clearTimeout(timeout);
+  }
+}
+
+async function fetchSync<T>(method: SyncMethod, path: string, options: SyncOptions): Promise<T> {
   const headers: Record<string, string> = {};
   if (options.csrfToken) headers["X-CSRF-Token"] = options.csrfToken;
   let body: BodyInit | undefined;
@@ -209,7 +229,7 @@ export async function ingestBrowserBill(
   csrfToken: string,
   signal: AbortSignal,
   options?: { filePassword?: string; accountId?: string },
-): Promise<{ run_id: string; batch_id: string }> {
+): Promise<{ run_id: string; batch_id: string; batch_status: string; run_status: SyncRunStatus; poll_url: string }> {
   const body = new FormData();
   body.set("source", source);
   body.set("file", file);
@@ -275,7 +295,7 @@ export async function revokeSyncToken(
   });
 }
 
-export async function listSyncConnectors(): Promise<SyncConnectorList> {
+export async function listSyncConnectors(signal?: AbortSignal): Promise<SyncConnectorList> {
   if (isDemo) {
     return {
       agent_online: true,
@@ -283,7 +303,7 @@ export async function listSyncConnectors(): Promise<SyncConnectorList> {
       items: demoState.connectors.map((c) => ({ ...c })),
     };
   }
-  return syncRequest<SyncConnectorList>("GET", "/api/sync/connectors");
+  return syncRequest<SyncConnectorList>("GET", "/api/sync/connectors", { signal });
 }
 
 export async function patchSyncConnector(
@@ -305,6 +325,7 @@ export async function patchSyncConnector(
 export async function createSyncRun(
   input: SyncRunCreateInput,
   csrfToken: string,
+  signal?: AbortSignal,
 ): Promise<SyncRunItem> {
   if (isDemo) {
     const run: SyncRunItem = {
@@ -330,11 +351,18 @@ export async function createSyncRun(
   return syncRequest<SyncRunItem>("POST", "/api/sync/runs", {
     body: input,
     csrfToken,
+    signal,
+    timeoutMs: 15000,
   });
+}
+
+export async function getSyncRun(id: string, signal?: AbortSignal): Promise<SyncRunItem> {
+  return syncRequest<SyncRunItem>("GET", `/api/sync/runs/${encodeURIComponent(id)}`, { signal });
 }
 
 export async function listSyncRuns(
   query: { source?: Source; status?: SyncRunStatus; limit?: number } = {},
+  signal?: AbortSignal,
 ): Promise<SyncRunList> {
   if (isDemo) {
     const items = demoState.runs.filter(
@@ -349,10 +377,10 @@ export async function listSyncRuns(
   if (query.status) params.set("status", query.status);
   if (query.limit) params.set("limit", String(query.limit));
   const qs = params.toString();
-  return syncRequest<SyncRunList>("GET", `/api/sync/runs${qs ? `?${qs}` : ""}`);
+  return syncRequest<SyncRunList>("GET", `/api/sync/runs${qs ? `?${qs}` : ""}`, { signal });
 }
 
-export async function getLocalAgentStatus(): Promise<LocalAgentStatus> {
+export async function getLocalAgentStatus(signal?: AbortSignal): Promise<LocalAgentStatus> {
   if (isDemo) {
     return {
       available: false,
@@ -364,17 +392,20 @@ export async function getLocalAgentStatus(): Promise<LocalAgentStatus> {
       log_tail: [],
     };
   }
-  return syncRequest<LocalAgentStatus>("GET", "/api/sync/local-agent/status");
+  return syncRequest<LocalAgentStatus>("GET", "/api/sync/local-agent/status", { signal });
 }
 
 export async function installLocalAgentDeps(
   csrfToken: string,
+  signal?: AbortSignal,
 ): Promise<LocalAgentStatus> {
   if (isDemo) {
     return getLocalAgentStatus();
   }
   return syncRequest<LocalAgentStatus>("POST", "/api/sync/local-agent/install-deps", {
     csrfToken,
+    signal,
+    timeoutMs: 310000,
   });
 }
 
@@ -385,10 +416,13 @@ export async function bindAndStartLocalAgent(
     token_name?: string;
   },
   csrfToken: string,
+  signal?: AbortSignal,
 ): Promise<LocalAgentStatus> {
   return syncRequest<LocalAgentStatus>("POST", "/api/sync/local-agent/bind", {
     body,
     csrfToken,
+    signal,
+    timeoutMs: 30000,
   });
 }
 

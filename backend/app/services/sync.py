@@ -512,6 +512,7 @@ def create_run(
         user_id=user_id,
         source=payload.source.value,
         trigger_type=SyncTriggerType.manual.value,
+        auto_confirm=not payload.require_review,
         target_month=payload.target_month,
         status=SyncRunStatus.queued.value,
         created_at=utcnow(),
@@ -596,11 +597,12 @@ def agent_heartbeat(
         select(models.SyncRun)
         .where(
             models.SyncRun.user_id == auth.user.id,
+            models.SyncRun.source.in_([source for source, connector in by_source.items() if connector.enabled]),
             models.SyncRun.status == SyncRunStatus.queued.value,
         )
         .order_by(models.SyncRun.created_at.asc())
-        .limit(10)
-    ).all()
+        .limit(payload.claim_limit)
+    ).all() if payload.claim_limit else []
 
     pending: list[AgentPendingRun] = []
     for run in queued_runs:
@@ -619,7 +621,7 @@ def agent_heartbeat(
                 run_id=run.id,
                 source=Source(run.source),
                 target_month=run.target_month,
-                auto_confirm=connector.auto_confirm,
+                auto_confirm=bool(run.auto_confirm and connector.auto_confirm),
             )
         )
 
@@ -1109,6 +1111,8 @@ def agent_ingest_file(
     now = utcnow()
     if bound_run is not None:
         run = bound_run
+        # 用户要求人工核对时，旧助手/连接器的开关也不能覆盖本次选择。
+        effective_auto_confirm = bool(run.auto_confirm and effective_auto_confirm)
         if run.import_batch_id is not None:
             raise ApiError("SYNC_RUN_ALREADY_BOUND", 409, "该同步任务已关联其他批次")
         _reserve_ingest_run(db, run, auth)
@@ -1247,6 +1251,8 @@ def agent_ingest_records(
 
     if bound_run is not None:
         run = bound_run
+        # 用户要求人工核对时，旧助手/连接器的开关也不能覆盖本次选择。
+        effective_auto_confirm = bool(run.auto_confirm and effective_auto_confirm)
         if run.import_batch_id is not None:
             raise ApiError("SYNC_RUN_ALREADY_BOUND", 409, "该同步任务已关联其他批次")
         _reserve_ingest_run(db, run, auth)

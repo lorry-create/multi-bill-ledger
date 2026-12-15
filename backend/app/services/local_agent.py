@@ -1,15 +1,10 @@
-"""网页端一键绑定并启停本机桌面助手（bill-sync-agent）服务。
-
-仅在本机开发/个人桌面部署模式启用（APP_ENV != production），云端生产环境默认禁用。
-用户无需再手动双击 .bat：在网页端生成令牌后直接粘贴/一键绑定，服务端校验令牌归属后，
-将令牌写入系统凭据管理器并以后台守护方式拉起本机 `bill-sync-agent --daemon`。
-"""
+"""网页只启动本机按需采集助手，不开启常驻目录监控、定时采集或写入凭据管理器。"""
 
 from __future__ import annotations
 
 import atexit
+import hashlib
 import importlib.util
-import logging
 import os
 import subprocess
 import sys
@@ -30,59 +25,50 @@ from ..errors import ApiError
 from ..security import token_fingerprint
 from . import sync as sync_service
 
-logger = logging.getLogger("app.services.local_agent")
-
 _AGENT_DIR = REPO_ROOT / "agent"
-_LOG_FILE = LOCAL_DATA_DIR / "local_agent.log"
-_PID_FILE = LOCAL_DATA_DIR / "local_agent.pid"
-_REQUIRED_AGENT_MODULES = ("httpx", "apscheduler", "watchdog", "playwright")
-_WINDOWS_AGENT_MODULES = ("uiautomation", "PIL", "rapidocr_onnxruntime")
+_MANIFEST = _AGENT_DIR / "requirements-direct.txt"
+_REQUIRED_AGENT_MODULES = ("httpx", "playwright", "pyzipper")
+_WINDOWS_AGENT_MODULES = ("uiautomation", "comtypes", "PIL", "rapidocr_onnxruntime")
 
 
 def _missing_agent_deps() -> list[str]:
-    """检查运行自动采集桌面助手所需的可选 Python 依赖是否已安装。"""
-    modules = list(_REQUIRED_AGENT_MODULES)
-    if os.name == "nt":
-        modules.extend(_WINDOWS_AGENT_MODULES)
+    modules = _REQUIRED_AGENT_MODULES + (_WINDOWS_AGENT_MODULES if os.name == "nt" else ())
     return [mod for mod in modules if importlib.util.find_spec(mod) is None]
 
 
-def _terminate_stale_pid_file(exclude_pid: int | None = None) -> None:
-    """清理上一次后端遗留的孤儿 bill_sync_agent 进程（仅当确认为同目录助手进程时终止）。"""
-    if not _PID_FILE.is_file():
-        return
-    try:
-        pid = int(_PID_FILE.read_text(encoding="utf-8").strip())
-    except Exception:
-        _PID_FILE.unlink(missing_ok=True)
-        return
-    if pid <= 0 or pid == exclude_pid:
-        return
-    try:
-        if os.name == "nt":
-            subprocess.run(
-                ["taskkill", "/PID", str(pid), "/F", "/T"],
-                capture_output=True,
-                timeout=5,
-                check=False,
-            )
-        else:
-            import signal  # noqa: PLC0415
+def _desktop_checks() -> tuple[bool, bool]:
+    # 非桌面部署不需要安装 agent 包。本机预检和采集器共用一份检查，不开启任何支付页面。
+    spec = importlib.util.spec_from_file_location(
+        "_ledger_desktop", _AGENT_DIR / "bill_sync_agent" / "desktop.py",
+    )
+    if spec is None or spec.loader is None:
+        return False, False
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.windows_desktop_ready(), module.browser_ready()
 
-            os.kill(pid, signal.SIGTERM)
-    except Exception:
-        pass
-    finally:
-        _PID_FILE.unlink(missing_ok=True)
+
+def _agent_env(user_id: str, backend_url: str, token: str) -> dict[str, str]:
+    # 只传 Windows 启动所需环境。数据库密钥、支付服务配置、其他账号的浏览器档案不共享。
+    allowed = {
+        "SYSTEMROOT", "WINDIR", "COMSPEC", "PATH", "PATHEXT", "TEMP", "TMP",
+        "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "HOMEDRIVE",
+        "HOMEPATH", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROCESSOR_ARCHITECTURE",
+        "PLAYWRIGHT_BROWSERS_PATH",
+    }
+    root = Path(os.environ.get("MBL_WEB_AGENT_ROOT") or LOCAL_DATA_DIR / "desktop")
+    folder = root / hashlib.sha256(user_id.encode()).hexdigest()[:24]
+    return {k: v for k, v in os.environ.items() if k.upper() in allowed} | {
+        "MBL_SYNC_TOKEN": token, "MBL_BACKEND_URL": backend_url, "MBL_WEB_URL": backend_url,
+        "MBL_AGENT_DATA_DIR": str(folder), "MBL_INBOX_DIR": str(folder / "inbox"),
+        "PYTHONUTF8": "1", "PYTHONNOUSERSITE": "1", "PYTHONUNBUFFERED": "1",
+    }
 
 
 class LocalAgentManager:
-    """进程内单例管理器，负责本机 bill-sync-agent 子进程生命周期。"""
-
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._proc: subprocess.Popen[bytes] | None = None
-        self._log_fh: Any = None
         self._owner_user_id: str | None = None
         self._token_prefix: str | None = None
         self._started_at: datetime | None = None
@@ -90,89 +76,59 @@ class LocalAgentManager:
     def _is_running_unlocked(self) -> bool:
         return self._proc is not None and self._proc.poll() is None
 
-    def _close_log_unlocked(self) -> None:
-        if self._log_fh is not None:
-            try:
-                self._log_fh.close()
-            except Exception:
-                pass
-            self._log_fh = None
-
     def _stop_unlocked(self) -> None:
-        if self._proc is not None and self._proc.poll() is None:
+        # 仅操作当前实例实际创建的子进程；不依赖可能已被系统复用的 PID 文件。
+        if self._proc is not None:
+            if self._proc.stdin:
+                self._proc.stdin.close()
             try:
+                self._proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
                 self._proc.terminate()
                 self._proc.wait(timeout=5)
-            except Exception:
-                try:
-                    self._proc.kill()
-                except Exception:
-                    pass
         self._proc = None
         self._owner_user_id = None
+        self._token_prefix = None
         self._started_at = None
-        self._close_log_unlocked()
-        _terminate_stale_pid_file()
 
     def status(self, settings: Settings, user_id: str) -> dict[str, Any]:
-        available = (not settings.is_production) and _AGENT_DIR.is_dir()
+        available = not settings.is_production and _MANIFEST.is_file() and (
+            _AGENT_DIR / "bill_sync_agent" / "desktop.py"
+        ).is_file()
+        desktop, browser = _desktop_checks() if available else (False, False)
         with self._lock:
             running = self._is_running_unlocked() and self._owner_user_id == user_id
             pid = self._proc.pid if running and self._proc is not None else None
             prefix = self._token_prefix if running else None
             started_at = self._started_at if running else None
-
-        tail: list[str] = []
-        if _LOG_FILE.is_file():
-            try:
-                lines = _LOG_FILE.read_text(encoding="utf-8", errors="replace").splitlines()
-                tail = lines[-12:]
-            except OSError:
-                tail = []
-
         return {
             "available": available,
-            "running": running,
-            "pid": pid,
-            "token_prefix": prefix,
-            "started_at": started_at,
+            "desktop_ready": desktop, "browser_ready": browser,
+            "running": running, "pid": pid, "token_prefix": prefix, "started_at": started_at,
             "missing_deps": _missing_agent_deps() if available else [],
-            "log_tail": tail,
+            "log_tail": [],
+            "message": None if desktop else "请在本机解锁 Windows 桌面，并从 start_all.bat 启动归账。",
         }
 
     def install_deps(self, settings: Settings, user_id: str) -> dict[str, Any]:
-        """在本地开发环境一键安装 agent 自动采集所需依赖（不创建令牌）。"""
-        if settings.is_production:
-            raise ApiError("LOCAL_AGENT_DISABLED", 403, "生产环境不支持在线安装本机依赖", ErrorDetails())
-        if not _AGENT_DIR.is_dir():
-            raise ApiError("AGENT_NOT_FOUND", 422, "未找到本地 agent/ 目录", ErrorDetails())
-
-        target_spec = f"{_AGENT_DIR}[windows]" if os.name == "nt" else str(_AGENT_DIR)
-        LOCAL_DATA_DIR.mkdir(parents=True, exist_ok=True)
-        proc = subprocess.run(
-            [sys.executable, "-m", "pip", "install", "-e", target_spec],
-            cwd=str(REPO_ROOT),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=300,
-        )
-        log_content = (proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")
+        if settings.is_production or sys.prefix == sys.base_prefix:
+            raise ApiError("LOCAL_AGENT_DISABLED", 403, "只允许在项目虚拟环境内安装，请双击 start_all.bat。")
+        if not _MANIFEST.is_file():
+            raise ApiError("AGENT_NOT_FOUND", 422, "缺少 agent/requirements-direct.txt，请获取完整项目。")
+        if not _desktop_checks()[0]:
+            raise ApiError("LOCAL_AGENT_DESKTOP_UNAVAILABLE", 422, "请先解锁本机 Windows 桌面。")
         try:
-            _LOG_FILE.write_text(log_content[-8000:], encoding="utf-8")
-        except OSError:
-            pass
-
-        if proc.returncode != 0:
-            raise ApiError(
-                "LOCAL_AGENT_INSTALL_FAILED",
-                500,
-                f"安装桌面助手依赖失败：{log_content.strip()[-300:]}",
-                ErrorDetails(),
+            subprocess.run(
+                [sys.executable, "-I", "-m", "pip", "--disable-pip-version-check", "install", "-r", str(_MANIFEST)],
+                cwd=_AGENT_DIR, check=True, timeout=300, capture_output=True,
             )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise ApiError("LOCAL_AGENT_INSTALL_FAILED", 500, "依赖安装未完成，请检查网络后重启 start_all.bat。") from exc
+        importlib.invalidate_caches()
         st = self.status(settings, user_id)
-        st["message"] = "自动采集助手依赖安装完成"
+        if st["missing_deps"]:
+            raise ApiError("LOCAL_AGENT_DEPS_MISSING", 422, "依赖不完整，请使用 start_all.bat 重新安装。")
+        st["message"] = "桌面直采依赖已就绪"
         return st
 
     def bind_and_start(
@@ -188,32 +144,17 @@ class LocalAgentManager:
         spawn_process: bool = True,
     ) -> dict[str, Any]:
         if settings.is_production:
-            raise ApiError(
-                "LOCAL_AGENT_DISABLED",
-                403,
-                "生产环境不支持从服务端直接拉起本机桌面助手，请在本机运行 bill-sync-agent",
-                ErrorDetails(),
-            )
-        if not _AGENT_DIR.is_dir():
-            raise ApiError(
-                "AGENT_NOT_FOUND",
-                422,
-                "未找到本地 agent/ 目录，无法启动桌面同步助手",
-                ErrorDetails(),
-            )
+            raise ApiError("LOCAL_AGENT_DISABLED", 403, "生产环境不能启动访客电脑上的助手。")
+        if not _MANIFEST.is_file():
+            raise ApiError("AGENT_NOT_FOUND", 422, "未找到本地助手代码，请使用完整项目。")
         if spawn_process:
-            missing_deps = _missing_agent_deps()
-            if missing_deps:
+            if missing := _missing_agent_deps():
                 raise ApiError(
-                    "LOCAL_AGENT_DEPS_MISSING",
-                    422,
-                    (
-                        f"缺少桌面助手可选依赖：{', '.join(missing_deps)}。"
-                        "主同步功能（网页目录监听与邮箱拉取）无需安装；"
-                        "如需使用实验性桌面助手，请先运行：pip install -e ./agent"
-                    ),
-                    ErrorDetails(),
+                    "LOCAL_AGENT_DEPS_MISSING", 422,
+                    f"缺少直采依赖：{', '.join(missing)}。请在同步页安装或重新运行 start_all.bat。",
                 )
+            if not _desktop_checks()[0]:
+                raise ApiError("LOCAL_AGENT_DESKTOP_UNAVAILABLE", 422, "请在已解锁的本机 Windows 桌面启动归账。")
 
         token_str = (plain_token or "").strip()
         created_token_prefix: str | None = None
@@ -314,94 +255,44 @@ class LocalAgentManager:
                 )
             created_token_prefix = row.token_prefix
 
-        # 尽量同步写入操作系统凭据管理器（失败时不阻塞环境变量启动）
-        try:
-            import keyring  # noqa: PLC0415
-
-            keyring.set_password("multi-bill-ledger-sync-agent", "sync_bearer_token", token_str)
-        except Exception:
-            logger.debug("跳过写入 keyring，将通过进程受控环境变量启动本地助手")
-
         if not spawn_process:
             return {
-                "available": True,
-                "running": False,
-                "pid": None,
-                "token_prefix": created_token_prefix,
-                "started_at": None,
-                "log_tail": [],
-                "message": "令牌校验与凭据写入成功",
+                "available": True, "running": False, "pid": None, "token_prefix": created_token_prefix,
+                "started_at": None, "log_tail": [], "message": "令牌校验成功",
             }
 
         with self._lock:
             self._stop_unlocked()
-            LOCAL_DATA_DIR.mkdir(parents=True, exist_ok=True)
-            self._log_fh = open(_LOG_FILE, "wb")
-
-            env = os.environ.copy()
-            env["MBL_SYNC_TOKEN"] = token_str
-            env["MBL_BACKEND_URL"] = backend_url.rstrip("/")
-            env["PYTHONUNBUFFERED"] = "1"
-            existing_pp = env.get("PYTHONPATH", "").strip()
-            env["PYTHONPATH"] = (
-                f"{_AGENT_DIR}{os.pathsep}{existing_pp}" if existing_pp else str(_AGENT_DIR)
-            )
-
-            creationflags = 0
-            if os.name == "nt":
-                creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-
-            self._proc = subprocess.Popen(
-                [
-                    sys.executable,
-                    "-m",
-                    "bill_sync_agent.main",
-                    "--backend-url",
-                    backend_url.rstrip("/"),
-                    "--daemon",
-                ],
-                cwd=str(_AGENT_DIR),
-                env=env,
-                stdout=self._log_fh,
-                stderr=subprocess.STDOUT,
-                creationflags=creationflags,
-            )
-            self._owner_user_id = user_id
-            self._token_prefix = created_token_prefix
-            self._started_at = utcnow()
-            pid = self._proc.pid
             try:
-                _PID_FILE.write_text(str(pid), encoding="utf-8")
+                self._proc = subprocess.Popen(
+                    [sys.executable, "-m", "bill_sync_agent.main", "--daemon", "--requested-only"],
+                    cwd=_AGENT_DIR,
+                    env=_agent_env(user_id, backend_url.rstrip("/"), token_str),
+                    stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
             except OSError:
-                pass
-
-        # 短暂等待确认进程没有秒退
-        time.sleep(0.8)
-        with self._lock:
+                self._proc = None
+            if self._proc is not None:
+                time.sleep(0.8)
             if not self._is_running_unlocked():
-                self._close_log_unlocked()
+                self._stop_unlocked()
                 if newly_created_token_id is not None:
                     row = db.get(models.SyncToken, newly_created_token_id)
                     if row is not None and row.revoked_at is None:
                         row.revoked_at = utcnow()
                         db.commit()
-                err_tail = ""
-                if _LOG_FILE.is_file():
-                    err_tail = _LOG_FILE.read_text(encoding="utf-8", errors="replace")[-300:]
-                raise ApiError(
-                    "LOCAL_AGENT_START_FAILED",
-                    500,
-                    f"本机桌面助手启动失败，请检查 agent 依赖：{err_tail}",
-                    ErrorDetails(),
-                )
-
+                raise ApiError("LOCAL_AGENT_START_FAILED", 500, "助手启动失败，请检查桌面会话和依赖后重试。")
+            self._owner_user_id = user_id
+            self._token_prefix = created_token_prefix
+            self._started_at = utcnow()
         st = self.status(settings, user_id)
-        st["message"] = f"本机桌面助手已自动绑定（{created_token_prefix}...）并在后台启动（PID {pid}）"
+        st["message"] = "本机助手已启动，仅处理网页发起的任务"
         return st
 
     def stop(self, settings: Settings, user_id: str) -> dict[str, Any]:
         if settings.is_production:
-            raise ApiError("LOCAL_AGENT_DISABLED", 403, "生产环境不支持该操作", ErrorDetails())
+            raise ApiError("LOCAL_AGENT_DISABLED", 403, "生产环境不支持该操作。")
         with self._lock:
             if self._owner_user_id in (None, user_id):
                 self._stop_unlocked()

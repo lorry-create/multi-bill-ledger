@@ -80,8 +80,8 @@ onBeforeUnmount(() => {
   compactNavigation.removeEventListener("change", onNavigationResize);
 });
 function loginFor(target: { path: string; fullPath: string }) {
-  return target.path === "/transactions"
-    ? { path: "/login", query: { next: target.fullPath } }
+  return target.path === "/transactions" || target.path === "/sync"
+    ? { path: "/login", query: { next: target.path === "/sync" ? "/sync" : target.fullPath } }
     : { path: "/login" };
 }
 onMounted(async () => {

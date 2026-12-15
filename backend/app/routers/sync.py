@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 from typing import Optional
-from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, File, Form, Header, Query, Request, Response, UploadFile
 from sqlalchemy.orm import Session
@@ -18,6 +17,7 @@ from ..deps import (
     require_session,
     require_sync_token,
 )
+from ..errors import ApiError
 from ..intelligence import build_intelligence
 from ..services import local_agent as local_agent_service
 from ..services import sync as sync_service
@@ -104,19 +104,32 @@ def get_local_agent_status(
     request: Request,
     auth: AuthContext = Depends(require_session),
 ) -> LocalAgentStatusOut:
+    if not _is_local_session(request):
+        return LocalAgentStatusOut(available=False, running=False, message="请在本机运行 start_all.bat 并通过本机地址打开。")
     data = local_agent_service.local_agent_manager.status(
         request.app.state.settings, auth.user.id
     )
     return LocalAgentStatusOut.model_validate(data)
 
 
+def _is_local_session(request: Request) -> bool:
+    settings = request.app.state.settings
+    if settings.app_env == "test" and request.url.hostname == "testserver":
+        return True
+    loopback = {"127.0.0.1", "localhost", "::1"}
+    return bool(not settings.is_production and request.client
+                and request.client.host in loopback and request.url.hostname in loopback)
+
+
 def _resolve_local_backend_url(request: Request) -> str:
-    raw = str(request.base_url).rstrip("/")
-    parsed = urlparse(raw)
-    if parsed.hostname in {"127.0.0.1", "localhost"} and parsed.port in {5173, 5174}:
-        port = os.environ.get("APP_PORT", "8000").strip() or "8000"
-        return f"http://127.0.0.1:{port}"
-    return raw
+    if not _is_local_session(request):
+        raise ApiError("LOCAL_AGENT_DISABLED", 403, "只有本机回环地址可以启动和管理桌面助手。")
+    # 设备令牌仅交给当前服务，不从前端传来的 Host 推导任意目标。
+    server = request.scope.get("server")
+    port = server[1] if server and server[1] else None
+    if request.app.state.settings.app_env == "portable" or port in {None, 5173, 5174}:
+        port = int(os.environ.get("APP_PORT") or 8000)
+    return f"http://127.0.0.1:{port}"
 
 
 @router.post(
@@ -152,6 +165,7 @@ def install_local_agent_deps(
     request: Request,
     auth: AuthContext = Depends(require_csrf),
 ) -> LocalAgentStatusOut:
+    _resolve_local_backend_url(request)
     data = local_agent_service.local_agent_manager.install_deps(
         request.app.state.settings, auth.user.id
     )
@@ -167,6 +181,7 @@ def stop_local_agent(
     request: Request,
     auth: AuthContext = Depends(require_csrf),
 ) -> LocalAgentStatusOut:
+    _resolve_local_backend_url(request)
     data = local_agent_service.local_agent_manager.stop(
         request.app.state.settings, auth.user.id
     )

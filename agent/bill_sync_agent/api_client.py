@@ -73,6 +73,7 @@ class SyncApiClient:
         self,
         connector_statuses: dict[str, str] | None = None,
         hostname: str | None = None,
+        claim_limit: int | None = None,
     ) -> dict[str, Any]:
         connectors = {
             src: {"status": status}
@@ -83,10 +84,13 @@ class SyncApiClient:
             "hostname": hostname or socket.gethostname(),
             "connectors": connectors,
         }
+        if claim_limit is not None:
+            payload["claim_limit"] = claim_limit
         resp = self._client.post(
             "/api/sync/agent/heartbeat",
             json=payload,
             headers=self._headers(),
+            timeout=3,
         )
         return self._handle_response(resp)
 
@@ -97,6 +101,7 @@ class SyncApiClient:
         status: str,
         error_code: str | None = None,
         message: str | None = None,
+        timeout: float = 4,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {"status": status}
         if error_code is not None:
@@ -107,6 +112,7 @@ class SyncApiClient:
             f"/api/sync/agent/runs/{run_id}",
             json=payload,
             headers=self._headers(),
+            timeout=timeout,
         )
         return self._handle_response(resp)
 

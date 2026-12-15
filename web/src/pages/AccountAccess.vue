@@ -5,6 +5,7 @@ import { ApiError, isDemo } from "../api";
 import { auth, errorText } from "../session";
 
 const route = useRoute();
+const syncReturn = computed(() => route.query.next === "/sync" ? "?next=/sync" : "");
 const reset = computed(() => route.path === "/reset-password");
 const username = ref(""), phone = ref(""), password = ref(""), confirmation = ref("");
 const captcha = ref(""), captchaId = ref(""), image = ref("");
@@ -68,12 +69,12 @@ onMounted(refreshImage);
 <template>
   <main class="access-page">
     <section class="access-card" :aria-label="reset ? '重置密码' : '注册账号'">
-      <RouterLink to="/login" class="back-link">返回登录</RouterLink>
+      <RouterLink :to="'/login' + syncReturn" class="back-link">返回登录</RouterLink>
       <h1>{{ reset ? "重置密码" : "注册归账账号" }}</h1>
       <p>{{ reset ? "填写账号和绑定手机号，验证后设置新密码。" : "创建自己的账本，账号支持字母、数字和下划线。" }}</p>
       <div v-if="success" role="status" class="access-success">
         <p>{{ success }}</p>
-        <RouterLink to="/login" class="primary-btn">去登录</RouterLink>
+        <RouterLink :to="'/login' + syncReturn" class="primary-btn">去登录</RouterLink>
       </div>
       <form v-else @submit.prevent="submit">
         <fieldset :disabled="busy">
@@ -107,7 +108,7 @@ onMounted(refreshImage);
         </fieldset>
       </form>
       <p v-if="reset" class="access-note">旧演示账号未绑定手机号时，需由管理员处理。请妥善保管账号和手机号。</p>
-      <RouterLink v-if="!success" :to="reset ? '/register' : '/reset-password'">
+      <RouterLink v-if="!success" :to="(reset ? '/register' : '/reset-password') + syncReturn">
         {{ reset ? "注册新账号" : "忘记密码？" }}
       </RouterLink>
     </section>

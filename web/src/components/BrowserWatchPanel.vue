@@ -1,147 +1,208 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { RouterLink } from "vue-router";
+import PlatformLogo from "./PlatformLogo.vue";
+import { FolderOpen, UploadCloud } from "@lucide/vue";
 import { ApiError, isDemo } from "../api";
-import { ingestBrowserBill } from "../api/sync";
+import { ingestBrowserBill, type SyncRunItem } from "../api/sync";
 import { auth, errorText, withCsrfRetry } from "../session";
-import {
-  clearDirectoryHandle,
-  loadDirectoryHandle,
-  saveDirectoryHandle,
-} from "../utils/directoryHandleStore";
+import { clearDirectoryHandle, loadDirectoryHandle, saveDirectoryHandle } from "../utils/directoryHandleStore";
 
 type BillSource = "wechat" | "alipay" | "bank";
 type BillDirectory = FileSystemDirectoryHandle & {
   values(): AsyncIterableIterator<FileSystemHandle>;
-  queryPermission?: (desc?: { mode?: "read" | "readwrite" }) => Promise<PermissionState>;
-  requestPermission?: (desc?: { mode?: "read" | "readwrite" }) => Promise<PermissionState>;
+  requestPermission?: (desc: { mode: "read" }) => Promise<PermissionState>;
 };
 type PickerWindow = Window & {
   showDirectoryPicker?: (options: { id: string; mode: "read" }) => Promise<BillDirectory>;
 };
-
-interface PasswordQueueItem {
+interface PasswordItem {
   key: string;
-  name: string;
-  source: BillSource;
   file: File;
-  stamp: string;
+  source: BillSource;
   password: string;
   hint: string;
   submitting: boolean;
+  fromDirectory: boolean;
+}
+interface Receipt {
+  name: string;
+  id: string;
+  status: string;
 }
 
-const PASSWORD_CODES = new Set([
-  "ZIP_PASSWORD_REQUIRED",
-  "ZIP_PASSWORD_INVALID",
-  "PDF_PASSWORD_REQUIRED",
-  "PDF_PASSWORD_INVALID",
-]);
-
+const props = defineProps<{ runs?: SyncRunItem[] }>();
 const emit = defineEmits<{ uploaded: [] }>();
-const supported =
-  window.isSecureContext && typeof (window as PickerWindow).showDirectoryPicker === "function";
+const supported = window.isSecureContext && typeof (window as PickerWindow).showDirectoryPicker === "function";
+const secure = window.isSecureContext;
 const includeExisting = ref(false);
-const detectBankFiles = ref(true);
+const detectBankFiles = ref(false);
 const directoryName = ref("");
-const savedHandle = ref<BillDirectory | null>(null);
+const savedHandle = shallowRef<BillDirectory | null>(null);
 const selecting = ref(false);
 const running = ref(false);
 const scanning = ref(false);
+const uploading = ref(false);
+const fileInput = ref<HTMLInputElement | null>(null);
 const error = ref("");
-const lastBatch = ref("");
-const uploads = ref(0);
-const passwordQueue = ref<PasswordQueueItem[]>([]);
-
+const manualErrors = ref<string[]>([]);
+const receipts = ref<Receipt[]>([]);
+const passwordQueue = ref<PasswordItem[]>([]);
 const seen = new Map<string, string>();
 const handled = new Map<string, string>();
 let directory: BillDirectory | undefined;
-let ownerId: string | undefined;
 let controller: AbortController | undefined;
+let session = new AbortController();
 let timer: number | undefined;
 let mounted = true;
 let skipInitialFiles = false;
 
 function billSource(name: string): BillSource | undefined {
-  const lower = name.toLowerCase();
-  if (/^微信支付账单(?:流水文件|明细)/.test(name) && /\.(csv|xlsx|zip)$/i.test(lower)) {
-    return "wechat";
+  if (/\.(csv|xlsx|zip)$/i.test(name)) {
+    const wechat = name.startsWith("微信支付账单");
+    const alipay = /^alipay_record/i.test(name) || name.includes("支付宝");
+    if (wechat && alipay) return; // 不猜测来源冲突的文件
+    if (wechat) return "wechat";
+    if (alipay) return "alipay";
   }
-  if (/^微信支付账单/.test(name) && /\.zip$/i.test(lower)) {
-    return "wechat";
-  }
-  if ((/^alipay_record/i.test(name) || lower.includes("支付宝")) && /\.(csv|xlsx|zip)$/i.test(lower)) {
-    return "alipay";
-  }
-  if (
-    detectBankFiles.value &&
-    /\.(csv|xlsx|pdf|zip)$/i.test(lower) &&
-    /(银行|信用卡|对账单|流水|cmb|icbc|ccb|abc|boc|pingan|spdb|citic)/i.test(name)
-  ) {
-    return "bank";
-  }
-  return undefined;
+  if (detectBankFiles.value && /\.(csv|xlsx|pdf|zip)$/i.test(name) &&
+      /(银行|信用卡|对账单|流水|cmb|icbc|ccb|abc|boc|pingan|spdb|citic)/i.test(name)) return "bank";
 }
 
-function extractFieldCode(cause: unknown): string | undefined {
-  if (!(cause instanceof ApiError)) return undefined;
-  return cause.payload?.error?.details?.fields?.[0]?.code;
+function current(signal: AbortSignal) {
+  return mounted && !signal.aborted && !!auth.session?.user.id;
 }
 
-function enqueuePasswordItem(
-  name: string,
-  source: BillSource,
-  file: File,
-  stamp: string,
-  hint: string,
-) {
-  const key = `${name}:${stamp}`;
-  if (passwordQueue.value.some((item) => item.key === key)) return;
-  passwordQueue.value.push({
-    key,
-    name,
-    source,
-    file,
-    stamp,
-    password: "",
-    hint,
-    submitting: false,
+function passwordHint(cause: unknown) {
+  if (!(cause instanceof ApiError) || cause.status !== 422) return "";
+  const code = cause.payload.error.details?.fields?.[0]?.code;
+  if (code === "ZIP_PASSWORD_INVALID" || code === "PDF_PASSWORD_INVALID")
+    return "密码不正确，请核对平台提供的解压码后重试。";
+  if (code === "ZIP_PASSWORD_REQUIRED" || code === "PDF_PASSWORD_REQUIRED")
+    return "文件已加密，请输入平台提供的解压码或文件密码，不要输入支付密码。";
+  return "";
+}
+
+function statusFor(receipt: Receipt) {
+  return props.runs?.find((run) => run.import_batch_id === receipt.id)?.status ?? receipt.status;
+}
+
+async function submitFile(file: File, source: BillSource, signal: AbortSignal, password?: string) {
+  const result = await withCsrfRetry((token) => {
+    if (!current(signal)) throw new DOMException("Stopped", "AbortError");
+    return ingestBrowserBill(source, file, token, signal, password ? { filePassword: password } : undefined);
   });
+  if (!current(signal)) return;
+  if (!result?.batch_id) throw new Error("Missing batch ID");
+  const status = result.batch_status === "completed" ? "completed" : result.run_status;
+  receipts.value = [
+    { id: result.batch_id, name: file.name, status },
+    ...receipts.value.filter((entry) => entry.id !== result.batch_id),
+  ].slice(0, 8);
+  emit("uploaded");
 }
 
-function pause() {
-  running.value = false;
-  controller?.abort();
-  window.clearTimeout(timer);
+async function receive(file: File, source: BillSource, signal: AbortSignal, fromDirectory: boolean) {
+  try {
+    await submitFile(file, source, signal);
+  } catch (cause) {
+    if (!current(signal)) return;
+    const hint = passwordHint(cause);
+    if (!hint) throw cause;
+    const key = `${source}:${file.name}:${file.size}:${file.lastModified}`;
+    if (!passwordQueue.value.some((item) => item.key === key))
+      passwordQueue.value.push({ key, file, source, hint, password: "", submitting: false, fromDirectory });
+  }
+}
+
+async function importFiles(files?: FileList | null) {
+  const signal = session.signal;
+  if (!files?.length || isDemo || uploading.value || !current(signal)) return;
+  uploading.value = true;
+  manualErrors.value = [];
+  try {
+    for (const file of Array.from(files)) {
+      if (!current(signal)) break;
+      const source = billSource(file.name);
+      if (!source || !file.size) {
+        manualErrors.value.push(`${file.name}：${file.size ? "未识别来源或格式，请在手动导入页指定平台。" : "文件为空，请重新导出。"}`);
+        continue;
+      }
+      try {
+        await receive(file, source, signal, false);
+      } catch (cause) {
+        if (current(signal)) manualErrors.value.push(`${file.name}：${errorText(cause)}`);
+      }
+    }
+  } finally {
+    if (current(signal)) uploading.value = false;
+  }
+}
+
+function chooseFiles(event: Event) {
+  const input = event.target as HTMLInputElement;
+  void importFiles(input.files);
+  input.value = ""; // 允许修正后重新选择同一个文件
+}
+
+function dismissPasswordItem(item: PasswordItem) {
+  item.password = "";
+  passwordQueue.value = passwordQueue.value.filter((entry) => entry.key !== item.key);
+}
+
+async function submitPasswordItem(item: PasswordItem) {
+  const signal = item.fromDirectory ? controller?.signal : session.signal;
+  const password = item.password;
+  if (!signal || !current(signal) || !password.trim() || item.submitting) return;
+  item.submitting = true;
+  item.password = "";
+  try {
+    await submitFile(item.file, item.source, signal, password);
+    if (current(signal)) dismissPasswordItem(item);
+  } catch (cause) {
+    if (current(signal)) item.hint = passwordHint(cause) || errorText(cause);
+  } finally {
+    item.submitting = false;
+  }
 }
 
 function stop() {
-  pause();
+  controller?.abort();
+  controller = undefined;
+  window.clearTimeout(timer);
+  running.value = false;
+  scanning.value = false;
   directory = undefined;
-  ownerId = undefined;
-  skipInitialFiles = false;
   directoryName.value = "";
+  skipInitialFiles = false;
+  includeExisting.value = false;
+  detectBankFiles.value = false;
   seen.clear();
   handled.clear();
-}
-
-function isCurrent(signal: AbortSignal) {
-  return mounted && !signal.aborted && auth.session?.user.id === ownerId;
+  for (const item of passwordQueue.value) {
+    if (item.fromDirectory) dismissPasswordItem(item);
+  }
 }
 
 async function scan() {
   const handle = directory;
   const signal = controller?.signal;
-  if (!handle || !signal || !isCurrent(signal)) return;
+  if (!handle || !signal || !current(signal) || scanning.value || !running.value) return;
   scanning.value = true;
   try {
     for await (const entry of handle.values()) {
-      if (!isCurrent(signal)) return;
+      if (!current(signal)) return;
       if (entry.kind !== "file") continue;
       const source = billSource(entry.name);
       if (!source) continue;
-      const file = await (entry as FileSystemFileHandle).getFile();
-      if (!isCurrent(signal)) return;
+      let file: File;
+      try {
+        file = await (entry as FileSystemFileHandle).getFile();
+      } catch (cause) {
+        if (cause instanceof DOMException && cause.name === "NotFoundError") continue;
+        throw cause;
+      }
+      if (!current(signal)) return;
       const stamp = `${file.size}:${file.lastModified}`;
       if (skipInitialFiles) {
         handled.set(entry.name, stamp);
@@ -149,345 +210,278 @@ async function scan() {
       }
       const stable = seen.get(entry.name) === stamp;
       seen.set(entry.name, stamp);
-      if (file.size === 0 || !stable || handled.get(entry.name) === stamp) continue;
-
+      if (!file.size || !stable || handled.get(entry.name) === stamp) continue;
       try {
-        const result = await withCsrfRetry((token) => {
-          if (!isCurrent(signal)) return Promise.reject(new DOMException("Stopped", "AbortError"));
-          return ingestBrowserBill(source, file, token, signal);
-        });
-        if (!isCurrent(signal)) return;
-        handled.set(entry.name, stamp);
-        lastBatch.value = result.batch_id;
-        uploads.value += 1;
-        emit("uploaded");
+        await receive(file, source, signal, true);
       } catch (cause) {
-        const code = (cause as { status?: number } | null)?.status;
-        const fieldCode = extractFieldCode(cause);
-        if (code === 422 && fieldCode && PASSWORD_CODES.has(fieldCode)) {
-          handled.set(entry.name, stamp);
-          enqueuePasswordItem(entry.name, source, file, stamp, errorText(cause));
-          continue;
-        }
-        if (code === 413 || code === 415 || code === 422) {
-          handled.set(entry.name, stamp);
-          error.value = `${entry.name} 未上传，请通过手动上传检查文件。${errorText(cause)}`;
-          continue;
-        }
-        throw cause;
+        if (!current(signal)) return;
+        if (!(cause instanceof ApiError) || ![413, 415, 422].includes(cause.status)) throw cause;
+        error.value = `${file.name} 未上传：${errorText(cause)} 可尝试手动导入。`;
       }
+      if (current(signal)) handled.set(entry.name, stamp);
     }
-    if (isCurrent(signal)) skipInitialFiles = false;
+    if (current(signal)) skipInitialFiles = false;
   } catch (cause) {
-    if (isCurrent(signal)) {
-      if (cause instanceof DOMException && cause.name === "NotAllowedError") {
-        stop();
-        error.value = "目录读取权限已失效，请重新选择或恢复账单目录。";
-      } else {
-        pause();
-        error.value = errorText(cause);
-      }
-    }
-  } finally {
-    scanning.value = false;
-    if (isCurrent(signal)) timer = window.setTimeout(() => void scan(), 3000);
-  }
-}
-
-async function submitPasswordItem(item: PasswordQueueItem) {
-  const pwd = item.password.trim();
-  if (!pwd || item.submitting) return;
-  item.submitting = true;
-  error.value = "";
-  const ac = new AbortController();
-  try {
-    const result = await withCsrfRetry((token) =>
-      ingestBrowserBill(item.source, item.file, token, ac.signal, { filePassword: pwd }),
-    );
-    item.password = "";
-    passwordQueue.value = passwordQueue.value.filter((x) => x.key !== item.key);
-    lastBatch.value = result.batch_id;
-    uploads.value += 1;
-    emit("uploaded");
-  } catch (cause) {
-    item.password = "";
-    const fieldCode = extractFieldCode(cause);
-    if (fieldCode && PASSWORD_CODES.has(fieldCode)) {
-      item.hint = errorText(cause);
+    if (!current(signal)) return;
+    if (cause instanceof DOMException && ["NotAllowedError", "NotFoundError", "SecurityError"].includes(cause.name)) {
+      stop();
+      error.value = "目录已失效或没有读取权限。请重新选文件夹，或直接选择文件。";
     } else {
-      error.value = `${item.name} 解密上传失败：${errorText(cause)}`;
+      running.value = false;
+      error.value = errorText(cause) + " 监听已暂停，可重新开始或直接选择文件。";
     }
   } finally {
-    item.submitting = false;
+    if (current(signal)) {
+      scanning.value = false;
+      if (running.value) timer = window.setTimeout(() => void scan(), 3000);
+    }
   }
-}
-
-function dismissPasswordItem(item: PasswordQueueItem) {
-  item.password = "";
-  passwordQueue.value = passwordQueue.value.filter((x) => x.key !== item.key);
 }
 
 function start() {
-  if (!directory || scanning.value || auth.session?.user.id !== ownerId) return;
-  controller = new AbortController();
+  if (!directory || scanning.value || running.value || !auth.session) return;
+  controller ??= new AbortController();
   error.value = "";
   running.value = true;
   void scan();
 }
 
-async function activateDirectory(handle: BillDirectory, userId: string) {
+function activateDirectory(handle: BillDirectory, userId: string) {
   directory = handle;
   directoryName.value = handle.name;
-  ownerId = userId;
   skipInitialFiles = !includeExisting.value;
-  lastBatch.value = "";
-  uploads.value = 0;
   savedHandle.value = handle;
-  await saveDirectoryHandle(userId, handle);
+  void saveDirectoryHandle(userId, handle);
   start();
 }
 
-async function chooseDirectory() {
+async function chooseDirectory(restore = false) {
   const userId = auth.session?.user.id;
-  if (!supported || isDemo || !userId) return;
+  const signal = session.signal;
+  if (!supported || isDemo || !userId || selecting.value || directory) return;
   selecting.value = true;
   error.value = "";
   try {
-    const handle = await (window as PickerWindow).showDirectoryPicker!({
-      id: "guizhang-bill-folder",
-      mode: "read",
-    });
-    if (!mounted || auth.session?.user.id !== userId) return;
-    await activateDirectory(handle, userId);
+    const handle = restore
+      ? savedHandle.value
+      : await (window as PickerWindow).showDirectoryPicker!({ id: "guizhang-bill-folder", mode: "read" });
+    if (!handle || !current(signal)) return;
+    if (restore && handle.requestPermission) {
+      const state = await handle.requestPermission({ mode: "read" });
+      if (!current(signal)) return;
+      if (state !== "granted") {
+        error.value = "目录未获授权，请重新选择文件夹，或直接选择文件。";
+        return;
+      }
+    }
+    if (current(signal)) activateDirectory(handle, userId);
   } catch (cause) {
-    if (cause instanceof DOMException && cause.name === "AbortError") {
-      error.value = "未能授权该目录。可以选择专用账单文件夹，或使用手动上传。";
-    } else {
-      error.value = "无法读取目录，请重新授权，或使用手动上传。";
+    if (!current(signal)) return;
+    if (restore && cause instanceof DOMException && cause.name === "NotFoundError") {
+      savedHandle.value = null;
+      void clearDirectoryHandle(userId);
     }
+    error.value = "未获得目录读取权限，请重新选择文件夹，或直接选择文件。";
   } finally {
-    selecting.value = false;
-  }
-}
-
-async function resumeSavedDirectory() {
-  const userId = auth.session?.user.id;
-  const handle = savedHandle.value;
-  if (!supported || isDemo || !userId || !handle) return;
-  selecting.value = true;
-  error.value = "";
-  try {
-    const state = handle.requestPermission
-      ? await handle.requestPermission({ mode: "read" })
-      : "granted";
-    if (state !== "granted") {
-      error.value = "未能恢复目录读取权限，请重新选择目录。";
-      return;
-    }
-    if (!mounted || auth.session?.user.id !== userId) return;
-    await activateDirectory(handle, userId);
-  } catch {
-    savedHandle.value = null;
-    await clearDirectoryHandle(userId);
-    error.value = "原目录句柄已失效，请重新选择账单目录。";
-  } finally {
-    selecting.value = false;
+    if (current(signal)) selecting.value = false;
   }
 }
 
 async function refreshSavedHandle() {
-  savedHandle.value = null;
   const userId = auth.session?.user.id;
+  const signal = session.signal;
   if (!supported || isDemo || !userId) return;
   const handle = await loadDirectoryHandle(userId);
-  if (mounted && auth.session?.user.id === userId && handle) {
-    savedHandle.value = handle as BillDirectory;
-  }
+  if (current(signal) && !savedHandle.value && handle) savedHandle.value = handle as BillDirectory;
 }
 
-watch(
-  () => auth.session?.user.id,
-  () => {
-    stop();
-    lastBatch.value = "";
-    uploads.value = 0;
-    error.value = "";
-    passwordQueue.value = [];
-    void refreshSavedHandle();
-  },
-  { flush: "sync" },
-);
+function resetSession() {
+  session.abort();
+  stop();
+  for (const item of passwordQueue.value) item.password = "";
+  passwordQueue.value = [];
+  receipts.value = [];
+  manualErrors.value = [];
+  savedHandle.value = null;
+  selecting.value = uploading.value = false;
+  error.value = "";
+  if (fileInput.value) fileInput.value.value = "";
+}
 
-onMounted(() => {
+watch(() => auth.session?.user.id, () => {
+  resetSession();
+  session = new AbortController();
   void refreshSavedHandle();
-});
+}, { flush: "sync" });
 
+onMounted(() => void refreshSavedHandle());
 onBeforeUnmount(() => {
   mounted = false;
-  stop();
+  resetSession();
 });
 </script>
 
 <template>
-  <section class="browser-watch-panel" aria-labelledby="browser-watch-title">
-    <div class="watch-body">
-      <h2 id="browser-watch-title">网页账单目录监听（零安装 · 本地/公网通用）</h2>
-      <p>
-        授权一个本地账单目录（如「下载」或专用文件夹）。PC 微信点击「查看详情 → 保存」或导出账单到此目录后，网页将在
-        3 秒内自动抓取 `.csv / .xlsx / .zip / .pdf` 入账。
-      </p>
-      <p v-if="isDemo">演示模式下可查看界面。登录真实账本后可以启用目录监听。</p>
-      <p v-else-if="!supported">
-        当前浏览器或非 HTTPS 连接暂不支持目录授权（支持桌面版 Chrome / Edge），可使用下方邮箱拉取或手动上传。
-      </p>
-      <div v-else-if="!directoryName" class="watch-options">
-        <label>
-          <input v-model="includeExisting" type="checkbox" />
-          同时处理目录中已有的匹配账单
-        </label>
-        <label>
-          <input v-model="detectBankFiles" type="checkbox" />
-          同时识别银行对账单 / 加密 PDF（按文件名匹配）
-        </label>
-      </div>
-      <p v-if="directoryName" role="status" class="watch-status">
-        {{ running ? "正在监听" : "已暂停" }} <strong>{{ directoryName }}</strong> · 已提交 {{ uploads }} 份
-      </p>
-      <p v-if="error" class="watch-error" role="alert">{{ error }}</p>
+  <section class="browser-watch-panel" aria-label="微信与支付宝文件导入">
+    <div class="source-tips">
+      <span><PlatformLogo source="wechat" :size="22" /> 微信：在账单中申请下载，用于个人对账。</span>
+      <span><PlatformLogo source="alipay" :size="22" /> 支付宝：在账单中导出交易明细，选择用于个人对账。</span>
+    </div>
+    <p class="privacy">
+      仅导入你有权处理的账单。选取或匹配到的文件将上传至当前归账服务，未确认的新交易不计入月报。
+    </p>
+    <p v-if="isDemo" class="watch-error" role="status">演示模式不会上传文件，请登录真实账本后使用。</p>
 
-      <!-- 加密文件待输密码队列（纯内存输入，不持久化） -->
-      <div v-if="passwordQueue.length" class="pwd-queue" role="region" aria-label="加密账单待输入密码">
-        <div v-for="item in passwordQueue" :key="item.key" class="pwd-item">
-          <div class="pwd-item-meta">
-            <strong>加密账单：{{ item.name }}</strong>
-            <small>{{ item.hint }}</small>
+    <div class="import-options">
+      <div class="import-option folder">
+        <h2><FolderOpen :size="20" /> 文件夹自动收取</h2>
+        <p>先选一个专用文件夹，再将导出的原文件保存到这里。每 3 秒检查一次，文件稳定后上传。</p>
+        <p class="hint">只读当前目录，不读子目录。默认跳过已有文件，离开本页即停止。</p>
+        <p v-if="!secure" class="watch-error" role="status">
+          当前连接不安全，无法监听目录。处理真实账单前请切换到 HTTPS 或本机 localhost。
+        </p>
+        <p v-else-if="!supported" class="watch-error" role="status">
+          当前浏览器不支持文件夹授权。可直接选择文件，或改用电脑上的 Chrome / Edge。
+        </p>
+        <template v-else-if="!isDemo && !directoryName">
+          <div class="watch-actions">
+            <button v-if="savedHandle" type="button" class="primary-btn" :disabled="selecting || !auth.session"
+              @click="chooseDirectory(true)">恢复监听：{{ savedHandle.name }}</button>
+            <button type="button" :class="savedHandle ? 'secondary-btn' : 'primary-btn'"
+              :disabled="selecting || !auth.session" @click="chooseDirectory()">
+              {{ selecting ? "等待授权…" : savedHandle ? "重选文件夹" : "选择账单文件夹" }}
+            </button>
           </div>
-          <form class="pwd-item-form" @submit.prevent="submitPasswordItem(item)">
-            <input
-              v-model="item.password"
-              type="password"
-              autocomplete="off"
-              placeholder="输入 6 位解压码或 PDF 密码（仅内存解密）"
-            />
-            <button type="submit" class="primary-btn" :disabled="item.submitting || !item.password.trim()">
-              {{ item.submitting ? "解密中…" : "解密上传" }}
-            </button>
-            <button type="button" class="secondary-btn" @click="dismissPasswordItem(item)">
-              跳过
-            </button>
-          </form>
+          <label><input v-model="includeExisting" type="checkbox" :disabled="selecting" /> 也处理文件夹里已有的匹配账单</label>
+          <details>
+            <summary>文件名规则与其他来源</summary>
+            <p class="hint">仅识别「微信支付账单」或 alipay_record 开头、或含「支付宝」的 CSV、XLSX、ZIP 文件。</p>
+            <label><input v-model="detectBankFiles" type="checkbox" :disabled="selecting" /> 额外匹配银行账单（含 PDF）</label>
+            <p class="hint">按银行名、流水等关键词匹配，可能误选其他文档。请只在专用目录中开启。</p>
+          </details>
+        </template>
+        <template v-if="directoryName">
+          <p role="status" class="watch-status">
+            {{ !running ? "已暂停" : scanning && skipInitialFiles ? "正在跳过已有文件" : "正在监听" }}：{{ directoryName }}
+          </p>
+          <div class="watch-actions">
+            <button v-if="!running" type="button" class="primary-btn" :disabled="scanning" @click="start">继续监听</button>
+            <button type="button" class="secondary-btn" @click="stop">停止监听</button>
+          </div>
+        </template>
+        <p v-if="error" class="watch-error" role="alert">{{ error }}</p>
+      </div>
+
+      <div class="import-option drop" @dragover.prevent @drop.prevent="importFiles($event.dataTransfer?.files)">
+        <h2><UploadCloud :size="20" /> 直接导入</h2>
+        <p>将账单拖到这里，或一次选择多个原文件。保留微信、支付宝导出时的文件名。</p>
+        <p class="hint">CSV、XLSX、ZIP{{ detectBankFiles ? "、银行 PDF" : "" }} · 加密文件会单独提示输入解压码</p>
+        <input ref="fileInput" hidden type="file" multiple aria-label="选择账单文件"
+          :accept="detectBankFiles ? '.csv,.xlsx,.zip,.pdf' : '.csv,.xlsx,.zip'" @change="chooseFiles" />
+        <div class="watch-actions">
+          <button type="button" :class="supported ? 'secondary-btn' : 'primary-btn'"
+            :disabled="isDemo || uploading || !auth.session" @click="fileInput?.click()">
+            {{ uploading ? "正在上传…" : "选择账单文件" }}
+          </button>
         </div>
+        <p class="hint">改过文件名或要导入其他格式？<RouterLink to="/import">手动指定来源</RouterLink></p>
+        <ul v-if="manualErrors.length" class="watch-error" role="alert">
+          <li v-for="(message, index) in manualErrors" :key="index">{{ message }}</li>
+        </ul>
       </div>
     </div>
 
-    <div class="watch-actions">
-      <button
-        v-if="supported && !isDemo && !directoryName && savedHandle"
-        type="button"
-        class="primary-btn"
-        :disabled="selecting || scanning || !auth.session"
-        @click="resumeSavedDirectory"
-      >
-        {{ selecting ? "恢复权限中…" : `一键恢复监听 (${savedHandle.name})` }}
-      </button>
-      <button
-        v-if="supported && !isDemo && !directoryName"
-        type="button"
-        class="secondary-btn"
-        :disabled="selecting || scanning || !auth.session"
-        @click="chooseDirectory"
-      >
-        {{ selecting ? "等待授权…" : savedHandle ? "重选目录" : "选择目录并监听" }}
-      </button>
-      <button
-        v-if="directoryName && !running"
-        type="button"
-        class="secondary-btn"
-        :disabled="scanning"
-        @click="start()"
-      >
-        继续监听
-      </button>
-      <button v-if="directoryName" type="button" class="secondary-btn" @click="stop">停止监听</button>
-      <RouterLink v-if="lastBatch" :to="`/import/${lastBatch}`" class="secondary-btn">核对最新批次</RouterLink>
-      <RouterLink to="/import" class="secondary-btn">手动上传</RouterLink>
+    <section v-if="passwordQueue.length" class="pwd-queue" aria-label="待解密的账单">
+      <form v-for="item in passwordQueue" :key="item.key" class="pwd-item"
+        @submit.prevent="submitPasswordItem(item)">
+        <div class="pwd-item-meta">
+          <strong>{{ item.file.name }}</strong>
+          <small role="status">{{ item.hint }} 密码仅用于本次解密，不保存。</small>
+        </div>
+        <div class="pwd-item-form">
+          <input v-model="item.password" type="password" autocomplete="off" :disabled="item.submitting"
+            :aria-label="item.file.name + ' 解压密码'" placeholder="文件解压密码" />
+          <button type="submit" class="primary-btn" :disabled="item.submitting || !item.password.trim()">
+            {{ item.submitting ? "解密中…" : "解密并上传" }}
+          </button>
+          <button type="button" class="secondary-btn" :disabled="item.submitting" @click="dismissPasswordItem(item)">跳过</button>
+        </div>
+      </form>
+    </section>
+
+    <div v-if="receipts.length" class="receipts" role="status">
+      <div v-for="item in receipts" :key="item.id" class="receipt">
+        <span>
+          <strong>{{ item.name }}</strong>
+          {{ statusFor(item) === "completed" ? "已复用原批次，未重复入账" :
+            statusFor(item) === "failed" ? "解析失败，请查看原因" :
+            statusFor(item) === "needs_review" ? "待核对" : "已提交，等待解析" }}
+        </span>
+        <RouterLink :to="`/import/${encodeURIComponent(item.id)}`" class="secondary-btn">
+          {{ statusFor(item) === "completed" || statusFor(item) === "failed" ? "查看批次" : "去核对" }}
+        </RouterLink>
+      </div>
     </div>
   </section>
 </template>
 
 <style scoped>
 .browser-watch-panel {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 1rem;
-  border: 1px solid var(--line, #dce4ed);
-  border-radius: 12px;
-  background: var(--surface, #fff);
-  padding: 1.125rem;
   margin-block: 1rem;
+  color: #16304b;
+  overflow-wrap: anywhere;
 }
-.watch-body {
-  flex: 1 1 360px;
-}
-.browser-watch-panel h2 {
-  font-size: 1rem;
-  margin: 0 0 0.375rem;
-}
-.browser-watch-panel p {
-  margin: 0.375rem 0;
-  font-size: 0.9rem;
-}
-.watch-options {
+.source-tips, .watch-actions, .receipt, .source-tips span, .import-option h2,
+.import-option label, .pwd-item-form {
   display: flex;
-  flex-wrap: wrap;
-  gap: 0.75rem 1.25rem;
-  margin-top: 0.5rem;
-  font-size: 0.875rem;
-}
-.watch-options label {
-  display: inline-flex;
   align-items: center;
-  gap: 0.375rem;
+  gap: .55rem;
 }
-.watch-status {
-  color: #166534;
-}
-.watch-actions {
-  display: flex;
+.source-tips, .watch-actions, .receipt, .pwd-item-form {
   flex-wrap: wrap;
-  gap: 0.5rem;
 }
-.watch-error {
-  color: #9c262b;
+.source-tips {
+  gap: .5rem 1.5rem;
+  font-size: .875rem;
 }
-.pwd-queue {
-  margin-top: 0.75rem;
+.source-tips span { min-width: 0; }
+.browser-watch-panel p { margin: 0; line-height: 1.65; font-size: .92rem; }
+.browser-watch-panel .privacy { margin: .75rem 0 1.1rem; }
+.browser-watch-panel .privacy, .browser-watch-panel .hint, .import-option label,
+.import-option summary { font-size: .82rem; color: #48617b; }
+.import-options {
   display: grid;
-  gap: 0.5rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+  gap: 1rem;
 }
-.pwd-item {
-  border: 1px solid #f59e0b;
-  background: #fffbeb;
-  border-radius: 8px;
-  padding: 0.625rem 0.75rem;
-}
-.pwd-item-meta {
+.import-option {
   display: flex;
   flex-direction: column;
-  gap: 0.2rem;
-  margin-bottom: 0.5rem;
+  align-items: flex-start;
+  gap: .65rem;
+  border: 1px solid #cfdeed;
+  border-radius: 16px;
+  background: #fff;
+  padding: clamp(1rem, 2vw, 1.5rem);
+  min-width: 0;
 }
-.pwd-item-meta small {
-  color: #92400e;
-}
-.pwd-item-form {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-}
-.pwd-item-form input {
-  flex: 1 1 220px;
-}
+.import-option.drop { border: 1px dashed #91afcb; background: #f6faff; }
+.import-option h2 { margin: 0; font-size: 1.08rem; }
+.import-option summary { cursor: pointer; }
+.import-option details { max-width: 100%; }
+.import-option details p { margin-block: .4rem; }
+.import-option label input { width: 16px; height: 16px; accent-color: #145ebe; }
+.watch-actions { margin-block: .4rem; max-width: 100%; }
+.watch-actions button { max-width: 100%; overflow-wrap: anywhere; white-space: normal; }
+.watch-error { color: #972b2b; }
+ul.watch-error { margin: 0; padding-left: 1rem; font-size: .84rem; }
+.watch-status { color: #155c49; }
+.receipts, .pwd-queue { display: grid; gap: .5rem; margin-top: .9rem; }
+.receipt, .pwd-item { padding: .8rem 1rem; border-radius: 12px; border: 1px solid #ccdeef; background: #fff; }
+.receipt { justify-content: space-between; font-size: .9rem; }
+.receipt strong { margin-right: .5rem; }
+.pwd-item { border-color: #eac073; background: #fffbeb; }
+.pwd-item-meta { display: grid; gap: .25rem; margin-bottom: .5rem; }
+.pwd-item-meta small { color: #85420e; }
+.pwd-item-form input { flex: 1 1 220px; min-width: 0; }
 </style>

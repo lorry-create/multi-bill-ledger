@@ -74,7 +74,8 @@ async function submit() {
     await signIn(username.value, password.value);
     const next = route.query.next;
     const target = typeof next === "string" ? router.resolve(next) : null;
-    if (target?.path === "/transactions") router.replace(target.fullPath);
+    if (target?.path === "/sync") router.replace("/sync");
+    else if (target?.path === "/transactions") router.replace(target.fullPath);
     else router.push("/report");
   } catch (e) {
     if (
@@ -222,8 +223,8 @@ async function submit() {
           当前为合成数据演示模式，输入任意账号密码即可预览界面。
         </p>
         <nav class="account-access-links" aria-label="账号注册与找回">
-          <RouterLink to="/register">注册账号</RouterLink>
-          <RouterLink to="/reset-password">忘记密码</RouterLink>
+          <RouterLink :to="route.query.next === '/sync' ? '/register?next=/sync' : '/register'">注册账号</RouterLink>
+          <RouterLink :to="route.query.next === '/sync' ? '/reset-password?next=/sync' : '/reset-password'">忘记密码</RouterLink>
         </nav>
         <p class="login-security">你的账单仅在本人登录后可见</p>
       </div>

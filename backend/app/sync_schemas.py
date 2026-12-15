@@ -101,6 +101,7 @@ class SyncRunCreateInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     source: Source
+    require_review: bool = False
     target_month: Optional[str] = Field(default=None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
 
 
@@ -143,6 +144,7 @@ class AgentHeartbeatInput(BaseModel):
     agent_version: str = Field(default="0.1.0", max_length=32)
     hostname: str = Field(default="", max_length=128)
     connectors: dict[Source, AgentConnectorReport] = Field(default_factory=dict)
+    claim_limit: int = Field(default=10, ge=0, le=10)
 
 
 class AgentPendingRun(BaseModel):
@@ -236,6 +238,8 @@ class LocalAgentStatusOut(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     available: bool
+    desktop_ready: bool | None = None
+    browser_ready: bool | None = None
     running: bool
     pid: Optional[int] = None
     token_prefix: Optional[str] = None

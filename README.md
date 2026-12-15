@@ -2,24 +2,24 @@
 
 多源账单导入与个人财务管理。契约版本 0.2.0，日期 2026 年 11 月 10 日。
 
-## 新环境 3 步克隆运行（开箱即用，零额外依赖）
+## Windows 快速开始：微信、支付宝账单
 
-> **说明**：Windows 克隆后直接双击根目录 `start_all.bat`，脚本会自动初始化数据库并自动补齐桌面自动采集依赖（`agent[windows]`），打开 `/sync` 页面点击 **「一键启动自动采集助手」** 即可全自动采集微信 / 支付宝账单；若当前环境暂缺依赖，网页顶部也提供 **「一键安装依赖并启动」**。同时内置网页目录监听与邮箱 IMAP 拉取作为补充方式。
+先确认拿到了**包含本版启动器和同步页的完整代码**（含 `tools/start_portable.py`、`contracts/examples.json`、`web/package-lock.json`）。请克隆或切换到 [`feat/auto-sync`](https://github.com/lorry-create/multi-bill-ledger/tree/feat/auto-sync) 分支；默认分支 `main` 尚未包含本版。
 
-```bash
-# 1. 安装后端与前端依赖
-pip install -r backend/requirements.txt
-cd web && npm install && cd ..
+1. 在可写的本地目录解压或克隆。安装 **64 位 Python 3.13.7 或以上的 3.13 系列**（含 pip、venv 和 Python 启动器或加入 PATH）、**Node.js 22 或以上**（含 npm），首次安装需要联网。
+2. 双击根目录 **`start_all.bat`**，或在 PowerShell 执行 `.\start_all.bat`。脚本会建独立虚拟环境，按 `backend/requirements.txt`、`web/package-lock.json` 安装依赖（前端用 `npm ci`），构建网页、迁移 SQLite，在本机服务就绪后打开 [同步页](http://127.0.0.1:8765/sync)。保持窗口开启，按 Ctrl+C 停止。
+3. 首次注册本地账号并登录，打开「同步」选择账期。**无需先选文件或目录。** 点击采集按钮时才绑定和启动本机助手。网页版助手只领取网页发起的任务，不自动监听下载目录、不执行定时同步。核对后再确认入账。
+   - **自动获取微信账单**：登录本机电脑版微信并保持桌面解锁。助手查找「微信支付」会话中覆盖所选月份的「账单流水文件」卡片，自动点击、另存并送去核对。运行时不要切换窗口。若平台尚未下发、卡片过期或日期不符，需本人先在手机微信申请该月流水；不能凭空生成微信未提供的历史账单。
+   - **打开支付宝获取账单**：助手开启一个可见的专用浏览器窗口，进入支付宝官方交易记录页。若需登录、扫码或二次验证，请本人按官方提示完成。助手核对查询日期后继续下载；页面变化、账户无导出权限或无法验证日期时可能需要手动操作，不会绕过验证。
 
-# 2. 初始化数据库（16 张表，幂等可重复执行）
-cd backend && python -m app.migrate && cd ..
+**使用条件**：在本机已解锁的 Windows 桌面运行，支付宝另需 Edge、Chrome 或 Playwright Chromium。没有可用浏览器时，停止启动器再运行 `.\start_all.bat --install-browser`，仅安装项目专用 Chromium 后启动。首次需联网安装直采依赖，若失败可在同步页重试。云端网站无法直接控制访问者电脑，不能通过一台远程服务器代替本机助手。助手通过回环地址将账单送至本机服务。仅处理本人有权使用的账单。
 
-# 3. 启动服务（Windows 可直接双击根目录 start_all.bat；或分别启动前后端）
-cd backend && python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
-cd web && npm run dev
-```
+**文件导入是备用入口**：可以手选、拖入，或在支持的桌面浏览器中授权一个专用文件夹。默认只收新增文件，离开同步页即停止；访问非本机服务时请使用可信 HTTPS，文件会上传至该服务。
 
-（若仓库默认分支尚未合并 `feat/auto-sync`，拉取完整自动同步与银行对账功能请先执行 `git checkout feat/auto-sync`。）
+- 目录收取支持 CSV/XLSX/ZIP，微信文件名以 `微信支付账单` 开头，支付宝以 `alipay_record` 开头（不区分大小写）或包含 `支付宝`。加密 ZIP 按提示输入本次解压码，不保存密码。重复投递同账号同来源的相同内容会复用原批次。
+- 本机模式仅监听 `127.0.0.1`，不使用开发目录的 `.env`、旧数据库或已有 `web/node_modules`。数据和密钥在 `runtime/portable/data/default/`，其中 `desktop/` 含按归账账号隔离的专用浏览器登录态和下载文件。**备份时同时保留 ledger.db 和 secrets.json**，勿公开或提交。换电脑重新启动不等于迁移旧账号和账本。
+- 遇到端口占用：`.\start_all.bat --port 8766`。需要单独演练：`.\start_all.bat --no-browser --profile direct-acceptance --port 18766`，手动打开输出的地址。依赖安装失败请核对网络、磁盘空间和上述版本后重试；如缓存损坏，停止服务，仅重命名 `runtime/portable/.venv` 或 `runtime/portable/node_modules` 再启动，**不要删除 data**。
+- 验收：`.\start_all.bat --smoke --port 18765` 用临时空库检查依赖、就绪、网页和注册验证码，运行真实 Windows 组件和合成图像 OCR 自检，并验证助手能随父进程退出，不登录支付平台、不弹浏览器，完成后自动退出。此项不等同于实机扫码成功。备用导入验收时把 [两份合成样本](fixtures/real_format_samples/) 的副本分别命名为 `微信支付账单明细_演示.csv`、`alipay_record_demo.csv`，在授权后放入空目录，期望两个待核对批次、各 6 条草稿、未确认入账 0 条。详见[导入计划和验收边界](docs/29_portable_bill_import_plan.md)。
 
 ---
 

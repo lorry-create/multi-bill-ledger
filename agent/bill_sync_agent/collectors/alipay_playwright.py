@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import parse_qs, urlsplit
 
+from ..desktop import browser_desktop_ready, system_browsers
 from ..utils.archive import extract_bill_files
 from .base import CollectResult
 
@@ -123,6 +124,11 @@ class AlipayPlaywrightCollector:
     ) -> CollectResult:
         month = target_month or previous_month()
         start_str, end_str = month_date_range(month)
+        if not browser_desktop_ready():
+            return CollectResult(
+                source="alipay", target_month=month, error_code="NON_INTERACTIVE_SESSION",
+                error_message="当前没有可见桌面，请在本机解锁会话后启动归账，在弹出的官方窗口本人扫码。",
+            )
 
         try:
             from playwright.sync_api import TimeoutError as PwTimeout  # noqa: PLC0415
@@ -132,7 +138,7 @@ class AlipayPlaywrightCollector:
                 source="alipay",
                 target_month=month,
                 error_code="PLAYWRIGHT_NOT_INSTALLED",
-                error_message="未安装 playwright，请执行 pip install playwright && playwright install chromium",
+                error_message="请在同步页安装直采依赖，或重新运行 start_all.bat。",
             )
 
         self._profile_dir.mkdir(parents=True, exist_ok=True)
@@ -150,21 +156,26 @@ class AlipayPlaywrightCollector:
                     viewport={"width": 1280, "height": 860},
                 )
                 context = None
-                last_launch_err: Exception | None = None
-                for channel in (None, "msedge", "chrome"):
+                managed = Path(p.chromium.executable_path)
+                candidates = ([managed] if managed.is_file() else []) + system_browsers()
+                if not candidates:
+                    return CollectResult(
+                        source="alipay", target_month=month, error_code="ALIPAY_BROWSER_MISSING",
+                        error_message="未找到可见浏览器。请安装 Edge/Chrome，或运行 start_all.bat --install-browser。",
+                    )
+                for executable in candidates:
                     try:
-                        opts = dict(launch_kwargs)
-                        if channel is not None:
-                            opts["channel"] = channel
-                        context = p.chromium.launch_persistent_context(**opts)
-                        if channel is not None:
-                            logger.info("已使用本机浏览器 channel=%s 启动支付宝采集窗口", channel)
+                        context = p.chromium.launch_persistent_context(
+                            executable_path=str(executable), **launch_kwargs,
+                        )
                         break
                     except Exception as exc:
-                        last_launch_err = exc
-                        continue
+                        logger.warning("可见浏览器未启动：%s (%s)", executable.name, type(exc).__name__)
                 if context is None:
-                    raise last_launch_err or RuntimeError("无法启动 Chromium/Edge/Chrome 浏览器")
+                    return CollectResult(
+                        source="alipay", target_month=month, error_code="ALIPAY_BROWSER_LAUNCH_FAILED",
+                        error_message="浏览器无法启动，请关闭归账专用支付窗口、解锁桌面后重试，或运行 start_all.bat --install-browser。",
+                    )
                 try:
                     page = context.pages[0] if context.pages else context.new_page()
                     page.goto(ALIPAY_PERSONAL_BILL_URL, wait_until="domcontentloaded", timeout=30000)
@@ -258,12 +269,12 @@ class AlipayPlaywrightCollector:
                 error_message="等待支付宝账单下载超时，请确认已完成二次验证或重试",
             )
         except Exception as exc:
-            logger.exception("支付宝自动导出失败")
+            logger.warning("支付宝自动导出失败：%s", type(exc).__name__)
             return CollectResult(
                 source="alipay",
                 target_month=month,
                 error_code="ALIPAY_EXPORT_FAILED",
-                error_message=f"支付宝自动导出异常：{exc}",
+                error_message="支付宝导出未完成，请确认官方交易记录页可访问、账户允许导出，并在验证后重试。",
             )
 
         if not downloaded_files:
