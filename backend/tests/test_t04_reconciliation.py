@@ -1,4 +1,4 @@
-"""T04 跨来源待对账（规则召回 + DeepSeek 语义复核 + 月报/预算/导出联动）测试。
+"""T04 跨来源待对账（本地规则 + 月报/预算/导出联动）测试。
 
 运行（在 backend/ 目录）：
     python -m unittest tests.test_t04_reconciliation -v
@@ -34,7 +34,6 @@ from app.intelligence.reconciler import (  # noqa: E402
     ReconciliationCandidate,
     TxnView,
     find_reconciliation_candidates,
-    verify_candidates_with_deepseek,
 )
 from app.main import app  # noqa: E402
 from app.security import hash_password  # noqa: E402
@@ -151,82 +150,6 @@ class ReconcilerUnitTest(unittest.TestCase):
         self.assertEqual("t1", cands[0].primary.id)
         self.assertEqual("t2", cands[0].secondary.id)
 
-    def test_deepseek_verification_desensitizes_and_handles_verdicts(self) -> None:
-        """DeepSeek 语义复核：严格脱敏、支持确认与 unrelated 提示、异常自动降级。"""
-        txns = [
-            self._view(
-                txn_id="t1",
-                source="wechat",
-                occurred_at="2026-11-12T09:10:00+08:00",
-                amount_fen=1800,
-                merchant="瑞幸咖啡",
-            ),
-            self._view(
-                txn_id="t2",
-                source="bank",
-                occurred_at="2026-11-12T09:11:30+08:00",
-                amount_fen=1800,
-                merchant="网联清算-财付通",
-                account_id="acc-1",
-            ),
-        ]
-        cands = find_reconciliation_candidates(txns)
-        self.assertEqual(1, len(cands))
-
-        captured_payloads: list[dict] = []
-
-        def fake_transport(_url, _headers, payload, _timeout):
-            captured_payloads.append(payload)
-            return 200, {
-                "choices": [
-                    {
-                        "message": {
-                            "content": json.dumps(
-                                {
-                                    "results": [
-                                        {
-                                            "candidate_id": "0",
-                                            "verdict": "r1_same_expense",
-                                            "confidence": 96,
-                                            "reason": "微信消费后90秒内银行卡通过财付通同额扣款，确认为同笔消费。",
-                                        }
-                                    ]
-                                },
-                                ensure_ascii=False,
-                            )
-                        }
-                    }
-                ]
-            }
-
-        evaluated, fallback = verify_candidates_with_deepseek(
-            cands, api_key="sk-test", transport=fake_transport
-        )
-        self.assertEqual(1, evaluated)
-        self.assertIsNone(fallback)
-        self.assertEqual("deepseek", cands[0].match_source)
-        self.assertEqual(96, cands[0].confidence)
-        self.assertIn("财付通同额扣款", cands[0].reason)
-
-        # 验证脱敏：发送给大模型的载荷绝不包含交易 ID 或账号 ID
-        sent_text = json.dumps(captured_payloads[0], ensure_ascii=False)
-        self.assertNotIn("acc-1", sent_text)
-        self.assertNotIn("source_transaction_id", sent_text)
-
-        # 超时降级测试：绝不伪造 deepseek
-        cands2 = find_reconciliation_candidates(txns)
-
-        def timeout_transport(_url, _headers, _payload, _timeout):
-            raise TimeoutError("mock timeout")
-
-        ev2, fb2 = verify_candidates_with_deepseek(
-            cands2, api_key="sk-test", transport=timeout_transport
-        )
-        self.assertEqual(0, ev2)
-        self.assertIsNotNone(fb2)
-        self.assertEqual("rule", cands2[0].match_source)
-
-
 class ReconciliationApiTest(unittest.TestCase):
     """端到端对账 API 与月报/预算/流水/导出联动测试。"""
 
@@ -313,6 +236,27 @@ class ReconciliationApiTest(unittest.TestCase):
         finally:
             db.close()
         return tid
+
+    def test_legacy_ai_option_never_sends_transactions(self):
+        account = self._create_account("pingan", "TEST-ACCOUNT-PRIVATE")
+        self._insert_txn(source="wechat", occurred_at="2026-11-08T12:05:00+08:00",
+                         amount_fen=3800, merchant="喜茶测试标识", description="TEST-PRIVATE")
+        self._insert_txn(source="bank", occurred_at="2026-11-08T12:06:10+08:00", amount_fen=3800,
+                         merchant="财付通快捷支付", description="TEST-PRIVATE-NOTE", account_id=account)
+        from dataclasses import replace
+        settings = replace(app.state.settings, deepseek_api_key="test-key")
+        with patch.object(app.state, "settings", settings), patch(
+            "urllib.request.build_opener", side_effect=AssertionError("unexpected outbound")
+        ):
+            res = self.client.post("/api/reconciliations/scan",
+                                  headers={"X-CSRF-Token": self.csrf},
+                                  json={"month": "2026-11", "use_ai": True})
+        self.assertEqual(200, res.status_code, res.text)
+        body = res.json()
+        self.assertEqual(1, body["created_candidates"])
+        self.assertEqual(0, body["ai_evaluated"])
+        self.assertIn("仅在本地", body["ai_fallback_reason"])
+        self.assertEqual("rule", body["items"][0]["match_source"])
 
     def test_r1_confirm_recalculates_report_budget_csv_and_revert_restores(self) -> None:
         """R1 闭环：确认后月报/预算仅计一次、CSV 标注对账状态且支持口径筛选、撤销立即恢复。"""

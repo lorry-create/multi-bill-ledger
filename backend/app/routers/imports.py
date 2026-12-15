@@ -36,7 +36,6 @@ from ..contracts import (
 from ..crypto import CryptoError, decrypt_bytes
 from ..deps import AuthContext, get_db, require_csrf, require_session
 from ..errors import ApiError
-from ..intelligence import build_intelligence
 from ..intelligence.bank_parser import decrypt_pdf_in_memory
 from ..http_utils import content_disposition
 from ..services import accounts as accounts_service
@@ -272,12 +271,8 @@ def resolve_import_missing(
     db: Session = Depends(get_db),
 ) -> JSONResponse:
     settings = request.app.state.settings
-    provider = getattr(request.app.state, "intelligence_provider", None)
-    if provider is None:
-        provider = build_intelligence(settings.intelligence_provider)
-        request.app.state.intelligence_provider = provider
     batch = imports.load_owned(db, auth.user.id, id)
-    model = imports.resolve_missing_batch(db, batch, payload, settings, provider)
+    model = imports.resolve_missing_batch(db, batch, payload, settings)
     return _omit_optional_none(model, "duplicate_match")
 
 

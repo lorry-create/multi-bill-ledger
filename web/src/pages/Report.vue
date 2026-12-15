@@ -42,7 +42,7 @@ const vFlowInView: ObjectDirective<HTMLElement> = {
   unmounted(element) { flowObserver.unobserve(element); },
 };
 onUnmounted(() => flowObserver.disconnect());
-const dedupStats = ref<{ count: number; savedFen: number } | null>(null);
+const confirmedReconciliationCount = ref(0);
 const currentMonth = new Date()
   .toLocaleDateString("sv-SE", { timeZone: "Asia/Shanghai" })
   .slice(0, 7);
@@ -402,6 +402,7 @@ async function load() {
   const requestedMonth = month.value;
   loading.value = true;
   activeIncome.value = null;
+  confirmedReconciliationCount.value = 0;
   error.value = "";
   exportRetryable.value = false;
   try {
@@ -454,17 +455,13 @@ async function load() {
     report.value = nextReport;
     incomeParts.value = [...totals.values()]
       .sort((a, b) => b.amount_fen - a.amount_fen);
-    void listReconciliations({ status: "confirmed", month: month.value })
+    void listReconciliations({ status: "confirmed", month: requestedMonth })
       .then((res) => {
         if (request !== reportRequest) return;
-        let saved = 0;
-        for (const item of res.items) {
-          saved += item.primary_txn.amount_fen * (item.excluded_txn_ids.length || 1);
-        }
-        dedupStats.value = { count: res.items.length, savedFen: saved };
+        confirmedReconciliationCount.value = res.items.length;
       })
       .catch(() => {
-        if (request === reportRequest) dedupStats.value = null;
+        // 对账提示为辅助信息；拉取失败时不生成任何金额或完成提示。
       });
   } catch (e) {
     if (request === reportRequest) {
@@ -539,8 +536,16 @@ async function exportPdf() {
       status?: number;
       payload?: { error?: { code?: string } };
     };
-    exportRetryable.value =
-      err?.payload?.error?.code === "EXPORT_UNAVAILABLE" || err?.status === 503;
+    if (month.value !== exportedMonth) return;
+    if (err?.payload?.error?.code === "MONTHLY_REPORT_INCOMPLETE") {
+      // 导出时可能发现页面加载后新增的数据异常：不再展示旧数字。
+      report.value = null;
+      confirmedReconciliationCount.value = 0;
+      exportRetryable.value = false;
+    } else {
+      exportRetryable.value =
+        err?.payload?.error?.code === "EXPORT_UNAVAILABLE" || err?.status === 503;
+    }
     error.value = errorText(e);
   } finally {
     exporting.value = false;
@@ -612,13 +617,12 @@ function goCategory(category: Category, flow_type?: "income" | "expense") {
     <template v-else-if="report">
       <MonthlyReminderBanner v-if="!isDemo" :month="month" />
       <div
-        v-if="dedupStats && dedupStats.count > 0"
+        v-if="confirmedReconciliationCount > 0"
         style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding:10px 14px;margin-bottom:14px;border-radius:10px;border:1px solid #bbf7d0;background:#f0fdf4;color:#166534;font-size:13px;"
         role="status"
       >
         <span>
-          跨源去重已生效：本月已剔除 <strong>{{ dedupStats.count }}</strong> 组跨来源重复/互转，避免重复计账
-          <strong>{{ yuan(dedupStats.savedFen) }}</strong>
+          本月相关记录中有 <strong>{{ confirmedReconciliationCount }}</strong> 组已确认对账，月报按对账结果统计。
         </span>
         <RouterLink to="/reconciliation" style="color:#15803d;font-weight:600;">查看对账明细 →</RouterLink>
       </div>

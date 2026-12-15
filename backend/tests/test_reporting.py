@@ -238,6 +238,49 @@ class ReportingTest(unittest.TestCase):
         self.assertEqual(dining.remaining_fen, -20000)
         self.assertEqual(dining.over_fen, 20000)
 
+    def test_cross_month_links_refund_and_repayment_manual_totals(self) -> None:
+        user = "m1-cross-month"
+        with self.factory() as db:
+            db.add(models.User(id=user, username=user, password_hash="x", is_active=True))
+            db.flush()
+            # 12 月主消费 80 元；11 月另有真实消费 20 元。
+            _tx(db, user, 1, 8000, "expense", "dining", "2026-12-01T00:01:00+08:00")
+            _tx(db, user, 2, 8000, "expense", "dining", "2026-11-30T23:59:00+08:00")
+            _tx(db, user, 3, 2000, "expense", "dining", "2026-11-29T12:00:00+08:00")
+            # 12 月退款 13 元只计一次，部分退款不当收入。
+            _tx(db, user, 4, 1300, "refund", "dining", "2026-12-04T12:00:00+08:00")
+            _tx(db, user, 5, 1300, "income", "other", "2026-12-04T12:01:00+08:00")
+            # 已关联的内部还款，两边都不计进收支。
+            _tx(db, user, 6, 15000, "expense", "other", "2026-12-05T12:00:00+08:00")
+            _tx(db, user, 7, 15000, "income", "other", "2026-12-05T12:01:00+08:00")
+            db.flush()
+            for first, second, relation in (
+                (1, 2, "r1_same_expense"),
+                (4, 5, "r4_refund_dedupe"),
+                (6, 7, "r3_internal_transfer"),
+            ):
+                db.add(models.ReconciliationLink(
+                    id=f"m1-link-{first}", user_id=user, primary_txn_id=f"tx-{user}-{first}",
+                    secondary_txn_id=f"tx-{user}-{second}", pair_key=f"m1-pair-{first}-{second}",
+                    relation_type=relation, status="confirmed", month_index="2026-12",
+                    encrypted_detail=encrypt_json(KEY, {}),
+                ))
+            db.flush()
+            # 已排除的记录不参与报表；它无法读取不应阻断其余可核实的数据。
+            db.get(models.Transaction, f"tx-{user}-2").encrypted_payload = "damaged-ciphertext"
+            november = build_monthly_report(db, user, "2026-11", KEY)
+            december = build_monthly_report(db, user, "2026-12", KEY)
+
+        self.assertEqual(november.totals.model_dump(), {
+            "income_fen": 0, "gross_expense_fen": 2000, "refund_fen": 0,
+            "net_expense_fen": 2000, "balance_fen": -2000,
+        })
+        self.assertEqual(december.totals.model_dump(), {
+            "income_fen": 0, "gross_expense_fen": 8000, "refund_fen": 1300,
+            "net_expense_fen": 6700, "balance_fen": -6700,
+        })
+        self.assertEqual(sum(row.net_expense_fen for row in december.daily_trend), 6700)
+
     # ---- 空月份与边界 ----
 
     def test_empty_month(self) -> None:

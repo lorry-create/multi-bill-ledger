@@ -21,7 +21,7 @@ _MONTH_PATTERN = r"^\d{4}-(0[1-9]|1[0-2])$"
 _ERR = {"model": Error, "description": "统一错误结构"}
 
 
-@router.get("/monthly", response_model=MonthlyReport, responses={401: _ERR, 422: _ERR})
+@router.get("/monthly", response_model=MonthlyReport, responses={401: _ERR, 422: _ERR, 503: _ERR})
 def get_monthly_report(
     request: Request,
     month: str = Query(pattern=_MONTH_PATTERN, description="YYYY-MM，必填，不静默默认当月"),

@@ -65,7 +65,7 @@ from app.intelligence import (  # noqa: E402
     resolve_missing_deterministic,
 )
 from app.intelligence.ocr import OcrLine  # noqa: E402
-from app.main import app  # noqa: E402
+from app.main import app, create_app  # noqa: E402
 from app.security import hash_password  # noqa: E402
 
 CST = timezone(timedelta(hours=8))
@@ -308,165 +308,104 @@ class OcrParsingTest(unittest.TestCase):
 
 
 class DeepSeekClassificationTest(unittest.TestCase):
-    def test_priority_and_sanitized_payload(self) -> None:
-        captured_payloads: list[dict] = []
+    def test_default_never_calls_network_even_with_key(self):
+        with patch.dict(os.environ, {"AI_PRIVATE_CLASSIFICATION_ENABLED": "0"}):
+            provider = DeepSeekIntelligence(
+                api_key="test-key", transport=lambda *args: self.fail("unexpected outbound request")
+            )
+            result = provider.classify_transactions(
+                [_draft("private-row", "姓名测试-敏感标记", "学习用品")], [], use_llm=True
+            )[0]
+        self.assertEqual(Category.pending, result.category)
+        self.assertEqual(ClassificationSource.pending, result.classification_source)
+        self.assertIn("本地规则未命中", result.classification_reason)
 
+    def test_rules_first_constant_public_dictionary_and_nonbinding_advice(self):
+        captures = []
         def transport(url, headers, payload, timeout):
-            captured_payloads.append(payload)
-            return 200, {
-                "choices": [
-                    {
-                        "message": {
-                            "content": json.dumps(
-                                {
-                                    "items": [
-                                        {
-                                            "row_id": "r3",
-                                            "category": "health",
-                                            "reason": "社区健康服务中心属于医疗健康",
-                                        }
-                                    ]
-                                },
-                                ensure_ascii=False,
-                            )
-                        }
-                    }
-                ],
-                "usage": {"prompt_tokens": 50, "completion_tokens": 20, "total_tokens": 70},
-            }
+            captures.append(json.dumps(payload, ensure_ascii=False))
+            self.assertLessEqual(timeout, 4)
+            return 200, {"choices": [{"message": {"content": json.dumps({
+                "suggestions": {"学习用品": "education", "厨具": "shopping",
+                                "织物养护": "BAD_MODEL_SECRET", "隐私标记": "health"},
+            }, ensure_ascii=False)}}]}
 
-        rule = ClassificationRule(
-            id="rule-1",
-            version=1,
-            source=Source.wechat,
-            merchant_normalized=normalize_merchant("星巴克咖啡"),
-            category=Category.shopping,
-            enabled=True,
-        )
+        provider = DeepSeekIntelligence(api_key="test-key", private_classification_enabled=True, transport=transport)
+        rules = [ClassificationRule(id="rule-1", version=1, source=Source.wechat,
+                                    merchant_normalized="记住商户", category=Category.transport, enabled=True)]
         rows = [
-            _draft("r1", "星巴克咖啡"),
-            _draft("r2", "北京地铁"),
-            _draft("r3", "社区健康服务中心", "年度常规复查", order_id="SENSITIVE-ORDER-999"),
+            _draft("ROW-PRIVATE-01", "姓名代号PRIVATE", "学习用品"),
+            _draft("ROW-PRIVATE-02", "瑞幸咖啡", "学习用品"),
+            _draft("ROW-PRIVATE-03", "记住商户", "学习用品"),
+            _draft("ROW-PRIVATE-04", "机构PRIVATE", "手机13800138000备注PRIVATE"),
+            _draft("ROW-PRIVATE-05", "机构PRIVATE", "织物养护"),
         ]
-        provider = DeepSeekIntelligence(api_key="sk-test-123", transport=transport)
-        results = provider.classify_transactions(rows, [rule], use_llm=True)
+        out = provider.classify_transactions(rows, rules, use_llm=True)
+        self.assertEqual([r.row_id for r in rows], [r.row_id for r in out])
+        self.assertEqual(ClassificationSource.pending, out[0].classification_source)
+        self.assertEqual(Category.pending, out[0].category)
+        self.assertIn("脱敏 AI 建议「教育」", out[0].classification_reason)
+        self.assertNotIn("BAD_MODEL_SECRET", out[4].classification_reason)
+        self.assertEqual(ClassificationSource.general_rule, out[1].classification_source)
+        self.assertEqual(ClassificationSource.user_rule, out[2].classification_source)
+        self.assertNotIn("AI 建议", out[3].classification_reason)
+        second = provider.classify_transactions([_draft("different", "another", "厨具")], [], use_llm=True)
+        self.assertIn("脱敏 AI 建议「购物」", second[0].classification_reason)
+        self.assertEqual(2, len(captures))
+        self.assertEqual(captures[0], captures[1])  # no match, count, or transaction dependency
+        for sentinel in ("PRIVATE", "13800138000", "ORD-SECRET-123", "2550", "2026-11-10", "row_id"):
+            self.assertNotIn(sentinel, captures[0])
 
-        self.assertEqual(results[0].category, Category.shopping)
-        self.assertEqual(results[0].classification_source, ClassificationSource.user_rule)
-        self.assertEqual(results[1].category, Category.transport)
-        self.assertEqual(results[1].classification_source, ClassificationSource.general_rule)
-        self.assertEqual(results[2].category, Category.health)
-        self.assertEqual(results[2].classification_source, ClassificationSource.deepseek)
-
-        # 只有未命中规则的 r3 发给 DeepSeek，且不得携带交易单号
-        self.assertEqual(len(captured_payloads), 1)
-        sent_user_msg = captured_payloads[0]["messages"][1]["content"]
-        self.assertNotIn("r1", sent_user_msg)
-        self.assertNotIn("r2", sent_user_msg)
-        self.assertNotIn("SENSITIVE-ORDER-999", sent_user_msg)
-        self.assertEqual(provider.last_usage_stats["total_tokens"], 70)
-
-    def test_retries_once_on_timeout_then_succeeds(self) -> None:
-        attempts = 0
-
-        def flaky_transport(url, headers, payload, timeout):
-            nonlocal attempts
-            attempts += 1
-            if attempts == 1:
-                raise TimeoutError("simulated timeout")
-            return 200, {
-                "choices": [
-                    {
-                        "message": {
-                            "content": json.dumps(
-                                {"items": [{"row_id": "r1", "category": "other", "reason": "杂项"}]}
-                            )
-                        }
-                    }
-                ],
-                "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
-            }
-
-        provider = DeepSeekIntelligence(api_key="sk-test-123", transport=flaky_transport)
-        results = provider.classify_transactions([_draft("r1", "未知商铺")], [], use_llm=True)
-        self.assertEqual(attempts, 2)
-        self.assertEqual(results[0].category, Category.other)
-        self.assertEqual(results[0].classification_source, ClassificationSource.deepseek)
-
-    def test_timeout_falls_back_to_pending_without_faking_source(self) -> None:
-        def always_timeout(url, headers, payload, timeout):
-            raise TimeoutError("timed out")
-
-        provider = DeepSeekIntelligence(api_key="sk-test-123", transport=always_timeout)
-        rows = [_draft("r1", "麦当劳"), _draft("r2", "未知商铺A")]
-        results = provider.classify_transactions(rows, [], use_llm=True)
-        self.assertEqual(results[0].classification_source, ClassificationSource.general_rule)
-        self.assertEqual(results[1].category, Category.pending)
-        self.assertEqual(results[1].classification_source, ClassificationSource.pending)
-        self.assertEqual([i.code for i in results[1].issues], [MODEL_TIMEOUT])
-
-    def test_duplicate_unknown_missing_row_ids_never_mismatch(self) -> None:
-        def bad_mapping_transport(url, headers, payload, timeout):
-            return 200, {
-                "choices": [
-                    {
-                        "message": {
-                            "content": json.dumps(
-                                {
-                                    "items": [
-                                        {"row_id": "r1", "category": "dining", "reason": "dup1"},
-                                        {"row_id": "r1", "category": "shopping", "reason": "dup2"},
-                                        {"row_id": "unknown-99", "category": "health", "reason": "x"},
-                                        {"row_id": "r3", "category": "not_a_category", "reason": "bad"},
-                                    ]
-                                }
-                            )
-                        }
-                    }
-                ]
-            }
-
-        provider = DeepSeekIntelligence(api_key="sk-test-123", transport=bad_mapping_transport)
-        rows = [_draft("r1", "未知甲"), _draft("r2", "未知乙"), _draft("r3", "未知丙")]
-        results = provider.classify_transactions(rows, [], use_llm=True)
-        self.assertEqual([r.row_id for r in results], ["r1", "r2", "r3"])
-        self.assertTrue(all(r.category == Category.pending for r in results))
-        self.assertTrue(all(r.classification_source == ClassificationSource.pending for r in results))
-        self.assertEqual(results[0].issues[0].code, MODEL_OUTPUT_INVALID)
-        self.assertEqual(results[1].issues[0].code, MODEL_OUTPUT_INVALID)
-        self.assertEqual(results[2].issues[0].code, ISSUE_CATEGORY_UNCERTAIN)
-
-    def test_batch_concurrency_respects_all_rows(self) -> None:
-        def batch_transport(url, headers, payload, timeout):
-            txs = json.loads(payload["messages"][1]["content"])["transactions"]
-            return 200, {
-                "choices": [
-                    {
-                        "message": {
-                            "content": json.dumps(
-                                {
-                                    "items": [
-                                        {"row_id": tx["row_id"], "category": "other", "reason": "ok"}
-                                        for tx in txs
-                                    ]
-                                }
-                            )
-                        }
-                    }
-                ],
-                "usage": {"prompt_tokens": 20, "completion_tokens": 10, "total_tokens": 30},
-            }
-
+    def test_unknown_text_alone_does_not_trigger_outbound(self):
         provider = DeepSeekIntelligence(
-            api_key="sk-test-123", batch_size=2, transport=batch_transport
+            api_key="test-key", private_classification_enabled=True,
+            transport=lambda *args: self.fail("private-only text must not trigger a request"),
         )
-        rows = [_draft(f"r{i}", f"未知商户{i}") for i in range(5)]
-        results = provider.classify_transactions(rows, [], use_llm=True)
-        self.assertEqual(len(results), 5)
-        self.assertTrue(all(r.classification_source == ClassificationSource.deepseek for r in results))
-        self.assertEqual(provider.last_usage_stats["batches"], 3)
-        self.assertEqual(provider.last_usage_stats["total_tokens"], 90)
+        row = provider.classify_transactions(
+            [_draft("r", "未知商户", "学习用品-姓名隐私备注")], [], use_llm=True
+        )[0]
+        self.assertEqual(Category.pending, row.category)
 
+    def test_limit_timeout_and_offline_are_visible_and_not_success(self):
+        for failure, expected in [
+            (429, "MODEL_RATE_LIMITED"),
+            (TimeoutError(), MODEL_TIMEOUT),
+            (ConnectionError("不得回显的网络标记"), "MODEL_UNAVAILABLE"),
+        ]:
+            with self.subTest(expected=expected):
+                attempts = []
+                def transport(*args):
+                    attempts.append(args)
+                    if isinstance(failure, Exception):
+                        raise failure
+                    return failure, {}
+                provider = DeepSeekIntelligence(
+                    api_key="test-key", private_classification_enabled=True, transport=transport
+                )
+                out = provider.classify_transactions(
+                    [_draft("r", "未知商户", "学习用品"), _draft("control", "瑞幸")],
+                    [], use_llm=True,
+                )
+                self.assertEqual(1, len(attempts))
+                self.assertEqual(Category.pending, out[0].category)
+                self.assertEqual(ClassificationSource.pending, out[0].classification_source)
+                self.assertEqual(expected, out[0].issues[0].code)
+                self.assertIn("转人工确认", out[0].classification_reason)
+                self.assertNotIn("网络标记", out[0].classification_reason)
+                self.assertEqual(Category.dining, out[1].category)
+
+    def test_key_and_enabled_do_not_send_ocr_text(self):
+        ocr = _FakeOcrEngine([
+            _line("账单详情", 20), _line("瑞幸咖啡", 60), _line("-18.00", 100),
+            _line("支付时间 2026-11-11 14:20:00", 140), _line("交易单号 OCR-PRIVATE-00", 180),
+            _line("附言 PRIVATE-OCR-NOTE 手机13800138000", 220),
+        ])
+        provider = DeepSeekIntelligence(
+            api_key="test-key", private_classification_enabled=True, ocr_engine=ocr,
+            transport=lambda *args: self.fail("OCR text must stay local"),
+        )
+        parsed = provider.recognize_bill_image(_png_bytes(), "image/png", "wechat")
+        self.assertEqual(parsed.rows[0].amount_fen, 1800)
 
 class ScreenshotImportApiFlowTest(unittest.TestCase):
     @classmethod
@@ -554,6 +493,61 @@ class ScreenshotImportApiFlowTest(unittest.TestCase):
             self.assertEqual(confirm.json()["created_count"], 1)
 
 
+    def test_file_intake_optional_advice_and_downgrades_through_worker(self):
+        from dataclasses import replace
+        from tests.test_rules_and_exports import _wechat_csv
+        for attempt, outcome in enumerate(("disabled", "ok", "limit", "timeout", "offline")):
+            with self.subTest(outcome=outcome):
+                captures = []
+                def transport(_url, _headers, payload, _timeout):
+                    captures.append(json.dumps(payload, ensure_ascii=False))
+                    if outcome == "limit":
+                        return 429, {}
+                    if outcome == "timeout":
+                        raise TimeoutError
+                    if outcome == "offline":
+                        raise ConnectionError("EXTERNAL-PRIVATE-MARKER")
+                    return 200, {"choices": [{"message": {"content":
+                        json.dumps({"suggestions": {"学习用品": "education"}}, ensure_ascii=False)}}]}
+
+                config = replace(app.state.settings, deepseek_api_key="test-key")
+                provider = DeepSeekIntelligence(
+                    api_key="test-key", private_classification_enabled=outcome != "disabled", transport=transport
+                )
+                data = _wechat_csv([
+                    (f"2026-10-{10+attempt} 10:19:38", "MERCHANT-PRIVATE-CHECK", f"ORDER-PRIVATE-{attempt}"),
+                    (f"2026-10-{10+attempt} 10:20:31", "瑞幸咖啡", f"ORDER-CONTROL-{attempt}"),
+                ]).replace("测试商品".encode(), "学习用品".encode())
+                with patch("app.main.build_intelligence", return_value=provider), TestClient(create_app(config)) as client:
+                    login = client.post(
+                        "/api/auth/login", json={"username": "ocr_tester", "password": "OcrPass@2026"}
+                    )
+                    self.assertEqual(200, login.status_code, login.text)
+                    uploaded = client.post(
+                        "/api/imports",
+                        headers={"X-CSRF-Token": login.json()["csrf_token"]},
+                        data={"source": "wechat", "ingestion_method": "file"},
+                        files={"file": ("wechat.csv", data, "text/csv")},
+                    )
+                    self.assertEqual(202, uploaded.status_code, uploaded.text)
+                    batch = _wait_for_review(client, uploaded.json()["id"])
+                self.assertEqual("pending_review", batch["status"])
+                self.assertEqual(2, len(batch["rows"]))
+                first, control = batch["rows"]
+                self.assertEqual("pending", first["category"])
+                self.assertEqual("pending", first["classification_source"])
+                self.assertEqual("general_rule", control["classification_source"])
+                reason = first["classification_reason"]
+                self.assertNotIn("EXTERNAL-PRIVATE-MARKER", reason)
+                term = {"disabled": "本地规则", "ok": "脱敏 AI 建议「教育」",
+                        "limit": "限流", "timeout": "超时", "offline": "不可用"}[outcome]
+                self.assertIn(term, reason)
+                self.assertEqual(0 if outcome == "disabled" else 1, len(captures))
+                if captures:
+                    for sentinel in ("MERCHANT-PRIVATE", "ORDER-PRIVATE", "10:19:38", "3500", "row_id"):
+                        self.assertNotIn(sentinel, captures[0])
+
+
 class ResolveMissingFieldsTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -572,7 +566,7 @@ class ResolveMissingFieldsTest(unittest.TestCase):
                     )
             db.commit()
 
-    def test_deterministic_and_deepseek_resolve_missing(self) -> None:
+    def test_missing_fields_stay_local_even_when_ai_enabled(self) -> None:
         drafts = [
             TransactionDraft(
                 source_transaction_id=None,
@@ -656,52 +650,18 @@ class ResolveMissingFieldsTest(unittest.TestCase):
         self.assertEqual(year_only[0].issues, [])
         self.assertEqual([i.code for i in year_only[1].issues], [ISSUE_CATEGORY_UNCERTAIN])
 
-        # DeepSeek 自然语言对话补全 + 长数字脱敏校验
-        captured: dict = {}
-
-        def fake_transport(url, headers, payload, timeout):
-            captured["user"] = json.loads(payload["messages"][1]["content"])
-            return 200, {
-                "choices": [
-                    {
-                        "message": {
-                            "content": json.dumps(
-                                {
-                                    "updates": [
-                                        {
-                                            "row_id": "row_m1",
-                                            "occurred_at": "2026-11-06T16:53:00+08:00",
-                                        },
-                                        {
-                                            "row_id": "row_m2",
-                                            "occurred_at": "2026-11-06T17:08:00+08:00",
-                                            "category": "other",
-                                            "reason": "用户说明亲友转账归其他",
-                                        },
-                                        {
-                                            "row_id": "row_m3",
-                                            "occurred_at": "2026-11-01T12:00:00+08:00",
-                                        },
-                                    ]
-                                },
-                                ensure_ascii=False,
-                            )
-                        }
-                    }
-                ],
-                "usage": {"total_tokens": 50},
-            }
-
-        provider = DeepSeekIntelligence(api_key="sk-test-resolve", transport=fake_transport)
+        provider = DeepSeekIntelligence(
+            api_key="test-key", private_classification_enabled=True,
+            transport=lambda *args: self.fail("user instructions must stay local"),
+        )
         resolved = provider.resolve_missing_fields(
             drafts,
             default_year=2026,
-            instruction="前2笔是2026年，第3笔是2026年11月1日 12:00，第2笔归类为其他",
+            instruction="前2笔是2026年，第3笔是2026年11月1日 12:00，第2笔归类为其他；敏感标记13800138000",
         )
-        self.assertNotIn("13800138000", json.dumps(captured["user"], ensure_ascii=False))
         self.assertEqual(resolved[2].occurred_at, datetime(2026, 11, 1, 12, 0, tzinfo=CST))
         self.assertEqual(resolved[1].category, Category.other)
-        self.assertEqual(resolved[1].classification_source, ClassificationSource.deepseek)
+        self.assertEqual(resolved[1].classification_source, ClassificationSource.manual)
         self.assertTrue(all(not r.issues for r in resolved))
 
     @patch("app.main.build_intelligence")
@@ -773,58 +733,10 @@ class ResolveMissingFieldsTest(unittest.TestCase):
                 self.assertEqual(stale.status_code, 409)
                 self.assertEqual(stale.json()["error"]["code"], "VERSION_CONFLICT")
 
-                # 注入超时的 DeepSeek 验证 503 SERVICE_UNAVAILABLE
-                def timeout_transport(*_args, **_kwargs):
-                    raise TimeoutError("timed out")
-
+                # 有 Key 且全局开启可选建议，补全文本仍必须独立于模型/网络。
                 app.state.intelligence_provider = DeepSeekIntelligence(
-                    api_key="sk-timeout", transport=timeout_transport
-                )
-                down = client.post(
-                    f"/api/imports/{batch1_id}/resolve-missing",
-                    headers={"X-CSRF-Token": csrf},
-                    json={
-                        "expected_version": r_detail["version"],
-                        "instruction": "第1笔2026年，第3笔2026年11月1日 12:00",
-                    },
-                )
-                self.assertEqual(down.status_code, 503)
-
-                # 使用正常 mocked DeepSeek 完成全部 3 笔
-                def ok_transport(url, headers, payload, timeout):
-                    req = json.loads(payload["messages"][1]["content"])
-                    row_ids = [r["row_id"] for r in req["rows"]]
-                    return 200, {
-                        "choices": [
-                            {
-                                "message": {
-                                    "content": json.dumps(
-                                        {
-                                            "updates": [
-                                                {
-                                                    "row_id": row_ids[0],
-                                                    "occurred_at": "2026-11-06T16:53:00+08:00",
-                                                },
-                                                {
-                                                    "row_id": row_ids[1],
-                                                    "occurred_at": "2026-11-06T17:08:00+08:00",
-                                                    "category": "other",
-                                                    "reason": "转账归其他",
-                                                },
-                                                {
-                                                    "row_id": row_ids[2],
-                                                    "occurred_at": "2026-11-01T12:00:00+08:00",
-                                                },
-                                            ]
-                                        }
-                                    )
-                                }
-                            }
-                        ]
-                    }
-
-                app.state.intelligence_provider = DeepSeekIntelligence(
-                    api_key="sk-ok", transport=ok_transport
+                    api_key="test-key", private_classification_enabled=True,
+                    transport=lambda *args: self.fail("must not send private notes"),
                 )
                 resolved_resp = client.post(
                     f"/api/imports/{batch1_id}/resolve-missing",
@@ -840,6 +752,7 @@ class ResolveMissingFieldsTest(unittest.TestCase):
                 self.assertEqual(b1_after["version"], r_detail["version"] + 1)
                 self.assertTrue(all(r["occurred_at"] for r in b1_after["rows"]))
                 self.assertEqual(b1_after["rows"][1]["category"], "other")
+                self.assertEqual(b1_after["rows"][1]["classification_source"], "manual")
 
                 # 确认第一笔入账
                 first = b1_after["rows"][0]

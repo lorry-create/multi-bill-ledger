@@ -141,13 +141,13 @@ onMounted(() => {
             {{ data.target_month }} 账单核查清单
             <span class="reminder-pill" :class="{ ok: data.all_complete }">
               <template v-if="!data.config.enabled">提醒已关闭</template>
-              <template v-else-if="data.all_complete">全部齐备</template>
+              <template v-else-if="data.all_complete">当前无待办</template>
               <template v-else-if="data.dismissed">本月已收起</template>
               <template v-else>{{ data.items.length }} 项待处理</template>
             </span>
           </strong>
           <small class="muted">
-            每月 {{ data.config.day_of_month }} 日提醒核对上月账单与跨来源对账
+            每月 {{ data.config.day_of_month }} 日提醒核查；已有记录不代表整月账单齐全。
           </small>
         </div>
       </div>
@@ -186,7 +186,7 @@ onMounted(() => {
         <PlatformLogo :source="cov.source" :size="15" />
         <span>{{ cov.label }}</span>
         <small>
-          <template v-if="cov.status === 'complete'">{{ cov.transaction_count }} 笔</template>
+          <template v-if="cov.status === 'complete'">已有 {{ cov.transaction_count }} 笔</template>
           <template v-else-if="cov.status === 'pending_batch'">待核对</template>
           <template v-else>未导入</template>
         </small>

@@ -45,7 +45,6 @@ import MonthlyReminderBanner from "../components/MonthlyReminderBanner.vue";
 import MailSyncPanel from "../components/MailSyncPanel.vue";
 import BrowserWatchPanel from "../components/BrowserWatchPanel.vue";
 import DesktopSyncPanel from "../components/DesktopSyncPanel.vue";
-import OfficialApiSyncPanel from "../components/OfficialApiSyncPanel.vue";
 import { sources } from "../format";
 import { notify } from "../motion";
 import { auth, errorText, withCsrfRetry } from "../session";
@@ -596,7 +595,7 @@ async function handleStopLocalAgent() {
     <details class="experimental-desktop-section" @toggle="toggleAdvanced">
       <summary class="experimental-summary">
         <div>
-          <strong>高级选项 · 桌面助手、邮箱与官方 API</strong>
+          <strong>高级选项 · 桌面助手</strong>
           <small class="muted">管理助手和连接器。下方高级采集按连接器设置入账，不影响上方按钮的人工核对。</small>
         </div>
         <span>{{ advanced ? "收起" : "展开" }}</span>
@@ -797,8 +796,7 @@ async function handleStopLocalAgent() {
             <pre>{{ localAgent.log_tail.join("\n") }}</pre>
           </div>
         </details>
-        <MailSyncPanel @fetched="loadHistory(true)" />
-        <OfficialApiSyncPanel @synced="loadHistory(true)" />
+        <MailSyncPanel v-if="localAgent?.available" @fetched="loadHistory(true)" />
       </div>
     </details>
   </section>

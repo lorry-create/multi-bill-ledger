@@ -3017,6 +3017,36 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "SERVICE_UNAVAILABLE",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "MONTHLY_REPORT_INCOMPLETE": {
+                    "value": {
+                      "error": {
+                        "code": "MONTHLY_REPORT_INCOMPLETE",
+                        "message": "本月部分账单或预算无法读取，暂不能生成月报或导出 PDF。请联系管理员检查存储密钥和备份。",
+                        "details": {}
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "headers": {
+              "X-Contract-Version": {
+                "description": "当前协作契约版本",
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              }
+            }
           }
         },
         "parameters": [
@@ -3040,7 +3070,8 @@
         "x-action": "选月份、修改后刷新",
         "x-frontend-function": "getMonthlyReport",
         "x-business-rules": [
-          "month必填。返回统一汇总、分类毛支出、全月日趋势和预算。列表/图表/导出共用相同口径，空月返回0与完整日期序列。"
+          "month必填。返回统一汇总、分类毛支出、全月日趋势和预算。列表/图表/导出共用相同口径，空月返回0与完整日期序列。",
+          "如统计范围内有无法读取的账单或预算，返回 503 MONTHLY_REPORT_INCOMPLETE，不给出不完整的报表。"
         ],
         "x-error-codes": {
           "401": [
@@ -3048,6 +3079,9 @@
           ],
           "422": [
             "VALIDATION_ERROR"
+          ],
+          "503": [
+            "MONTHLY_REPORT_INCOMPLETE"
           ]
         }
       }
@@ -3453,6 +3487,15 @@
                         "details": {}
                       }
                     }
+                  },
+                  "MONTHLY_REPORT_INCOMPLETE": {
+                    "value": {
+                      "error": {
+                        "code": "MONTHLY_REPORT_INCOMPLETE",
+                        "message": "本月部分账单或预算无法读取，暂不能生成月报或导出 PDF。请联系管理员检查存储密钥和备份。",
+                        "details": {}
+                      }
+                    }
                   }
                 }
               }
@@ -3489,7 +3532,8 @@
         "x-action": "导出当前月报",
         "x-frontend-function": "exportMonthlyPdf",
         "x-business-rules": [
-          "month必填，返回中文PDF二进制，与同月份月报数字相同。字体和渲染依赖随部署包提供。"
+          "month必填，返回中文PDF二进制，与同月份月报数字相同。字体和渲染依赖随部署包提供。",
+          "如统计范围内有无法读取的账单或预算，返回 503 MONTHLY_REPORT_INCOMPLETE，不给出不完整的报表。"
         ],
         "x-error-codes": {
           "401": [
@@ -3499,7 +3543,8 @@
             "VALIDATION_ERROR"
           ],
           "503": [
-            "EXPORT_UNAVAILABLE"
+            "EXPORT_UNAVAILABLE",
+            "MONTHLY_REPORT_INCOMPLETE"
           ]
         }
       }
@@ -4515,7 +4560,7 @@
               "null"
             ],
             "maxLength": 2000,
-            "description": "用户的自然语言补充说明，交由DeepSeek智能体逐行核对补全。"
+            "description": "用户补充说明，在本地按示例解析并补全；不发送给外部模型。"
           }
         },
         "required": [

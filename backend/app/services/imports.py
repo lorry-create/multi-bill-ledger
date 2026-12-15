@@ -1230,7 +1230,6 @@ def resolve_missing_batch(
     batch: models.ImportBatch,
     payload: ResolveMissingInput,
     settings: Settings,
-    provider: IntelligenceProvider,
 ) -> Batch:
     """根据用户确认的年份或自然语言说明补全缺失字段，重跑确定性判重并返回最新 Batch。"""
     if batch.status != STATUS_PENDING_REVIEW:
@@ -1284,22 +1283,10 @@ def resolve_missing_batch(
 
     batch_level_issues = [issue for issue in existing_issues if issue.row_id is None]
 
-    try:
-        resolver = getattr(provider, "resolve_missing_fields", None)
-        if callable(resolver):
-            updated_drafts = resolver(
-                drafts,
-                default_year=payload.default_year,
-                instruction=instruction,
-            )
-        else:
-            updated_drafts = resolve_missing_deterministic(
-                drafts,
-                default_year=payload.default_year,
-                instruction=instruction,
-            )
-    except IntelligenceFailure as exc:
-        raise ApiError("SERVICE_UNAVAILABLE", 503, exc.message) from exc
+    # Resolve privately regardless of the configured classification provider.
+    updated_drafts = resolve_missing_deterministic(
+        drafts, default_year=payload.default_year, instruction=instruction
+    )
 
     cleaned_drafts: list[TransactionDraft] = []
     collected_issues: list[Issue] = list(batch_level_issues)

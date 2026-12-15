@@ -34,7 +34,6 @@ import PlatformLogo from "../components/PlatformLogo.vue";
 const activeTab = ref<ReconciliationStatus>("pending");
 const monthFilter = ref("");
 const relationFilter = ref<"" | ReconciliationRelationType>("");
-const useAi = ref(true);
 
 const items = ref<ReconciliationItem[]>([]);
 const counts = ref<ReconciliationCounts>({
@@ -43,8 +42,6 @@ const counts = ref<ReconciliationCounts>({
   dismissed: 0,
   reverted: 0,
 });
-const aiEnabled = ref(false);
-const aiModel = ref<string | null>(null);
 const loading = ref(false);
 const scanning = ref(false);
 const busyId = ref<string | null>(null);
@@ -119,8 +116,6 @@ async function load() {
     });
     items.value = res.items;
     counts.value = res.counts;
-    aiEnabled.value = res.ai_enabled;
-    aiModel.value = res.ai_model;
     for (const item of res.items) {
       if (!selectedRelation[item.id]) {
         selectedRelation[item.id] = item.relation_type;
@@ -142,7 +137,7 @@ async function runScan() {
       scanReconciliations(
         {
           month: monthFilter.value || null,
-          use_ai: useAi.value,
+          use_ai: false,
         },
         token,
       ),
@@ -154,11 +149,8 @@ async function runScan() {
     for (const item of res.items) {
       selectedRelation[item.id] = item.relation_type;
     }
-    const aiText = res.ai_evaluated
-      ? `，DeepSeek 复核 ${res.ai_evaluated} 组`
-      : "";
     notify(
-      `已扫描 ${res.scanned_transactions} 笔流水，新增 ${res.created_candidates} 组待对账候选${aiText}`,
+      `已扫描 ${res.scanned_transactions} 笔流水，新增 ${res.created_candidates} 组待对账候选`,
     );
   } catch (e) {
     error.value = errorText(e);
@@ -344,11 +336,6 @@ onMounted(() => {
             全部
           </button>
         </label>
-        <label class="ai-toggle">
-          <input v-model="useAi" type="checkbox" />
-          <Sparkles :size="15" />
-          <span>DeepSeek 语义复核</span>
-        </label>
         <button
           type="button"
           class="primary-btn scan-btn"
@@ -362,14 +349,8 @@ onMounted(() => {
     </header>
 
     <div class="engine-banner">
-      <span class="engine-pill" :class="{ active: aiEnabled }">
-        <Sparkles :size="14" />
-        <template v-if="aiEnabled">
-          已接入 DeepSeek（{{ aiModel || "deepseek-chat" }}）· 脱敏字段复核
-        </template>
-        <template v-else>
-          当前为本地规则引擎模式（配置 DEEPSEEK_API_KEY 后自动启用 AI 语义复核）
-        </template>
+      <span class="engine-pill">
+        <Sparkles :size="14" /> 本地规则匹配，不向模型发送账单
       </span>
       <RouterLink to="/report" class="engine-link">前往月度报告核对金额 →</RouterLink>
     </div>
@@ -378,15 +359,7 @@ onMounted(() => {
       <strong>最近一次扫描：</strong>
       共检查 {{ lastScan.scanned_transactions }} 笔已确认账单，新增
       {{ lastScan.created_candidates }} 组、刷新 {{ lastScan.updated_candidates }} 组候选；
-      <template v-if="lastScan.ai_evaluated > 0">
-        DeepSeek 已复核 {{ lastScan.ai_evaluated }} 组并生成中文研判理由。
-      </template>
-      <template v-else-if="lastScan.ai_fallback_reason">
-        {{ lastScan.ai_fallback_reason }}。
-      </template>
-      <template v-else>
-        当前规则引擎已完成匹配。
-      </template>
+      当前规则引擎已完成匹配。
     </div>
 
     <div v-if="error" class="alert error" role="alert">{{ error }}</div>

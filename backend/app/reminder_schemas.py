@@ -38,7 +38,9 @@ class SourceCoverageItem(BaseModel):
     account_type: Literal["debit", "credit"] | None = None
     transaction_count: int = 0
     pending_batch_count: int = 0
-    status: Literal["complete", "pending_batch", "missing"]
+    status: Literal["complete", "pending_batch", "missing"] = Field(
+        description="兼容状态 complete 表示本月该来源已有确认记录，不证明覆盖完整账期。"
+    )
     action_route: str
 
 
@@ -63,7 +65,7 @@ class MonthlyReminderResponse(BaseModel):
     reference_date: str
     is_due: bool
     dismissed: bool
-    all_complete: bool
+    all_complete: bool = Field(description="当前核查清单没有待办，不代表整月账单完整。")
     pending_reconciliation_count: int = 0
     uncategorized_count: int = 0
     config: ReminderConfigOut

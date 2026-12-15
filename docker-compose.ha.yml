@@ -10,10 +10,13 @@
 # - worker-1 / worker-2：运行 `python -m app.worker_main`，按租约/心跳/claim_version 原子竞争认领；
 # - nginx：负载均衡到 api-1 / api-2，仅对幂等请求切换上游，不盲目重放写请求。
 
+# Experimental API/worker drill only; not the final Web deployment.
+name: guizhang-ha
+
 x-backend-env: &backend-env
   DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-ledger}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-ledger}
   APP_ENV: ${APP_ENV:-production}
-  COOKIE_SECURE: ${COOKIE_SECURE:-0}
+  COOKIE_SECURE: ${COOKIE_SECURE:-1}
   SESSION_SECRET: ${SESSION_SECRET:?需要在 .env 设置 SESSION_SECRET}
   DATA_ENCRYPTION_KEY: ${DATA_ENCRYPTION_KEY:?需要在 .env 设置 DATA_ENCRYPTION_KEY}
   DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
@@ -76,7 +79,7 @@ services:
       migrate:
         condition: service_completed_successfully
     command: >
-      uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips='*'
+      uvicorn app.main:app --host 0.0.0.0 --port 8000 --no-proxy-headers
     healthcheck:
       test:
         - CMD
@@ -101,7 +104,7 @@ services:
       migrate:
         condition: service_completed_successfully
     command: >
-      uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips='*'
+      uvicorn app.main:app --host 0.0.0.0 --port 8000 --no-proxy-headers
     healthcheck:
       test:
         - CMD
@@ -151,7 +154,7 @@ services:
       api-2:
         condition: service_healthy
     ports:
-      - "${HA_PORT_HOST:-8080}:80"
+      - "127.0.0.1:${HA_PORT_HOST:-8080}:80"
     volumes:
       - ./deploy/nginx/nginx.ha.conf:/etc/nginx/nginx.conf:ro
     networks: [ledger_ha]

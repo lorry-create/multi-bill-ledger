@@ -87,8 +87,10 @@ function fixture({ component = "components/BrowserWatchPanel", secure = true, pi
     app.component("UploadCloud", () => null);
     for (const name of ["LoaderCircle", "ArrowUpRight", "RefreshCw", "MonthlyReminderBanner",
       "Clock", "AlertTriangle", "CheckCircle2", "RotateCcw", "Wifi", "WifiOff", "Play", "KeyRound",
-      "ShieldCheck", "MailSyncPanel", "OfficialApiSyncPanel", "X", "Check", "Copy", "Trash2"])
+      "ShieldCheck", "X", "Check", "Copy", "Trash2"])
       app.component(name, () => null);
+    app.component("OfficialApiSyncPanel", () => "official-api-entry");
+    app.component("MailSyncPanel", () => "local-imap-entry");
     app.directive("reveal", {});
     app.component("DesktopSyncPanel", () => "desktop-entry");
     app.component("BrowserWatchPanel", () => "file-entry");
@@ -331,6 +333,12 @@ test("sync landing: two desktop actions first, file fallback and advanced connec
   assert.doesNotMatch(html, /file-entry|生成新令牌|按高级设置采集/);
   page.state.toggleFallback({ currentTarget: { open: true } });
   assert.match(await page.render(), /file-entry/);
+  page.state.advanced.value = true;
+  const advancedHtml = await page.render();
+  assert.match(advancedHtml, /设备令牌/);
+  assert.doesNotMatch(advancedHtml, /官方 API|official-api-entry|local-imap-entry/);
+  page.state.localAgent.value = { available: true, running: false, log_tail: [] };
+  assert.match(await page.render(), /local-imap-entry/);
   const ui = desktop();
   const first = await ui.render();
   assert.match(first, /自动获取微信账单/);

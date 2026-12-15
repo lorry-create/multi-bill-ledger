@@ -1,16 +1,14 @@
-# 独立部署骨架（对应初赛"独立部署"与"高可用"评分项）。
-#
-# 用法：
-#   cp .env.example .env        # 填 POSTGRES_PASSWORD、SESSION_SECRET、DATA_ENCRYPTION_KEY
-#   docker compose up -d --build
-#   # 访问 http://localhost:8080 （或配置的公网域名）
-#   # 若未在 .env 配 DEMO_SEED_USERNAME/PASSWORD，也可手动导入演示账号：
-#   docker compose exec api python -m app.seed_demo --username demo_a --password 你的密码 --if-missing
-#
-# 说明：
-# - 数据库用命名卷 pgdata，容器重建不丢数据；备份恢复见 docs/16。
-# - api 容器启动时先跑迁移再起服务，避免"表没建就接请求"。
-# - 生产环境务必设置 APP_ENV=production 与 COOKIE_SECURE=1（走 HTTPS 时）。
+# Final Web stack: PostgreSQL -> schema migration -> ready API -> loopback Web.
+# Run `sh deploy/init-env.sh` for a fresh, independent .env.deploy. See deploy/README.md.
+
+name: guizhang
+
+x-required-environment: &required-environment
+  APP_ENV: production
+  DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-ledger}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@db:5432/${POSTGRES_DB:-ledger}
+  SESSION_SECRET: ${SESSION_SECRET:?SESSION_SECRET is required}
+  DATA_ENCRYPTION_KEY: ${DATA_ENCRYPTION_KEY:?DATA_ENCRYPTION_KEY is required}
+  TZ: Asia/Shanghai
 
 services:
   db:
@@ -19,49 +17,49 @@ services:
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-ledger}
       POSTGRES_USER: ${POSTGRES_USER:-ledger}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?需要在 .env 设置 POSTGRES_PASSWORD}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
       TZ: Asia/Shanghai
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ledger} -d ${POSTGRES_DB:-ledger}"]
-      interval: 10s
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
       timeout: 5s
-      retries: 5
+      retries: 12
       start_period: 10s
-    networks: [ledger]
+    networks: [data]
 
-  api:
-    build:
-      context: ./backend
-    restart: unless-stopped
-    env_file:
-      - .env
-    environment:
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-ledger}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-ledger}
-      APP_PORT: "8000"
+  migrate:
+    build: ./backend
+    environment: *required-environment
+    restart: "no"
+    command: ["sh", "-ec", "python -m app.migrate && python -m app.migrate --check"]
     depends_on:
       db:
         condition: service_healthy
-    ports:
-      - "${APP_PORT_HOST:-8000}:8000"
-    command: >
-      sh -c "python -m app.migrate &&
-             if [ -n \"$$DEMO_SEED_USERNAME\" ] && [ -n \"$$DEMO_SEED_PASSWORD\" ]; then
-               python -m app.seed_demo --username \"$$DEMO_SEED_USERNAME\" --password \"$$DEMO_SEED_PASSWORD\" --if-missing;
-             fi &&
-             uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips='*'"
-    healthcheck:
-      test:
-        - CMD
-        - python
-        - -c
-        - "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3).status == 200 else 1)"
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 20s
-    networks: [ledger]
+    networks: [data]
+
+  api:
+    build: ./backend
+    restart: unless-stopped
+    env_file:
+      - path: ${LEDGER_ENV_FILE:-.env.deploy}
+        required: false
+    environment:
+      <<: *required-environment
+      APP_PORT: "8000"
+      COOKIE_SECURE: ${COOKIE_SECURE:-1}
+      ALLOW_TEST_DOUBLES: "0"
+      SERVE_WEB_DIST: "0"
+      IMPORT_WORKER_ENABLED: "1"
+      FORWARDED_ALLOW_IPS: ${LEDGER_PROXY_IP:-172.29.237.2}
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    # No host port. The image probes /ready (database + migration version).
+    networks: [data, edge]
 
   web:
     build:
@@ -72,12 +70,18 @@ services:
       api:
         condition: service_healthy
     ports:
-      - "${WEB_PORT_HOST:-8080}:80"
-    networks: [ledger]
+      - "127.0.0.1:${WEB_PORT_HOST:-8080}:80"
+    networks:
+      edge:
+        ipv4_address: ${LEDGER_PROXY_IP:-172.29.237.2}
 
 volumes:
   pgdata:
 
 networks:
-  ledger:
-    driver: bridge
+  data:
+    internal: true
+  edge:
+    ipam:
+      config:
+        - subnet: ${LEDGER_PROXY_SUBNET:-172.29.237.0/24}

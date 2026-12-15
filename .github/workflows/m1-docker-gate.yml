@@ -1,0 +1,69 @@
+name: M1 temporary Docker cold-start gate
+
+on:
+  push:
+    branches:
+      - verify/m1-docker
+
+permissions:
+  contents: read
+
+jobs:
+  m1-cold:
+    name: Ubuntu 24.04 full Docker smoke (synthetic only)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Check out the tested commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Cold-build, start, verify, and clean the isolated stack
+        shell: bash
+        run: |
+          set -euo pipefail
+          test ! -e .env.deploy && test ! -L .env.deploy
+          sh deploy/init-env.sh
+          chmod 600 .env.deploy
+          while IFS='=' read -r key value; do
+            case "$key" in
+              POSTGRES_PASSWORD|SESSION_SECRET|DATA_ENCRYPTION_KEY)
+                printf '::add-mask::%s\n' "$value" ;;
+            esac
+          done < .env.deploy
+          project="guizhang-m1-$(od -An -N8 -tx1 /dev/urandom | tr -d '[:space:]')"
+          export POSTGRES_DB=ledger_m1_ci
+          # Deliberately HTTP on runner loopback only; not a production TLS test.
+          export COOKIE_SECURE=0 WEB_PORT_HOST=19808
+          dc=(docker compose --project-name "$project" --env-file .env.deploy)
+          cleanup() {
+            status=$?
+            trap - EXIT
+            if ! "${dc[@]}" down --volumes --remove-orphans >/dev/null; then
+              echo "::warning::Scoped Compose cleanup failed."
+              if [ "$status" -eq 0 ]; then status=1; fi
+            fi
+            rm -f -- .env.deploy
+            exit "$status"
+          }
+          trap cleanup EXIT
+          docker version --format 'Docker server {{.Server.Version}}'
+          docker compose version
+          "${dc[@]}" config -q
+          "${dc[@]}" pull db
+          "${dc[@]}" build --no-cache --pull api migrate web
+          "${dc[@]}" up -d --no-build --wait --wait-timeout 180
+          "${dc[@]}" ps -a
+          test "$(docker inspect --format '{{.State.ExitCode}}' "$("${dc[@]}" ps -aq migrate)")" = '0'
+          for service in api db; do
+            test "$(docker inspect --format '{{len .HostConfig.PortBindings}}' "$("${dc[@]}" ps -q "$service")")" = '0'
+          done
+          test "$("${dc[@]}" port web 80)" = '127.0.0.1:19808'
+          base=http://127.0.0.1:19808
+          [[ "$(curl --fail --silent --show-error --max-time 8 "$base/health")" == *'"status":"ok"'* ]]
+          [[ "$(curl --fail --silent --show-error --max-time 8 "$base/sync")" == *'/assets/'* ]]
+          for path in /ready /ops/metrics /docs /redoc /openapi.json; do
+            test "$(curl --silent --show-error --max-time 8 -o /dev/null -w '%{http_code}' "$base$path")" = '404'
+          done
+          echo 'PASS live loopback SPA and /health; API/DB unpublished; public ops/readiness/docs 404'
+          "${dc[@]}" exec -T -e M1_CI_SYNTHETIC_ONLY=1 api python - < .github/m1-docker-smoke.py

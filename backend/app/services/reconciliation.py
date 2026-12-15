@@ -1,7 +1,7 @@
 """跨来源待对账（T04）服务层。
 
 核心职责：
-1. 规则召回 + DeepSeek 语义复核，生成/刷新 `reconciliation_links` 待确认候选；
+1. 本地规则召回，生成/刷新 `reconciliation_links` 待确认候选；
 2. 用户决策（确认关联 / 保留独立 / 撤销关联 / 手动关联）与全量审计日志；
 3. 为月报、预算、PDF、流水列表与 CSV 导出提供唯一一致的“统计排除集合”查询接口。
 """
@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import uuid
 from datetime import datetime
-from typing import Any, Callable
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import or_, select
@@ -24,11 +24,9 @@ from ..crypto import CryptoError, decrypt_json, encrypt_json
 from ..db import utcnow
 from ..errors import ApiError
 from ..intelligence.reconciler import (
-    ReconciliationCandidate,
     TxnView,
     canonical_pair_key,
     find_reconciliation_candidates,
-    verify_candidates_with_deepseek,
 )
 from ..reconciliation_schemas import (
     ReconciliationAuditItem,
@@ -43,9 +41,6 @@ from ..reconciliation_schemas import (
 
 logger = logging.getLogger("app.services.reconciliation")
 SHANGHAI = ZoneInfo("Asia/Shanghai")
-
-AiVerifierFn = Callable[[list[ReconciliationCandidate]], tuple[int, str | None]]
-
 
 def _not_found(message: str = "对账记录不存在") -> ApiError:
     return ApiError("RESOURCE_NOT_FOUND", 404, message, ErrorDetails())
@@ -388,13 +383,11 @@ def list_reconciliations(
     links = list(db.scalars(stmt).all())
     items = _hydrate_links(db, user_id, key, links)
     counts = _counts_for_user(db, user_id, month=month)
-    ai_enabled = bool(settings and settings.deepseek_api_key.strip())
-    ai_model = settings.deepseek_model if ai_enabled and settings else None
     return ReconciliationListResponse(
         items=items,
         counts=counts,
-        ai_enabled=ai_enabled,
-        ai_model=ai_model,
+        ai_enabled=False,
+        ai_model=None,
     )
 
 
@@ -404,11 +397,10 @@ def scan_reconciliations(
     key: str,
     *,
     month: str | None = None,
-    use_ai: bool = True,
+    use_ai: bool = False,
     settings: Settings | None = None,
-    ai_verifier: AiVerifierFn | None = None,
 ) -> ReconciliationScanResponse:
-    """扫描用户已确认交易，运行「规则硬召回 + DeepSeek 语义复核」并入库待确认候选。"""
+    """本地生成待确认候选；兼容旧 use_ai 请求，但不外发对账明细。"""
     stmt = select(models.Transaction).where(
         models.Transaction.user_id == user_id,
         models.Transaction.status == "confirmed",
@@ -458,37 +450,7 @@ def scan_reconciliations(
         ]
 
     ai_evaluated = 0
-    ai_fallback_reason: str | None = None
-    ai_targets: list[ReconciliationCandidate] = []
-    if use_ai and candidates:
-        for cand in candidates:
-            existing = existing_by_pair.get(cand.pair_key)
-            if existing is not None and existing.status == "pending" and existing.match_source == "deepseek":
-                try:
-                    old_detail = decrypt_json(key, existing.encrypted_detail)
-                    if old_detail.get("ai_reason"):
-                        cand.match_source = "deepseek"
-                        cand.confidence = existing.confidence
-                        cand.ai_reason = str(old_detail.get("ai_reason"))
-                        cand.reason = str(old_detail.get("reason") or cand.reason)
-                        continue
-                except CryptoError:
-                    pass
-            ai_targets.append(cand)
-
-    if use_ai and ai_targets:
-        if ai_verifier is not None:
-            ai_evaluated, ai_fallback_reason = ai_verifier(ai_targets)
-        else:
-            api_key = settings.deepseek_api_key if settings else None
-            base_url = settings.deepseek_base_url if settings else None
-            model = settings.deepseek_model if settings else None
-            ai_evaluated, ai_fallback_reason = verify_candidates_with_deepseek(
-                ai_targets,
-                api_key=api_key,
-                base_url=base_url,
-                model=model,
-            )
+    ai_fallback_reason = "对账仅在本地进行，不发送交易明细" if use_ai else None
 
     created = 0
     updated = 0

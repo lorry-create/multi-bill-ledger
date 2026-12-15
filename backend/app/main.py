@@ -30,7 +30,6 @@ from .intelligence.factory import build_intelligence
 from .middleware import ContractVersionMiddleware, OpsMetrics
 from .routers import (
     accounts,
-    api_sync,
     auth,
     budgets,
     exports,
@@ -178,8 +177,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(exports.router)
     # 以下为 v2.0 扩展能力（T01–T05/T07），独立于 v0.2.0 赛题核心 OpenAPI 契约（contracts/openapi.json）
     app.include_router(sync.router, include_in_schema=False)
-    app.include_router(mail_sync.router, include_in_schema=False)
-    app.include_router(api_sync.router, include_in_schema=False)
+    # 高级出站连接不能仅靠 UI 隐藏。生产不装载 IMAP；旧官方 API 只在测试夹具注册。
+    if not settings.is_production:
+        app.include_router(mail_sync.router, include_in_schema=False)
     app.include_router(accounts.router, include_in_schema=False)
     app.include_router(reconciliation.router, include_in_schema=False)
     app.include_router(reminders.router, include_in_schema=False)

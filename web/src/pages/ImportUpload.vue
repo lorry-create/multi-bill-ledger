@@ -224,6 +224,7 @@ async function submit() {
       <div>
         <h1>导入账单</h1>
         <p>上传微信、支付宝或银行卡流水（支持 CSV、XLSX、银行加密 PDF 及交易截图），识别后逐笔核对。</p>
+        <p>截图识别在归账服务内完成，默认用本地规则分类。仅在部署方主动开启时，才用固定公开标签请求分类建议；不会发送账单内容。</p>
       </div>
     </header>
     <section v-reveal class="upload-main">

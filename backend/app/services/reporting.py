@@ -30,6 +30,7 @@ from ..contracts import (
     Totals,
 )
 from ..crypto import CryptoError, decrypt_json
+from ..errors import ApiError
 from . import reconciliation as reconciliation_service
 
 
@@ -46,6 +47,25 @@ def compute_totals(rows: list[dict]) -> Totals:
         net_expense_fen=net,
         balance_fen=income - net,
     )
+
+
+def _incomplete_report() -> ApiError:
+    return ApiError(
+        "MONTHLY_REPORT_INCOMPLETE",
+        503,
+        "本月部分账单或预算无法读取，暂不能生成月报或导出 PDF。请联系管理员检查存储密钥和备份。",
+    )
+
+
+def _read_required_payload(key: str, encrypted_payload: str | None) -> dict:
+    # 迁移异常或老数据可能缺失载荷；和密文损坏一样明确拒绝。
+    if not encrypted_payload:
+        raise _incomplete_report()
+    try:
+        return decrypt_json(key, encrypted_payload)
+    except CryptoError:
+        # 不把密文、单号或明细带进错误；损坏不是空月，不能静默下调报表或预算。
+        raise _incomplete_report() from None
 
 
 def month_days(month: str) -> list[date]:
@@ -76,12 +96,18 @@ def build_monthly_report(db: Session, user_id: str, month: str, key: str) -> Mon
     for record in stored:
         if record.id in excluded_ids:
             continue
-        try:
-            rows.append(decrypt_json(key, record.encrypted_payload))
-        except CryptoError:
-            # 单条密文损坏不应让整个月报 500：跳过并继续，缺的条数会体现在合计里。
-            # 真正的止血手段是备份与密钥管理，不是在这里吞异常假装正常。
-            continue
+        row = _read_required_payload(key, record.encrypted_payload)
+        # 缺失的必需字段与不可读密文同等处理，不用零值凑报表。
+        amount = row.get("amount_fen")
+        day = _day_of(row.get("occurred_at"))
+        if (
+            type(amount) is not int
+            or amount < 0
+            or row.get("flow_type") not in tuple(FlowType)
+            or day is None
+        ):
+            raise _incomplete_report()
+        rows.append(row)
 
     totals = compute_totals(rows)
 
@@ -153,7 +179,7 @@ def build_monthly_report(db: Session, user_id: str, month: str, key: str) -> Mon
 
 def _day_of(value: str | None) -> date | None:
     """从 ISO 时间串取日期。按 Asia/Shanghai 归月已在入库前完成，这里只切日期部分。"""
-    if not value:
+    if not isinstance(value, str) or not value:
         return None
     try:
         return date.fromisoformat(value[:10])
@@ -178,11 +204,10 @@ def _budget_statuses(
 
     items: list[BudgetStatus] = []
     for record in records:
-        try:
-            payload = decrypt_json(key, record.encrypted_payload)
-        except CryptoError:
-            continue
-        budget_fen = int(payload.get("amount_fen", 0))
+        payload = _read_required_payload(key, record.encrypted_payload)
+        budget_fen = payload.get("amount_fen")
+        if type(budget_fen) is not int or budget_fen < 0:
+            raise _incomplete_report()
         # 用净支出而不是毛支出：退款回到预算里，才符合"这个月还能花多少"的直觉（A10）
         spent = net_by_category.get(record.category, 0)
         try:

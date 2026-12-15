@@ -12,11 +12,10 @@ from __future__ import annotations
 
 import hashlib
 import io
-import json
 import re
 import threading
 from datetime import datetime
-from typing import Any, Callable, NamedTuple, Protocol
+from typing import Any, NamedTuple, Protocol
 
 from ..contracts import (
     Category,
@@ -616,97 +615,16 @@ def parse_ocr_lines_deterministic(visual_rows: list[str], source: str) -> ParseR
     return _parse_list_screenshot(cleaned, source)
 
 
-def parse_llm_ocr_payload(raw_json: str, source: str) -> ParseResult:
-    """校验并转换 DeepSeek 从 OCR 文本结构化抽取的 JSON 结果。"""
-    try:
-        payload = json.loads(raw_json)
-    except ValueError as exc:
-        raise ValueError("LLM OCR 输出不是合法 JSON") from exc
-
-    raw_items = payload.get("items") if isinstance(payload, dict) else None
-    if not isinstance(raw_items, list) or not raw_items:
-        raise ValueError("LLM OCR 输出缺少 items 列表")
-
-    drafts: list[TransactionDraft] = []
-    issues: list[Issue] = []
-    seen_orders: set[str] = set()
-    void_count = 0
-
-    for idx, item in enumerate(raw_items, start=1):
-        if not isinstance(item, dict):
-            continue
-        order_id = str(item.get("source_transaction_id") or "").strip() or None
-        draft, row_issues, skipped = draft_from_ocr_fields(
-            source=source,
-            index=idx,
-            amount_raw=str(item.get("amount_raw") or "").strip() or None,
-            occurred_raw=str(item.get("occurred_at_raw") or "").strip() or None,
-            flow_hint=str(item.get("flow_type") or "").strip() or None,
-            merchant=str(item.get("merchant") or "").strip() or None,
-            description=str(item.get("description") or "").strip() or None,
-            order_id=order_id,
-            status_text=str(item.get("status") or "").strip() or None,
-            context_text=str(item.get("context") or ""),
-        )
-        if skipped:
-            void_count += 1
-            continue
-        if draft is None:
-            continue
-        if order_id:
-            if order_id in seen_orders:
-                dup_issue = Issue(
-                    row_id=draft.row_id,
-                    field="source_transaction_id",
-                    code=ISSUE_DUPLICATE_SUSPECTED,
-                    message="同一截图内出现相同交易单号，请核对是否重复",
-                )
-                draft = draft.model_copy(
-                    update={
-                        "duplicate_status": "suspected",
-                        "issues": list(draft.issues) + [dup_issue],
-                    }
-                )
-                row_issues.append(dup_issue)
-            seen_orders.add(order_id)
-        drafts.append(draft)
-        issues.extend(row_issues)
-
-    if void_count:
-        issues.append(
-            Issue(
-                row_id=None,
-                field=None,
-                code=ISSUE_ROWS_SKIPPED,
-                message=f"已跳过 {void_count} 行无效交易（交易关闭或金额为 0）",
-            )
-        )
-    if not drafts and not void_count:
-        raise IntelligenceFailure(OCR_FIELD_MISSING, "截图中缺少必要账单字段")
-    return ParseResult(rows=drafts, issues=issues)
-
-
 def extract_bill_from_image(
     data: bytes,
     source: str,
     *,
     ocr_engine: OcrEngine,
-    llm_structurer: Callable[[list[str], str], str] | None = None,
 ) -> ParseResult:
-    """截图识别总入口：先离线 OCR 提字，可选 DeepSeek 结构化，失败回退确定性解析。"""
+    """Only local OCR and deterministic parsing; no outbound text callback."""
     lines = ocr_engine.extract(data)
     visual_rows = group_visual_rows(lines)
     if not visual_rows:
         raise IntelligenceFailure(OCR_FIELD_MISSING, "截图中未识别到有效文字")
-
-    if llm_structurer is not None:
-        try:
-            raw_json = llm_structurer(visual_rows, source)
-            return parse_llm_ocr_payload(raw_json, source)
-        except IntelligenceFailure:
-            # 确定性解析仍可兜底整图
-            pass
-        except Exception:
-            pass
 
     return parse_ocr_lines_deterministic(visual_rows, source)

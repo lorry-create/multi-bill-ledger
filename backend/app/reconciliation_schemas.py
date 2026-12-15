@@ -75,8 +75,8 @@ class ReconciliationScanRequest(BaseModel):
         description="可选：限定扫描该月及相邻边界日的交易，空则扫描全部已确认交易",
     )
     use_ai: bool = Field(
-        default=True,
-        description="是否在规则召回后调用 DeepSeek 进行语义复核（未配置密钥时自动降级为纯规则）",
+        default=False,
+        description="兼容旧客户端；对账始终使用本地规则，True 不会发送账单。",
     )
 
 

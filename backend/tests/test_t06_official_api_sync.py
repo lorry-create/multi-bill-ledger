@@ -33,12 +33,15 @@ from sqlalchemy import select  # noqa: E402
 
 from app import models, seed_demo  # noqa: E402
 from app.db import Base  # noqa: E402
-from app.main import app, create_app  # noqa: E402
+from app.main import app as site_app, create_app  # noqa: E402
+from app.routers import api_sync  # noqa: E402
 from app.security import hash_password  # noqa: E402
 from app.services import official_api_sync  # noqa: E402
 from app.services.official_api_sync import HttpRequest, HttpResponse  # noqa: E402
 
 PASSWORD = "ApiSync@2026"
+app = create_app(replace(site_app.state.settings, database_url=f"sqlite+pysqlite:///{Path(_TMP_DIR, 'legacy_fixture.db').as_posix()}"))
+app.include_router(api_sync.router, include_in_schema=False)  # Legacy adapter, mock-only fixture.
 
 
 class OfficialApiSyncTests(unittest.TestCase):

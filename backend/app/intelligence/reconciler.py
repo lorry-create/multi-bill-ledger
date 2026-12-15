@@ -1,35 +1,10 @@
-"""跨来源待对账（T04）双层识别引擎：确定性规则召回 + DeepSeek 语义复核。
-
-设计原则（对应《归账后续开发计划》3.2 节与项目脱敏纪律）：
-1. 规则层硬约束：
-   - 仅同币种、绝对金额完全一致的跨来源/跨账户交易才生成候选；金额接近绝不强行合并（R2）。
-   - 时间窗口严格区分 `datetime`（精确到秒）与 `date`（仅入账日）两种精度，防止仅日期记录被误判。
-   - 覆盖 R1（平台消费 ↔ 银行卡扣款）、R3（内部转账/信用卡还款）、R4（跨来源同一笔退款去重）。
-2. 大模型层（DeepSeek）：
-   - 仅传脱敏后的最小字段（来源、时间与精度、金额分、收支方向、商户、摘要、账户类型），绝不传卡号、单号与用户信息。
-   - 未配置 `DEEPSEEK_API_KEY`、网络失败或超时（20s）时自动无感降级回纯规则，如实标注来源，绝不伪造 `deepseek`。
-"""
+"""跨来源待对账：仅使用本地确定性规则生成候选。"""
 
 from __future__ import annotations
 
-import json
-import logging
-import os
 import re
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from typing import Any, Callable
-
-from .deepseek import (
-    _CALL_TIMEOUT_SECONDS,
-    _DEFAULT_BASE_URL,
-    _DEFAULT_MODEL,
-    HttpTransport,
-    _default_transport,
-    _strip_json_fence,
-)
-
-logger = logging.getLogger("app.intelligence.reconciler")
 
 _PLATFORM_SOURCES = {"wechat", "alipay"}
 
@@ -141,7 +116,6 @@ _STOP_TOKENS = {
     "银行",
 }
 
-_VALID_RELATIONS = {"r1_same_expense", "r3_internal_transfer", "r4_refund_dedupe"}
 
 
 @dataclass(frozen=True)
@@ -502,170 +476,3 @@ def find_reconciliation_candidates(
         used_txn_ids.add(cand.secondary.id)
         chosen.append(cand)
     return chosen
-
-
-# ------------------------------------------------------------------ DeepSeek 语义复核
-
-_RECONCILE_SYSTEM_PROMPT = (
-    "你是个人财务账单跨来源对账专家。给定若干组金额一致的跨来源交易候选对，"
-    "请结合支付通道规律、商户语义、时间差与时间精度（datetime 精确到秒，date 仅有入账日），"
-    "研判每一对属于以下哪一种关系：\n"
-    "- r1_same_expense：同一笔消费（例如微信/支付宝消费触发银行卡快捷扣款/财付通/网联扣款），月报应只计一次支出；\n"
-    "- r3_internal_transfer：本人账户间内部转账、微信/支付宝零钱充值提现、或储蓄卡给信用卡还款，不计入收支；\n"
-    "- r4_refund_dedupe：同一笔消费退款在支付平台与银行卡两边都出现记录，只保留平台退款不重复计入；\n"
-    "- unrelated：看起来是两笔独立交易（例如只是恰好同日同金额，但商户与通道明显矛盾），应保留独立。\n\n"
-    "请严格只输出一个 JSON 对象，不要包含 Markdown 代码块之外的多余解释，格式如下：\n"
-    '{"results": [{"candidate_id": "0", "verdict": "r1_same_expense", "confidence": 92, '
-    '"reason": "30-80字简明中文理由，说明时间、通道与商户语义依据"}]}'
-)
-
-
-def _desensitized_txn(txn: TxnView) -> dict[str, Any]:
-    """严格脱敏：仅发最小语义字段，绝不发卡号、交易单号、姓名等敏感信息。"""
-    return {
-        "source": txn.source,
-        "account_type": txn.account_type or "",
-        "occurred_at": txn.occurred_at_str[:19],
-        "time_precision": txn.time_precision,
-        "amount_yuan": f"{txn.amount_fen / 100:.2f}",
-        "currency": txn.currency,
-        "flow_type": txn.flow_type,
-        "merchant": txn.merchant[:60],
-        "description": txn.description[:80],
-        "category": txn.category,
-    }
-
-
-def verify_candidates_with_deepseek(
-    candidates: list[ReconciliationCandidate],
-    *,
-    api_key: str | None = None,
-    base_url: str | None = None,
-    model: str | None = None,
-    timeout_seconds: float = _CALL_TIMEOUT_SECONDS,
-    batch_size: int = 10,
-    transport: HttpTransport | None = None,
-) -> tuple[int, str | None]:
-    """用 DeepSeek 对规则召回的候选对做语义复核，原地更新候选字段。
-
-    返回 (成功由 AI 研判的候选条数, 降级原因或 None)。
-    """
-    if not candidates:
-        return 0, None
-
-    key = (os.environ.get("DEEPSEEK_API_KEY", "") if api_key is None else api_key).strip()
-    if not key:
-        return 0, "未配置 DEEPSEEK_API_KEY，已自动使用本地规则引擎完成匹配"
-
-    resolved_url = (
-        (os.environ.get("DEEPSEEK_BASE_URL", _DEFAULT_BASE_URL) if base_url is None else base_url)
-        .strip()
-        .rstrip("/")
-        or _DEFAULT_BASE_URL
-    )
-    resolved_model = (
-        (os.environ.get("DEEPSEEK_MODEL", _DEFAULT_MODEL) if model is None else model).strip()
-        or _DEFAULT_MODEL
-    )
-    http_call = transport or _default_transport
-    endpoint = f"{resolved_url}/chat/completions"
-    headers = {
-        "Authorization": f"Bearer {key}",
-        "Content-Type": "application/json",
-    }
-
-    evaluated = 0
-    fallback_reason: str | None = None
-
-    for start in range(0, len(candidates), max(1, batch_size)):
-        chunk = candidates[start : start + max(1, batch_size)]
-        user_items = [
-            {
-                "candidate_id": str(idx),
-                "rule_relation_type": cand.relation_type,
-                "rule_confidence": cand.confidence,
-                "primary": _desensitized_txn(cand.primary),
-                "secondary": _desensitized_txn(cand.secondary),
-            }
-            for idx, cand in enumerate(chunk)
-        ]
-        payload = {
-            "model": resolved_model,
-            "temperature": 0.1,
-            "response_format": {"type": "json_object"},
-            "messages": [
-                {"role": "system", "content": _RECONCILE_SYSTEM_PROMPT},
-                {
-                    "role": "user",
-                    "content": json.dumps({"candidates": user_items}, ensure_ascii=False),
-                },
-            ],
-        }
-
-        parsed_results: list[dict[str, Any]] | None = None
-        last_err: str | None = None
-        for _attempt in range(2):
-            try:
-                status, body = http_call(endpoint, headers, payload, timeout_seconds)
-                if status != 200:
-                    last_err = f"DeepSeek API 返回状态码 {status}"
-                    continue
-                content = (
-                    body.get("choices", [{}])[0]
-                    .get("message", {})
-                    .get("content", "")
-                )
-                data = json.loads(_strip_json_fence(content))
-                raw_list = data.get("results")
-                if isinstance(raw_list, list):
-                    parsed_results = raw_list
-                    break
-                last_err = "DeepSeek 返回结构缺少 results 列表"
-            except TimeoutError:
-                last_err = "DeepSeek 复核超时，已自动回退规则结果"
-            except (ConnectionError, ValueError, KeyError, IndexError, TypeError) as exc:
-                last_err = f"DeepSeek 复核不可用（{type(exc).__name__}），已自动回退规则结果"
-
-        if parsed_results is None:
-            fallback_reason = last_err or "DeepSeek 复核失败，已保留规则匹配结果"
-            logger.warning("reconciler deepseek fallback: %s", fallback_reason)
-            continue
-
-        by_id: dict[str, dict[str, Any]] = {}
-        for item in parsed_results:
-            if isinstance(item, dict) and item.get("candidate_id") is not None:
-                by_id[str(item["candidate_id"])] = item
-
-        for idx, cand in enumerate(chunk):
-            res = by_id.get(str(idx))
-            if not res:
-                continue
-            verdict = str(res.get("verdict") or "").strip()
-            ai_reason = str(res.get("reason") or "").strip()
-            try:
-                ai_conf = int(res.get("confidence", cand.confidence))
-            except (TypeError, ValueError):
-                ai_conf = cand.confidence
-            ai_conf = max(0, min(100, ai_conf))
-
-            if verdict in _VALID_RELATIONS:
-                cand.relation_type = verdict
-                cand.confidence = ai_conf
-                cand.match_source = "deepseek"
-                cand.ai_reason = ai_reason or cand.rule_reason
-                cand.reason = cand.ai_reason
-                if "DeepSeek AI 语义复核通过" not in cand.signals:
-                    cand.signals.append("DeepSeek AI 语义复核通过")
-                evaluated += 1
-            elif verdict == "unrelated":
-                # AI 认为更像两笔独立交易：不直接删掉，而是显著压低置信度并附上 AI 提示，交给用户保留独立
-                cand.confidence = min(cand.confidence, max(15, 100 - ai_conf))
-                cand.match_source = "deepseek"
-                warn = ai_reason or "AI 判断两笔交易语义差异较大，建议保留为独立消费。"
-                cand.ai_reason = f"[AI 建议保留独立] {warn}"
-                cand.reason = cand.ai_reason
-                if "DeepSeek AI 提示可能无关" not in cand.signals:
-                    cand.signals.append("DeepSeek AI 提示可能无关")
-                evaluated += 1
-
-    return evaluated, fallback_reason

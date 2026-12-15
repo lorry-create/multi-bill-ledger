@@ -800,7 +800,7 @@ Content-Type: application/json
 | --- | --- | --- | --- |
 | `expected_version` | `integer` | 是 | minimum=1。提交编辑前最后读取的资源版本，冲突返回409和最新版本。 |
 | `default_year` | `integer / null` | 否 | minimum=2000; maximum=2100。快捷确认的默认年份（如2026）；配合截图月日时间自动补全。 |
-| `instruction` | `string / null` | 否 | maxLength=2000。用户的自然语言补充说明，交由DeepSeek智能体逐行核对补全。 |
+| `instruction` | `string / null` | 否 | maxLength=2000。用户补充说明，在本地按示例解析并补全；不发送给外部模型。 |
 
 ### 请求示例
 
@@ -1656,6 +1656,19 @@ Content-Type: application/json
 | --- | --- | --- |
 | 401 | AUTH_REQUIRED | 回登录或展示登录失败，不循环重试。 |
 | 422 | VALIDATION_ERROR | 映射details.fields至对应字段，修正后提交。 |
+| 503 | MONTHLY_REPORT_INCOMPLETE | 保留用户输入并提示稍后手动重试。 |
+
+错误示例：HTTP 503
+
+```json
+{
+  "error": {
+    "code": "MONTHLY_REPORT_INCOMPLETE",
+    "message": "本月部分账单或预算无法读取，暂不能生成月报或导出 PDF。请联系管理员检查存储密钥和备份。",
+    "details": {}
+  }
+}
+```
 
 ## API18 按本人月份类别设置或更新预算
 
@@ -1833,7 +1846,7 @@ Content-Disposition: attachment; filename="ledger-2026-11.pdf"
 | --- | --- | --- |
 | 401 | AUTH_REQUIRED | 回登录或展示登录失败，不循环重试。 |
 | 422 | VALIDATION_ERROR | 映射details.fields至对应字段，修正后提交。 |
-| 503 | EXPORT_UNAVAILABLE | 保留用户输入并提示稍后手动重试。 |
+| 503 | EXPORT_UNAVAILABLE, MONTHLY_REPORT_INCOMPLETE | 保留用户输入并提示稍后手动重试。 |
 
 错误示例：HTTP 503
 
@@ -1842,6 +1855,18 @@ Content-Disposition: attachment; filename="ledger-2026-11.pdf"
   "error": {
     "code": "EXPORT_UNAVAILABLE",
     "message": "报表导出暂不可用，请稍后重试",
+    "details": {}
+  }
+}
+```
+
+错误示例：HTTP 503
+
+```json
+{
+  "error": {
+    "code": "MONTHLY_REPORT_INCOMPLETE",
+    "message": "本月部分账单或预算无法读取，暂不能生成月报或导出 PDF。请联系管理员检查存储密钥和备份。",
     "details": {}
   }
 }
@@ -2171,7 +2196,7 @@ Content-Disposition: attachment; filename="ledger-2026-11.pdf"
 | --- | --- | --- | --- |
 | `expected_version` | `integer` | 是 | minimum=1。提交编辑前最后读取的资源版本，冲突返回409和最新版本。 |
 | `default_year` | `integer / null` | 否 | minimum=2000; maximum=2100。快捷确认的默认年份（如2026）；配合截图月日时间自动补全。 |
-| `instruction` | `string / null` | 否 | maxLength=2000。用户的自然语言补充说明，交由DeepSeek智能体逐行核对补全。 |
+| `instruction` | `string / null` | 否 | maxLength=2000。用户补充说明，在本地按示例解析并补全；不发送给外部模型。 |
 
 
 ### TransactionPatch

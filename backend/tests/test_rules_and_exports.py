@@ -676,6 +676,35 @@ class ExportCsvTest(_Base):
 
 
 class ExportPdfTest(_Base):
+    def test_incomplete_report_blocks_json_and_pdf_with_same_error(self) -> None:
+        healthy_month = {"month": "2026-10"}
+        broken_tx = {"month": "2026-11"}
+        broken_budget = {"month": "2026-12"}
+        txn_id = self._insert_txn(occurred_at="2026-11-05T12:00:00+08:00", amount_fen=9750)
+        self._insert_txn(occurred_at="2026-10-05T12:00:00+08:00", amount_fen=5000)
+        with app.state.session_factory() as db:
+            db.get(models.Transaction, txn_id).encrypted_payload = "synthetic-corrupt-transaction"
+            db.add(models.Budget(
+                id=str(uuid.uuid4()), user_id=self._user_id(), month="2026-12",
+                category="dining", encrypted_payload="synthetic-corrupt-budget",
+            ))
+            db.commit()
+        for month in (broken_tx, broken_budget):
+            with self.subTest(month=month):
+                # 不依赖字体也应报告同一个数据完整性错误，不能返回残缺 PDF。
+                with patch.object(exporting, "_resolve_font", side_effect=AssertionError("render must not start")):
+                    report = self.client.get("/api/reports/monthly", params=month)
+                    pdf = self.client.get("/api/exports/monthly.pdf", params=month)
+                self.assertEqual((report.status_code, pdf.status_code), (503, 503))
+                self.assertEqual(report.json(), pdf.json())
+                self.assertEqual(report.json()["error"]["code"], "MONTHLY_REPORT_INCOMPLETE")
+                self.assertNotIn("synthetic-corrupt", report.text)
+                self.assertNotIn(txn_id, report.text)
+                self.assertNotIn("Content-Disposition", pdf.headers)
+        healthy = self.client.get("/api/reports/monthly", params=healthy_month)
+        self.assertEqual(healthy.status_code, 200)
+        self.assertEqual(healthy.json()["totals"]["net_expense_fen"], 5000)
+
     def test_export_pdf_bytes(self) -> None:
         self._insert_txn(
             occurred_at="2026-11-05T12:00:00+08:00", amount_fen=3500, category="dining"

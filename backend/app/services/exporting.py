@@ -231,6 +231,8 @@ def build_monthly_pdf(
     font_path: str = "",
 ) -> tuple[bytes, str]:
     """返回 (PDF 字节, 建议文件名)。数字全部来自 build_monthly_report。"""
+    # 与网页先检查相同的数据；即使渲染依赖也缺失，优先告知月报数据不可用。
+    report = reporting.build_monthly_report(db, user_id, month, key)
     font = _resolve_font(font_path)
 
     try:
@@ -240,7 +242,6 @@ def build_monthly_pdf(
     except ImportError:
         raise _unavailable("reportlab 未安装") from None
 
-    report = reporting.build_monthly_report(db, user_id, month, key)
     totals = report.totals
     year, mon = month.split("-")
 

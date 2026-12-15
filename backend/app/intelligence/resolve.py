@@ -1,11 +1,10 @@
-"""交互式缺失字段补充：确定性解析 + DeepSeek 自然语言逐行补全。"""
+"""交互式缺失字段补充；用户说明与草稿只在本机确定性处理。"""
 
 from __future__ import annotations
 
-import json
 import re
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable
+from typing import Any
 
 from ..contracts import (
     Category,
@@ -19,8 +18,6 @@ from .base import (
     ISSUE_FLOW_TYPE_UNKNOWN,
     ISSUE_INVALID_TIME,
     ISSUE_TIME_MISSING,
-    MODEL_OUTPUT_INVALID,
-    IntelligenceFailure,
 )
 
 CST = timezone(timedelta(hours=8))
@@ -59,28 +56,6 @@ _FLOW_ALIASES: tuple[tuple[FlowType, tuple[str, ...]], ...] = (
     (FlowType.transfer, ("转账", "内部转账", "transfer")),
     (FlowType.repayment, ("还款", "信用卡还款", "repayment")),
 )
-
-_RESOLVE_SYSTEM_PROMPT = (
-    "你是个人账单核对助手。用户上传账单截图后，部分交易缺少具体年份、完整日期或类别。"
-    "现在你会收到交易草稿列表（含 1-based 序号 index、唯一 row_id、已识别部分时间 partial_time_hint、"
-    "金额 amount_yuan、收支方向 flow_type、商户 merchant、当前类别 category、缺失问题 issues），"
-    "以及用户的默认年份 default_year 和自然语言补充说明 instruction。\n\n"
-    "请严格遵守以下规则，只输出合法 JSON 对象：\n"
-    "1. 输出格式：{\"updates\": [{\"row_id\": \"...\", \"occurred_at\": \"YYYY-MM-DDTHH:MM:SS+08:00\" | null, "
-    "\"category\": \"枚举值或null\", \"flow_type\": \"枚举值或null\", \"reason\": \"简短说明\"}]}\n"
-    "2. 保留输入中的每个需要更新的 row_id，不得修改或编造 row_id。\n"
-    "3. 补全时间时使用 Asia/Shanghai 时区（+08:00）：\n"
-    "   - 若某行有 partial_time_hint（例如 \"11月6日16:53\"）且用户指定/确认了年份（如 2026），"
-    "则保留原月、日、时、分，组合为 \"2026-11-06T16:53:00+08:00\"。\n"
-    "   - 若某行没有 partial_time_hint 且用户在 instruction 中给出了日期（如 \"第8笔是2026年11月1日\"），"
-    "没有具体时分时可设为 00:00:00+08:00；若有具体时间则按用户所说填写。\n"
-    "   - 绝不允许为用户既没确认、也没有 partial_time_hint 的行虚构月日或年份；无法确定的行 occurred_at 填 null。\n"
-    "4. 仅当用户在 instruction 中要求修改或指定某行类别/收支方向时，才填写 category / flow_type，否则填 null：\n"
-    "   - category 合法值仅限：dining, transport, shopping, salary, housing, entertainment, health, education, other\n"
-    "   - flow_type 合法值仅限：income, expense, refund, transfer, repayment\n"
-    "5. 若某行无需修改，可省略或全部字段填 null。"
-)
-
 
 def extract_missing_year_hint(issues: list[Issue]) -> str | None:
     """从 TIME_MISSING 提示文本中提取缺少具体年份的局部月日时间。"""
@@ -416,125 +391,6 @@ def resolve_missing_deterministic(
     return apply_draft_updates(drafts, updates)
 
 
-def sanitize_prompt_text(text: str, limit: int = 160) -> str:
-    """脱敏长数字串并限制长度，避免敏感单号/手机号进入提示词。"""
-    cleaned = re.sub(r"\d{11,}", "[REDACTED]", (text or "").strip())
-    return cleaned[:limit]
-
-
-def _strip_json_fence(text: str) -> str:
-    cleaned = (text or "").strip()
-    if cleaned.startswith("```"):
-        cleaned = cleaned.split("\n", 1)[-1]
-        if cleaned.endswith("```"):
-            cleaned = cleaned.rsplit("```", 1)[0]
-    return cleaned.strip()
-
-
-def resolve_missing_with_llm(
-    drafts: list[TransactionDraft],
-    *,
-    default_year: int | None,
-    instruction: str | None,
-    chat_json_fn: Callable[[list[dict[str, str]], int], str],
-    sanitize_fn: Callable[[str, int], str] = sanitize_prompt_text,
-    timeout_seconds: int = 20,
-) -> list[TransactionDraft]:
-    """优先识别纯年份快捷路径，复杂自然语言说明调用 DeepSeek 解析后严格校验。"""
-    simple_year = is_simple_year_only(default_year, instruction)
-    if simple_year is not None:
-        return resolve_missing_deterministic(drafts, default_year=simple_year)
-
-    rows_payload = [
-        {
-            "index": idx,
-            "row_id": draft.row_id,
-            "occurred_at": draft.occurred_at.isoformat() if draft.occurred_at else None,
-            "partial_time_hint": extract_missing_year_hint(draft.issues),
-            "amount_yuan": (
-                f"{draft.amount_fen / 100:.2f}" if draft.amount_fen is not None else None
-            ),
-            "flow_type": draft.flow_type.value if draft.flow_type else None,
-            "merchant": sanitize_fn(draft.merchant or "", 120),
-            "description": sanitize_fn(draft.description or "", 160),
-            "category": draft.category.value,
-            "issues": [issue.code for issue in draft.issues],
-        }
-        for idx, draft in enumerate(drafts, start=1)
-    ]
-
-    user_payload = {
-        "default_year": default_year,
-        "instruction": sanitize_fn(instruction or "", 1000),
-        "rows": rows_payload,
-    }
-    raw = chat_json_fn(
-        [
-            {"role": "system", "content": _RESOLVE_SYSTEM_PROMPT},
-            {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False)},
-        ],
-        timeout_seconds,
-    )
-
-    try:
-        parsed = json.loads(_strip_json_fence(raw))
-    except ValueError as exc:
-        raise IntelligenceFailure(MODEL_OUTPUT_INVALID, "智能补全返回格式无法解析") from exc
-
-    raw_updates = (
-        parsed.get("updates") or parsed.get("items")
-        if isinstance(parsed, dict)
-        else None
-    )
-    if not isinstance(raw_updates, list):
-        raise IntelligenceFailure(MODEL_OUTPUT_INVALID, "智能补全结果缺少 updates 列表")
-
-    valid_ids = {draft.row_id for draft in drafts}
-    updates: dict[str, dict[str, Any]] = {}
-    for item in raw_updates:
-        if not isinstance(item, dict):
-            continue
-        row_id = str(item.get("row_id") or "").strip()
-        if row_id not in valid_ids:
-            continue
-
-        patch: dict[str, Any] = {}
-        raw_dt = item.get("occurred_at")
-        if raw_dt is not None and str(raw_dt).strip():
-            dt = parse_resolved_datetime(str(raw_dt))
-            if dt is not None:
-                patch["occurred_at"] = dt
-
-        cat = _parse_category_value(item.get("category"))
-        if cat is not None:
-            patch["category"] = cat
-            patch["classification_source"] = ClassificationSource.deepseek
-            reason = str(item.get("reason") or "").strip()
-            patch["classification_reason"] = (
-                f"DeepSeek补充：{reason[:60]}" if reason else "DeepSeek结合用户说明补充分类"
-            )
-
-        flow = _parse_flow_type_value(item.get("flow_type"))
-        if flow is not None:
-            patch["flow_type"] = flow
-
-        if patch:
-            updates[row_id] = patch
-
-    # 若用户同时选定了 default_year 且仍有局部时间行未在 LLM 输出中补上，安全兜底组合年份与原月日时分
-    if default_year is not None:
-        for draft in drafts:
-            patch = updates.get(draft.row_id, {})
-            if draft.occurred_at is None and "occurred_at" not in patch:
-                hint = extract_missing_year_hint(draft.issues)
-                if hint:
-                    dt = combine_year_with_partial_datetime(hint, default_year)
-                    if dt is not None:
-                        updates.setdefault(draft.row_id, {})["occurred_at"] = dt
-
-    return apply_draft_updates(drafts, updates)
-
-
 __all__ = [
     "apply_draft_updates",
     "combine_year_with_partial_datetime",
@@ -542,6 +398,4 @@ __all__ = [
     "is_simple_year_only",
     "parse_resolved_datetime",
     "resolve_missing_deterministic",
-    "resolve_missing_with_llm",
-    "sanitize_prompt_text",
 ]

@@ -31,14 +31,7 @@
 ## 3. 15 天公网独立部署方案
 
 ### 方式一：Docker Compose 一键全栈部署（推荐，含 Nginx + PostgreSQL + 中文字体 PDF）
-```bash
-cp .env.example .env
-# 在 .env 中填写 POSTGRES_PASSWORD、SESSION_SECRET、DATA_ENCRYPTION_KEY，
-# 可选填 DEMO_SEED_USERNAME / DEMO_SEED_PASSWORD 与上述官方 API 沙箱密钥
-docker compose up -d --build
-```
-- 访问 `http://<服务器IP>:8080` 即可打开完整前端，Nginx 自动将 `/api/`、`/health`、`/ready`、`/ops/metrics` 反代至 `api:8000`。
-- `backend/Dockerfile` 已预装 `fonts-wqy-zenhei` 并配置 `PDF_FONT_PATH=/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc`，确保公网环境月度 PDF 报表中文渲染完整。
+当前入口、安全边界和 Linux 初始化命令见 [部署手册](../deploy/README.md)。Web 默认只监听宿主回环地址，公网由宿主 HTTPS 入口转发；API、数据库、就绪探针与运维指标不直接发布。此处旧的公网直连方式不再推荐。
 
 ### 方式二：单端口云托管 / WorkBuddy 在线预览模式
 若托管平台仅暴露单个 HTTP 端口：

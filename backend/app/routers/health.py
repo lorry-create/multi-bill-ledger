@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
@@ -19,6 +19,7 @@ from ..contracts import Error
 from ..db import as_utc, utcnow
 from ..deps import get_db
 from ..errors import ApiError
+from ..security import constant_time_equals
 
 router = APIRouter(tags=["health"])
 
@@ -107,13 +108,22 @@ def ready(request: Request, db: Session = Depends(get_db)) -> ReadyOut:
     )
 
 
+def require_ops_metrics_token(request: Request) -> None:
+    token = request.app.state.settings.ops_metrics_token
+    scheme, _, value = request.headers.get("Authorization", "").partition(" ")
+    if len(token) < 32 or scheme.lower() != "bearer" or not constant_time_equals(value, token):
+        raise ApiError("RESOURCE_NOT_FOUND", 404, "资源不存在")
+
+
 @router.get(
     "/ops/metrics",
+    dependencies=[Depends(require_ops_metrics_token)],
     response_model=OpsMetricsOut,
     include_in_schema=False,
     responses={503: {"model": Error, "description": "数据库不可用"}},
 )
-def ops_metrics(request: Request, db: Session = Depends(get_db)) -> OpsMetricsOut:
+def ops_metrics(request: Request, response: Response, db: Session = Depends(get_db)) -> OpsMetricsOut:
+    response.headers["Cache-Control"] = "private, no-store"
     settings = request.app.state.settings
     metrics_store = getattr(request.app.state, "ops_metrics", None)
     snap = (
