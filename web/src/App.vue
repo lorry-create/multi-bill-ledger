@@ -135,7 +135,11 @@ async function leave() {
           >
         </RouterLink>
         <nav aria-label="主导航" class="workspace-nav"
-          :style="{ '--nav-index': Math.max(0, activeNav), '--nav-visible': Number(activeNav >= 0) }"
+          :style="{
+            '--nav-count': nav.length,
+            '--nav-index': Math.max(0, activeNav),
+            '--nav-visible': Number(activeNav >= 0),
+          }"
         >
           <RouterLink
             v-for="item in nav"

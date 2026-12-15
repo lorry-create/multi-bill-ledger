@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from "vue";
+import { computed, onMounted, reactive, ref } from "vue";
 import { api } from "../api";
 import type { ClassificationRule, ResolvedCategory, Source } from "../api";
 import { categories, sources } from "../format";
 import { errorText, withCsrfRetry } from "../session";
-import { ArrowRight, Plus, X } from "@lucide/vue";
+import { ArrowRight, Plus, Search, X } from "@lucide/vue";
 import PlatformLogo from "../components/PlatformLogo.vue";
 import { notify } from "../motion";
 
@@ -17,6 +17,16 @@ const rules = ref<ClassificationRule[]>([]),
   error = ref(""),
   loading = ref(true),
   saving = ref("");
+
+const search = ref("");
+const visibleRules = computed(() => {
+  const query = search.value.trim().toLowerCase();
+  if (!query) return rules.value;
+  return rules.value.filter((rule) =>
+    [rule.merchant_normalized, sources[rule.source], categories[rule.category]]
+      .some((field) => field.toLowerCase().includes(query)),
+  );
+});
 
 const showCreate = ref(false),
   creating = ref(false),
@@ -70,6 +80,7 @@ async function submitCreate() {
         token,
       ),
     );
+    search.value = "";
     showCreate.value = false;
     notify(
       saved.version > 1
@@ -152,11 +163,22 @@ async function change(
         </div>
       </div>
       <template v-else>
-        <div class="index-head" aria-hidden="true">
+        <div class="rule-tools">
+          <label class="rule-search">
+            <Search :size="17" aria-hidden="true" />
+            <input v-model="search" type="search" aria-label="搜索商户、平台或类别" placeholder="搜索商户、平台或类别" />
+          </label>
+          <span v-if="search.trim()" role="status">找到 {{ visibleRules.length }} 条</span>
+        </div>
+        <div v-if="!visibleRules.length" class="empty-state">
+          <strong>没有匹配的规则</strong>
+          <button type="button" class="text-btn" @click="search = ''">清除搜索</button>
+        </div>
+        <div v-if="visibleRules.length" class="index-head" aria-hidden="true">
           <span>商户与平台</span><span>归入类别</span><span>启用</span>
         </div>
         <ul class="rule-list">
-          <li v-for="rule in rules" :key="rule.id" class="rule-row">
+          <li v-for="rule in visibleRules" :key="rule.id" class="rule-row">
             <PlatformLogo :source="rule.source" :size="32" />
             <div class="rule-name">
               <strong>{{ rule.merchant_normalized }}</strong
@@ -317,16 +339,59 @@ async function change(
   </div>
 </template>
 <style scoped>
-.rule-index { width: min(100%, 960px); margin: 0 auto; }
 .rule-index .page-head { align-items: baseline; gap: 12px; }
 .rule-count { flex: none; font-size: 12px; color: #54708b; }
-.index-body { border-block: 1px solid #cddceb; }
+.index-body {
+  border: 1px solid #d4e2f2;
+  background: #ffffffeb;
+  border-radius: 20px;
+  overflow: hidden;
+  box-shadow: 0 8px 24px -16px #2a538425;
+}
+.rule-tools {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px;
+  font-size: 13px;
+  color: #466385;
+}
+.rule-tools > span { flex-shrink: 0; }
+.rule-search {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  padding-inline: 12px;
+  border-radius: 12px;
+  border: 1px solid #d8e4f3;
+  background: #f4f8ff;
+  min-width: 0;
+  width: min(100%, 344px);
+  transition: border-color .2s, box-shadow .2s;
+}
+.rule-search:focus-within { border-color: #5b90d7; box-shadow: 0 0 0 3px #dcebff; }
+.rule-search input[type="search"] {
+  border: none;
+  background: transparent;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  outline: 0;
+  box-shadow: none;
+  height: 40px;
+}
+.rule-search svg { flex: none; }
+.rule-row { transition: background .2s; }
+.rule-row:is(:hover, :focus-within) { background: #f5f9ff; }
+.rule-row .mapping-arrow { transition: transform .3s var(--ease-arrive); }
+.rule-row:is(:hover, :focus-within) .mapping-arrow { transform: translateX(4px); }
 .index-head, .rule-index .rule-row {
   display: grid;
   grid-template-columns: 32px minmax(0, 1fr) 18px minmax(90px, 160px) 46px;
   align-items: center;
   gap: 12px;
-  padding-inline: 12px;
+  padding-inline: 20px;
 }
 .index-head {
   padding-block: 11px;
@@ -337,17 +402,17 @@ async function change(
 .index-head span:first-child { grid-column: 1 / 4; }
 .index-head span:last-child { text-align: center; }
 .rule-index .rule-list { padding: 0; margin: 0; list-style: none; }
-.rule-index .rule-row { padding-block: 10px; border-top: 0; border-bottom: 1px solid #dfebf6; }
+.rule-index .rule-row { padding-block: 14px; border-top: 0; border-bottom: 1px solid #dfebf6; }
 .rule-index .rule-name { min-width: 0; }
 .rule-name strong { overflow-wrap: anywhere; }
 .rule-index .rule-name small { color: #526d86; }
 .rule-index .mapping-arrow { color: #7392b5; }
-.rule-index select { width: 100%; height: 44px; margin: 0; }
+.rule-index select { color: #21466f; border: 1px solid #d6e4f5; border-radius: 10px; background: #f8fbff; width: 100%; height: 44px; margin: 0; }
 .rule-index .switch { display: grid; position: relative; place-items: center; width: 44px; height: 44px; }
 .rule-index .switch input:focus-visible + span { outline: 2px solid #326fca; outline-offset: 4px; }
-.rule-note { margin: 16px 12px; font-size: 12px; line-height: 1.7; color: #566f89; }
+.rule-note { margin: 16px 20px; font-size: 12px; line-height: 1.7; color: #566f89; }
 @media (max-width: 550px) {
-  .index-head, .rule-index .rule-row { grid-template-columns: 28px minmax(0, 1fr) 82px 44px; gap: 7px; padding-inline: 2px; }
+  .index-head, .rule-index .rule-row { grid-template-columns: 32px minmax(0, 1fr) 76px 44px; gap: 7px; padding-inline: 10px; }
   .index-head span:first-child { grid-column: 1 / 3; }
   .rule-index .mapping-arrow { display: none; }
   .rule-index select { padding-inline: 6px; }

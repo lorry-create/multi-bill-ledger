@@ -309,9 +309,9 @@ onMounted(() => {
   <div class="reconcile-page">
     <header class="page-head reconcile-head">
       <div>
-        <h1>跨来源待对账</h1>
+        <h1>待对账</h1>
         <p class="muted">
-          自动识别微信 / 支付宝与银行卡之间的同笔消费（R1）、内部转账/还款（R3）及跨来源退款（R4），确认后月报、预算与 PDF 仅计一次，随时可撤销。
+          比对微信、支付宝和银行卡中的重复消费、转账还款与退款。确认关联后，月报和预算会去重，你也可以撤销关联。
         </p>
       </div>
       <div class="reconcile-head-actions">
@@ -368,7 +368,7 @@ onMounted(() => {
           已接入 DeepSeek（{{ aiModel || "deepseek-chat" }}）· 脱敏字段复核
         </template>
         <template v-else>
-          当前为本地规则引擎模式（配置 DEEPSEEK_API_KEY 后自动启用 AI 语义复核）
+          当前使用本地规则匹配，未启用 DeepSeek 复核。
         </template>
       </span>
       <RouterLink to="/report" class="engine-link">前往月度报告核对金额 →</RouterLink>
@@ -399,9 +399,9 @@ onMounted(() => {
       <input v-model="manualForm.primary_txn_id" type="text" placeholder="主记录交易 ID（保留分类）" style="flex:1 1 180px;padding:6px 10px;" />
       <input v-model="manualForm.secondary_txn_id" type="text" placeholder="从记录交易 ID（待排除重复）" style="flex:1 1 180px;padding:6px 10px;" />
       <select v-model="manualForm.relation_type" style="padding:6px 10px;">
-        <option value="r1_same_expense">R1 同笔消费</option>
-        <option value="r3_internal_transfer">R3 内部转账/还款</option>
-        <option value="r4_refund_dedupe">R4 跨来源退款</option>
+        <option value="r1_same_expense">同笔消费</option>
+        <option value="r3_internal_transfer">内部转账或还款</option>
+        <option value="r4_refund_dedupe">跨来源退款</option>
       </select>
       <input v-model="manualForm.note" type="text" placeholder="备注（可选）" style="flex:1 1 140px;padding:6px 10px;" />
       <button type="submit" class="primary-btn" :disabled="manualSubmitting">
@@ -427,10 +427,10 @@ onMounted(() => {
       <label class="relation-filter">
         <span>场景</span>
         <select v-model="relationFilter">
-          <option value="">全部场景（R1 / R3 / R4）</option>
-          <option value="r1_same_expense">R1 同笔消费</option>
-          <option value="r3_internal_transfer">R3 内部转账/还款</option>
-          <option value="r4_refund_dedupe">R4 跨来源退款</option>
+          <option value="">全部场景</option>
+          <option value="r1_same_expense">同笔消费</option>
+          <option value="r3_internal_transfer">内部转账或还款</option>
+          <option value="r4_refund_dedupe">跨来源退款</option>
         </select>
       </label>
     </section>
@@ -613,9 +613,9 @@ onMounted(() => {
             >
               <span>确认场景</span>
               <select v-model="selectedRelation[item.id]">
-                <option value="r1_same_expense">R1 同笔消费</option>
-                <option value="r3_internal_transfer">R3 内部转账/还款</option>
-                <option value="r4_refund_dedupe">R4 跨来源退款</option>
+                <option value="r1_same_expense">同笔消费</option>
+                <option value="r3_internal_transfer">内部转账或还款</option>
+                <option value="r4_refund_dedupe">跨来源退款</option>
               </select>
             </label>
             <button

@@ -385,7 +385,7 @@ article:is(:focus-within, :hover, [aria-busy=true]) {
 .platform-top { justify-content: space-between; }
 .platform-top span { font-size: 12px; color: #496685; gap: 5px; }
 h2 { gap: 12px; margin: 0; font-size: 21px; letter-spacing: -.025em; }
-article p { color: #48617b; font-size: 14px; line-height: 1.75; }
+article > p { text-wrap: balance; color: #48617b; font-size: 14px; line-height: 1.75; }
 .controls { margin-top: auto; align-items: flex-end; gap: 14px; }
 .controls label { min-width: 0; flex: 1; display: grid; gap: 6px; color: #48617b; font-size: 13px; }
 .controls input {
@@ -411,7 +411,7 @@ article p { color: #48617b; font-size: 14px; line-height: 1.75; }
   border-radius: 12px;
   overflow: hidden;
 }
-.feedback p { color: #184e86; overflow-wrap: anywhere; }
+.feedback p { font-size: 14px; line-height: 1.7; color: #184e86; overflow-wrap: anywhere; }
 .feedback a { width: fit-content; color: #145ebe; font-weight: 600; margin-top: 5px; }
 .feedback:has(.issue) { background: #fff4f2; }
 .feedback .issue { color: #972b2b; }

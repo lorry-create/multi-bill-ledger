@@ -5,7 +5,7 @@
 }
 .horizontal-shell > .main {
   position: relative;
-  z-index: 1;
+  z-index: auto;
 }
 .workspace-atmosphere {
   position: fixed;
@@ -13,7 +13,7 @@
   height: min(48vh, 440px);
   overflow: hidden;
   pointer-events: none;
-  z-index: 0;
+  z-index: -1;
   mask-image: linear-gradient(#000 20%, transparent);
 }
 .workspace-atmosphere::before {
@@ -49,24 +49,28 @@
     0 7px 18px #24599e25,
     inset 0 1px 0 #ffffff40;
 }
-.horizontal-shell :is(.sync-center, .account-page, .reconcile-page) {
-  width: min(100%, 1120px);
+.horizontal-shell :is(.sync-center, .account-page, .reconcile-page, .rule-index) {
+  width: 100%;
+  max-width: none;
   margin-inline: auto;
 }
-.horizontal-shell
-  :is(.sync-center, .account-page, .reconcile-page)
-  .page-head
-  h1 {
+.horizontal-shell :is(.page-head, .ledger-heading, .statement-title) h1 {
   font-size: clamp(28px, 2.8vw, 38px);
   color: #193d68;
+  line-height: 1.25;
+  margin: 0;
+  letter-spacing: -.035em;
 }
-.horizontal-shell
-  :is(.sync-center, .account-page, .reconcile-page)
-  .page-head
-  p {
+.horizontal-shell :is(.page-head, .ledger-heading) p {
   color: #526e8b;
-  line-height: 1.75;
+  line-height: 1.7;
+  font-size: 14px;
   max-width: 70ch;
+  margin-top: 8px;
+}
+.horizontal-shell :is(button, a, summary, input, select):focus-visible {
+  outline: 2px solid #3777c9;
+  outline-offset: 3px;
 }
 
 /* Light moves behind the controls, clipped to each material surface. */

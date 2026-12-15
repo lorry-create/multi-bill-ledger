@@ -5,10 +5,10 @@ html { scrollbar-gutter: stable; }
 }
 .shell.horizontal-shell { display: block; min-height: 100dvh; }
 .horizontal-shell > .main { margin: 0; padding: 0; width: 100%; min-width: 0; z-index: auto; }
-.horizontal-shell .page-wrap { width: 100%; max-width: 1440px; margin: 0 auto; padding: 30px clamp(24px, 4vw, 64px) 64px; }
+.horizontal-shell .page-wrap { width: 100%; max-width: 1352px; margin: 0 auto; padding: 30px clamp(24px, 4vw, 64px) 64px; }
 .horizontal-shell .page-head > :first-child { align-self: flex-start; min-width: 0; }
 .workspace-header { position: sticky; top: 0; z-index: 50; border-bottom: 1px solid #dce6f1; background: #f9fbfefa; }
-.workspace-header-inner { max-width: 1440px; min-height: 78px; margin: 0 auto; padding: 0 clamp(24px, 4vw, 64px); display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 28px; }
+.workspace-header-inner { max-width: 1352px; min-height: 78px; margin: 0 auto; padding: 0 clamp(24px, 4vw, 64px); display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 28px; }
 .workspace-brand { display: inline-flex; align-items: center; gap: 12px; width: fit-content; color: #193c69; }
 .workspace-header .workspace-brand .workspace-brand-mark { display: block; width: 43px; height: 43px; flex: none; }
 .workspace-brand-copy { display: grid; gap: 3px; }
@@ -26,7 +26,7 @@ html { scrollbar-gutter: stable; }
   position: absolute;
   inset: 0 auto 0 0;
   z-index: -1;
-  width: calc(100% / 6);
+  width: calc(100% / var(--nav-count));
   border-radius: 14px;
   background: #e4efff;
   box-shadow: inset 0 0 0 1px #dceafe;
@@ -78,7 +78,7 @@ html { scrollbar-gutter: stable; }
 @keyframes navigation-arrive { from { opacity: 0; transform: translateY(-7px); } to { opacity: 1; transform: translateY(0); } }
 @media (max-width: 1100px) {
   .workspace-header-inner { gap: 20px; }
-  .workspace-nav { grid-auto-columns: 74px; }
+  .workspace-nav { grid-auto-columns: 72px; }
   .workspace-username { display: none; }
   .workspace-actions { gap: 12px; }
 }
@@ -99,7 +99,7 @@ html { scrollbar-gutter: stable; }
   .workspace-brand-copy strong { font-size: 22px; }
   .workspace-brand-copy small { display: none; }
   .workspace-actions { gap: 5px; }
-  .workspace-import { display: none; }
+  .workspace-import { min-height: 38px; padding-inline: 11px; gap: 4px; border-radius: 12px; }
   .workspace-account-toggle { padding: 0 5px; }
   .workspace-account-toggle > svg { display: none; }
   .workspace-account-panel { right: -44px; }

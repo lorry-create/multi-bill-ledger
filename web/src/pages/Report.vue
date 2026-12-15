@@ -23,6 +23,7 @@ import type {
 import { categories, download, parseYuan, yuan } from "../format";
 import { csrf, errorText, withCsrfRetry } from "../session";
 import "../styles/monthly-statement.css";
+import LedgerStreams from "../components/LedgerStreams.vue";
 import AnimatedAmount from "../components/AnimatedAmount.vue";
 import RollingAmount from "../components/RollingAmount.vue";
 import MonthlyReminderBanner from "../components/MonthlyReminderBanner.vue";
@@ -388,6 +389,17 @@ function changeTrendMode(mode: "daily" | "weekly") {
   activeTrendIndex.value = null;
   hideTooltip();
 }
+function monthDates(value: string) {
+  const [year, part] = value.split("-").map(Number);
+  return {
+    date_from: `${value}-01`,
+    date_to: `${value}-${new Date(year, part, 0).getDate()}`,
+  };
+}
+const monthlyLedger = computed(() => ({
+  path: "/transactions",
+  query: { ...monthDates(month.value), exclude_reconciled: "true" },
+}));
 async function load() {
   const request = ++reportRequest;
   const requestedMonth = month.value;
@@ -400,9 +412,7 @@ async function load() {
       query: { month: requestedMonth },
     });
     if (request !== reportRequest) return;
-    const [year, part] = requestedMonth.split("-").map(Number);
-    const date_to = `${requestedMonth}-${new Date(year, part, 0).getDate()}`;
-    const dates = { date_from: `${requestedMonth}-01`, date_to };
+    const dates = monthDates(requestedMonth);
     // 收入、支出均为零时，也可能已经确认了还款或转账。
     const hasReportActivity =
       nextReport.totals.income_fen > 0 ||
@@ -538,17 +548,9 @@ async function exportPdf() {
   }
 }
 function goCategory(category: Category, flow_type?: "income" | "expense") {
-  const [year, part] = month.value.split("-").map(Number);
-  const last = new Date(year, part, 0).getDate();
   router.push({
-    path: "/transactions",
-    query: {
-      category,
-      flow_type,
-      date_from: `${month.value}-01`,
-      date_to: `${month.value}-${last}`,
-      exclude_reconciled: "true",
-    },
+    path: monthlyLedger.value.path,
+    query: { ...monthlyLedger.value.query, category, flow_type },
   });
 }
 </script>
@@ -601,31 +603,28 @@ function goCategory(category: Category, flow_type?: "income" | "expense") {
     </div>
     <div v-if="loading" class="empty-state" role="status">正在读取月报…</div>
     <template v-else-if="report">
-      <MonthlyReminderBanner v-if="!isDemo" :month="month" />
-      <div
-        v-if="dedupStats && dedupStats.count > 0"
-        style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding:10px 14px;margin-bottom:14px;border-radius:10px;border:1px solid #bbf7d0;background:#f0fdf4;color:#166534;font-size:13px;"
-        role="status"
-      >
-        <span>
-          跨源去重已生效：本月已剔除 <strong>{{ dedupStats.count }}</strong> 组跨来源重复/互转，避免重复计账
-          <strong>{{ yuan(dedupStats.savedFen) }}</strong>
-        </span>
-        <RouterLink to="/reconciliation" style="color:#15803d;font-weight:600;">查看对账明细 →</RouterLink>
-      </div>
       <div v-if="!confirmedActivity" class="statement-empty">
+        <LedgerStreams class="statement-empty-art" />
         <div>
           <h2>本月还没有已确认的账单</h2>
           <p>导入账单文件或截图，核对后即可查看当月收支。</p>
         </div>
-        <RouterLink class="primary-btn" to="/import"
-          ><Plus :size="16" /> 导入账单</RouterLink
-        >
+        <div class="statement-actions">
+          <RouterLink class="primary-btn" to="/import"><Plus :size="16" />导入账单</RouterLink>
+          <RouterLink class="secondary-btn" to="/sync">自动同步</RouterLink>
+        </div>
       </div>
       <template v-if="confirmedActivity">
         <div class="statement-spread">
-          <section class="statement-balance" aria-label="月度收支汇总">
-            <h2>本月收支差额</h2>
+          <section v-flow-in-view class="statement-balance" aria-label="月度收支汇总">
+            <svg class="balance-lines" viewBox="0 0 420 240" preserveAspectRatio="none" aria-hidden="true">
+              <path v-for="n in 22" :key="n"
+                :d="`M150 -18 C${413 - n * 9} ${n * 5} ${240 + n * 8} ${170 - n * 6} 440 ${125 + n * 4}`" />
+            </svg>
+            <div class="balance-heading">
+              <h2>本月收支差额</h2>
+              <RouterLink :to="monthlyLedger">本月明细<ChevronRight :size="14" /></RouterLink>
+            </div>
             <strong
               class="statement-amount"
               :class="{
@@ -644,7 +643,7 @@ function goCategory(category: Category, flow_type?: "income" | "expense") {
                 <dd>{{ yuan(report.totals.net_expense_fen) }}</dd>
               </div>
             </dl>
-            <p>按已确认账单统计，净支出已扣除退款。</p>
+            <p>仅统计已确认账单，净支出已扣除退款。</p>
           </section>
           <section class="trend-panel statement-trend">
             <div class="panel-heading">
@@ -1282,6 +1281,18 @@ function goCategory(category: Category, flow_type?: "income" | "expense") {
           </div>
         </section>
 
+      </div>
+      <MonthlyReminderBanner v-if="!isDemo" :month="month" />
+      <div
+        v-if="dedupStats && dedupStats.count > 0"
+        style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding:10px 14px;margin-bottom:14px;border-radius:10px;border:1px solid #bbf7d0;background:#f0fdf4;color:#166534;font-size:13px;"
+        role="status"
+      >
+        <span>
+          跨源去重已生效：本月已剔除 <strong>{{ dedupStats.count }}</strong> 组跨来源重复/互转，避免重复计账
+          <strong>{{ yuan(dedupStats.savedFen) }}</strong>
+        </span>
+        <RouterLink to="/reconciliation" style="color:#15803d;font-weight:600;">查看对账明细 →</RouterLink>
       </div>
     </template>
   </article>

@@ -40,13 +40,14 @@
 .ledger-workspace {
   background: #fff;
   border: 1px solid var(--ledger-line);
-  border-radius: 14px;
+  border-radius: 18px;
+  box-shadow: 0 8px 26px -16px #244e8024;
 }
 
 .ledger-filter {
-  background: #fbfcfe;
+  background: linear-gradient(105deg, #f3f8ff, #fcfdff);
   border-bottom: 1px solid var(--ledger-line);
-  border-radius: 14px 14px 0 0;
+  border-radius: 18px 18px 0 0;
 }
 
 .ledger-filter-bar {
@@ -79,7 +80,7 @@
   border-radius: 7px;
   background: #fff;
   transform: translateX(calc(var(--platform-index) * 100%));
-  transition: transform 0.22s var(--ease-arrive);
+  transition: transform 0.36s var(--ease-arrive);
 }
 
 .ledger-platforms button,
@@ -265,7 +266,7 @@
 }
 
 .ledger-date-rail {
-  background: #f8fafd;
+  background: #f2f7fe;
   color: var(--ledger-muted);
   vertical-align: top;
   border-block-start: 1px solid var(--ledger-line);
@@ -279,7 +280,7 @@
 }
 
 .ledger-date-rail strong {
-  color: #2b4665;
+  color: #27548a;
   font-size: clamp(18px, 1.65vw, 25px);
   font-weight: 580;
   letter-spacing: -0.035em;
@@ -684,6 +685,18 @@
 }
 
 @media (min-width: 960px) {
+  .ledger-filter-bar { padding: 14px 18px; }
+  .ledger-platforms { width: 404px; }
+  .ledger-platforms button,
+  .ledger-filter-actions button { font-size: 13px; min-height: 38px; }
+  .ledger-row-open { font-size: 15px; }
+  .ledger-table td .ledger-row-description,
+  .ledger-table .ledger-row-amount time,
+  .ledger-row-category,
+  .ledger-date-rail small { font-size: 12px; }
+  .ledger-table .ledger-row-amount :is(.money, strong) { font-size: 16px; }
+  .ledger-table .ledger-row:hover .ledger-row-open { color: var(--ledger-accent); }
+
   .ledger-table .ledger-row td {
     padding-block: 14px;
   }
