@@ -410,7 +410,7 @@ onMounted(() => {
     </form>
 
     <section class="reconcile-toolbar">
-      <div class="reconcile-tabs" role="tablist" aria-label="对账状态">
+      <div class="reconcile-tabs" role="tablist" aria-label="对账状态" :style="{ '--tab-index': tabs.findIndex(tab => tab.key === activeTab) }">
         <button
           v-for="tab in tabs"
           :key="tab.key"
@@ -438,7 +438,11 @@ onMounted(() => {
     <div v-if="loading" class="empty-card muted">正在加载对账记录…</div>
 
     <div v-else-if="!items.length" class="empty-card">
-      <ArrowLeftRight :size="28" class="empty-icon" />
+      <div v-flow-in-view class="reconcile-empty-art" aria-hidden="true">
+        <span class="source-sheet"><PlatformLogo source="wechat" :size="28" /><i></i><i></i><i></i></span>
+        <span class="match-path"><ArrowLeftRight :size="22" /><i></i><i></i><i></i></span>
+        <span class="source-sheet"><PlatformLogo source="bank" :size="28" /><i></i><i></i><i></i></span>
+      </div>
       <h2 v-if="activeTab === 'pending'">
         {{ totalCount === 0 ? "尚未发现待对账候选" : "当前筛选下没有待确认候选" }}
       </h2>
@@ -463,7 +467,7 @@ onMounted(() => {
     </div>
 
     <div v-else class="reconcile-list">
-      <article v-for="item in items" :key="item.id" class="reconcile-card">
+      <article v-for="(item, index) in items" :key="item.id" v-reveal="{ delay: index * 60 }" v-flow-in-view class="reconcile-card">
         <header class="card-top">
           <div class="card-badges">
             <span class="badge relation" :class="item.relation_type">

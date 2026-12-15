@@ -36,10 +36,8 @@ export const sources: Record<Source, string> = {
   wechat: "微信支付",
   bank: "银行卡",
 };
-export const yuan = (fen: number) =>
-  new Intl.NumberFormat("zh-CN", { style: "currency", currency: "CNY" }).format(
-    fen / 100,
-  );
+const currencyFormatter = new Intl.NumberFormat("zh-CN", { style: "currency", currency: "CNY" });
+export const yuan = (fen: number) => currencyFormatter.format(fen / 100);
 export const dateTime = (date: string) =>
   new Intl.DateTimeFormat("zh-CN", {
     timeZone: "Asia/Shanghai",

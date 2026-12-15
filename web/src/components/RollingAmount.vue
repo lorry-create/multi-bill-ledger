@@ -5,16 +5,14 @@ import { motionPaused } from "../motion";
 
 const props = defineProps<{ value: number }>();
 const accessible = computed(() => yuan(props.value));
-const digits = Array.from({ length: 11 }, (_, index) => index % 10);
-const normalize = (position: number) => ((position % 10) + 10) % 10;
-const valueDigits = () =>
-  [...accessible.value]
+const digits = Array.from({ length: 30 }, (_, index) => index % 10);
+const root = ref<HTMLElement>();
+const running = new Map<HTMLElement, Animation>();
+const valueDigits = (value = props.value) =>
+  [...yuan(value)]
     .filter((char) => /\d/.test(char))
     .reverse()
     .map(Number);
-const positions = ref(valueDigits());
-let frame = 0;
-
 const tokens = computed(() => {
   let place = valueDigits().length;
   return [...accessible.value].map((char, index) => {
@@ -27,57 +25,68 @@ const tokens = computed(() => {
     };
   });
 });
-
 function settle() {
-  cancelAnimationFrame(frame);
-  positions.value = valueDigits();
+  for (const animation of running.values()) animation.cancel();
+  running.clear();
 }
-
 watch(
   () => props.value,
   (next, previous) => {
-    cancelAnimationFrame(frame);
-    const target = valueDigits();
-    if (motionPaused.value || document.hidden) {
-      settle();
-      return;
-    }
-    const direction = next >= previous ? 1 : -1;
-    const from = target.map((digit, place) => positions.value[place] ?? digit);
-    const distance = target.map((digit, place) => {
-      const difference = digit - normalize(from[place]);
-      return direction > 0 && difference < 0
-        ? difference + 10
-        : direction < 0 && difference > 0
-          ? difference - 10
-          : difference;
+    if (motionPaused.value || document.hidden) return settle();
+    const before = valueDigits(previous);
+    const target = valueDigits(next);
+    const tracks = [
+      ...(root.value?.querySelectorAll<HTMLElement>(".rolling-digit-track") ??
+        []),
+    ];
+    // Read the current rendered position once per change. The compositor owns every
+    // intermediate frame, including a rapid reversal before the previous roll ends.
+    const values = tracks.map((track) => {
+      const place = Number(track.dataset.place);
+      const height = Number.parseFloat(getComputedStyle(track).lineHeight);
+      const active = running.get(track);
+      const current = active
+        ? -new DOMMatrixReadOnly(getComputedStyle(track).transform).m42 / height
+        : (before[place] ?? target[place]);
+      const position = 10 + (((current % 10) + 10) % 10);
+      const normalized = ((position % 10) + 10) % 10;
+      let distance = target[place] - normalized;
+      if (next >= previous && distance < 0) distance += 10;
+      if (next < previous && distance > 0) distance -= 10;
+      return { track, position, to: position + distance, height };
     });
-    const start = performance.now();
-    const update = (now: number) => {
-      if (document.hidden || motionPaused.value) {
-        settle();
-        return;
-      }
-      const progress = Math.min(1, (now - start) / 520);
-      const eased = 1 - (1 - progress) ** 4;
-      positions.value = from.map(
-        (position, place) => position + distance[place] * eased,
+    settle();
+    for (const { track, position, to, height } of values) {
+      if (Math.abs(to - position) < 0.01) continue;
+      const animation = track.animate(
+        [
+          { transform: `translateY(${-position * height}px)` },
+          { transform: `translateY(${-to * height}px)` },
+        ],
+        { duration: 440, easing: "cubic-bezier(0.22,1,0.36,1)", fill: "both" },
       );
-      if (progress < 1) frame = requestAnimationFrame(update);
-      else positions.value = target;
-    };
-    frame = requestAnimationFrame(update);
+      running.set(track, animation);
+      animation.finished.then(
+        () => {
+          if (running.get(track) !== animation) return;
+          running.delete(track);
+          animation.cancel();
+        },
+        () => {},
+      );
+    }
   },
+  { flush: "post" },
 );
-
 watch(motionPaused, (paused) => {
   if (paused) settle();
 });
-onBeforeUnmount(() => cancelAnimationFrame(frame));
+onBeforeUnmount(settle);
 </script>
 
 <template>
   <span
+    ref="root"
     class="rolling-amount"
     :aria-label="accessible"
     :data-value="accessible"
@@ -87,11 +96,8 @@ onBeforeUnmount(() => cancelAnimationFrame(frame));
         <span v-if="token.digit" class="rolling-digit">
           <span
             class="rolling-digit-track"
-            :style="{
-              '--digit-position': normalize(
-                positions[token.place] ?? Number(token.char),
-              ),
-            }"
+            :data-place="token.place"
+            :style="{ '--digit-position': 10 + Number(token.char) }"
           >
             <span v-for="(digit, index) in digits" :key="index">{{
               digit
@@ -129,6 +135,7 @@ onBeforeUnmount(() => cancelAnimationFrame(frame));
 }
 .rolling-digit-track {
   display: block;
+  line-height: 1.15em;
   transform: translateY(calc(var(--digit-position) * -1.15em));
 }
 .rolling-digit-track > span {

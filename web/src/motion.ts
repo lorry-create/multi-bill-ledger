@@ -21,22 +21,6 @@ export function installMotion() {
   syncMotion();
   reducedMotion.addEventListener("change", syncMotion);
   document.addEventListener("visibilitychange", () => document.documentElement.classList.toggle("document-hidden", document.hidden));
-  let pointerFrame = 0;
-  let active: HTMLElement | null = null;
-  document.addEventListener("pointermove", (event) => {
-    if (event.pointerType === "touch" || motionPaused.value) return;
-    if (pointerFrame) cancelAnimationFrame(pointerFrame);
-    pointerFrame = requestAnimationFrame(() => {
-      const surface = (event.target as Element).closest<HTMLElement>(".content-panel, .upload-main, .upload-aside, .rule-explainer");
-      if (active && active !== surface) active.classList.remove("pointer-within");
-      active = surface;
-      if (!surface) return;
-      const rect = surface.getBoundingClientRect();
-      surface.style.setProperty("--pointer-x", `${event.clientX - rect.left}px`);
-      surface.style.setProperty("--pointer-y", `${event.clientY - rect.top}px`);
-      surface.classList.add("pointer-within");
-    });
-  }, { passive: true });
   document.addEventListener("pointerdown", (event) => {
     if (motionPaused.value) return;
     const target = (event.target as Element).closest<HTMLElement>(".primary-btn, .secondary-btn, .source-option, .journey-controls button");
@@ -44,9 +28,9 @@ export function installMotion() {
     const rect = target.getBoundingClientRect();
     const ripple = document.createElement("span");
     ripple.className = "action-ripple";
-    const size = Math.max(rect.width, rect.height) * 2;
+    const size = Math.min(120, Math.max(rect.width, rect.height)) * 2;
     Object.assign(ripple.style, { width: `${size}px`, height: `${size}px`, left: `${event.clientX - rect.left - size / 2}px`, top: `${event.clientY - rect.top - size / 2}px` });
     target.append(ripple);
-    ripple.animate([{ transform: "scale(0)", opacity: .24 }, { transform: "scale(1)", opacity: 0 }], { duration: 600, easing: "cubic-bezier(.16,1,.3,1)" }).finished.finally(() => ripple.remove());
+    ripple.animate([{ transform: "scale(0)", opacity: .24 }, { transform: "scale(1)", opacity: 0 }], { duration: 380, easing: "cubic-bezier(.16,1,.3,1)" }).finished.then(() => ripple.remove(), () => ripple.remove());
   }, { passive: true });
 }

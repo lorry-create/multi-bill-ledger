@@ -125,9 +125,10 @@
   height: auto;
   aspect-ratio: 1;
   filter: none;
+  animation: none;
 }
 .monthly-statement .donut > svg,
-.statement-income-pie { filter: drop-shadow(0 4px 7px #2043771f); transform-origin: 50% 50%; }
+.statement-income-pie { transform-origin: 50% 50%; }
 .statement-chart-depth { opacity: .55; }
 .statement-chart-material { pointer-events: none; }
 .statement-chart-tint, .statement-chart-particles { visibility: hidden; pointer-events: none; }
@@ -145,10 +146,15 @@
 .statement-center-share { min-height: 16px; }
 .statement-center-label > span, .statement-center-share > small { grid-area: 1 / 1; }
 .monthly-statement .statement-center-label > span { font: inherit; color: inherit; }
-.statement-center-enter-active { transition: opacity .22s ease, transform .22s cubic-bezier(.16, 1, .3, 1); }
-.statement-center-leave-active { transition: opacity .14s ease, transform .14s ease; }
-.statement-center-enter-from { opacity: 0; transform: translateY(5px); }
-.statement-center-leave-to { opacity: 0; transform: translateY(-4px); }
+@media (prefers-reduced-motion: no-preference) {
+  .statement-center-label > span, .statement-center-share > small {
+    animation: statement-label-in .2s cubic-bezier(.22,1,.36,1) both;
+  }
+}
+@keyframes statement-label-in {
+  from { opacity: .4; transform: translate3d(0,4px,0); }
+  to { opacity: 1; transform: translate3d(0,0,0); }
+}
 .monthly-statement .donut-hole small { color: #3474db; font-size: 12px; font-weight: 550; }
 .monthly-statement .statement-legend,
 .statement-income-legend { width: 100%; min-width: 0; display: grid; gap: 0; }
@@ -255,94 +261,89 @@
 .statement-empty { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; padding: 32px 0; gap: 15px; }
 .statement-empty h2 { margin: 0; font-size: 22px; }
 @media (prefers-reduced-motion: no-preference) {
-  .monthly-statement .donut[data-flow-entered] > svg,
-  .statement-pie-stage[data-flow-entered] > svg {
-    animation: statement-chart-open .48s cubic-bezier(.16, 1, .3, 1) both;
-  }
-  .monthly-statement .donut[data-flow-entered] .donut-hole {
-    animation: statement-center-open .48s ease-out both;
-  }
-  .statement-budget .budget-track i[data-flow-entered] {
-    animation: statement-budget-open .6s cubic-bezier(.16, 1, .3, 1) both;
-  }
-  .monthly-statement .trend-bars i[data-lit="true"][data-flow-visible]::before {
+  /* Each material is painted once. Only these bounded layers move afterwards. */
+  .monthly-statement .trend-bars i[data-lit="true"]::before {
     content: "";
     position: absolute;
-    inset: 0;
+    inset: -100% 0;
     pointer-events: none;
-    background-image: var(--bar-bevel), linear-gradient(180deg, var(--bar-light), var(--bar-mid) 32%, var(--bar-deep) 57%, var(--bar-mid) 76%, var(--bar-light));
-    background-size: 100% 100%, 100% 100%, 100% 190%;
-    animation: statement-bar-tint 5.8s ease-in-out infinite alternate;
+    opacity: .45;
+    background: linear-gradient(180deg, transparent, var(--bar-light) 25%, transparent 50%, var(--bar-deep) 75%, transparent);
+    animation: statement-bar-tint 6s ease-in-out infinite alternate;
+    animation-play-state: paused;
   }
-  .monthly-statement .trend-bars i[data-lit="true"][data-flow-visible]::after {
+  .monthly-statement .trend-bars i[data-lit="true"]::after {
     content: "";
     position: absolute;
-    inset: 0;
+    inset: 0 0 -72px;
     opacity: .64;
     pointer-events: none;
     background:
-      radial-gradient(circle at 29% 9px, #fcfeff 0, #e1f4fcb3 .75px, transparent 1.45px) 0 0 / 100% 38px repeat-y,
-      radial-gradient(circle at 70% 19px, #e8f9ffe6 0, #bcecff99 .85px, transparent 1.45px) 0 0 / 100% 57px repeat-y,
-      radial-gradient(circle at 52% 32px, #d0e5fac2 0, #acccfac4 .6px, transparent 1.15px) 0 0 / 100% 72px repeat-y;
-    animation: statement-particles-rise 4.2s linear infinite, statement-particle-tint 5s ease-in-out infinite alternate;
+      radial-gradient(circle at 29% 9px, #fcfeff 0 .7px, transparent 1.5px),
+      radial-gradient(circle at 70% 31px, #e8f9ffe6 0 .8px, transparent 1.5px),
+      radial-gradient(circle at 52% 55px, #d0e5fac2 0 .6px, transparent 1.2px);
+    background-size: 100% 72px;
+    animation: statement-particles-rise 4.8s linear infinite;
+    animation-play-state: paused;
   }
-  .monthly-statement [data-flow-visible] .statement-chart-tint {
+  .monthly-statement .trend-bars i[data-flow-visible]::before,
+  .monthly-statement .trend-bars i[data-flow-visible]::after { animation-play-state: running; }
+  .statement-chart-tint {
     visibility: visible;
     animation: statement-chart-tint 8.5s ease-in-out infinite alternate;
+    animation-play-state: paused;
   }
-  .monthly-statement [data-flow-visible] .statement-chart-particles {
+  .statement-chart-particles {
     visibility: visible;
-    animation: statement-chart-rise 6.4s linear infinite, statement-particle-tint 7s ease-in-out infinite alternate;
+    opacity: .6;
+    animation: statement-chart-rise 7s linear infinite;
+    animation-play-state: paused;
   }
-  .statement-pie-stage[data-flow-visible] .statement-chart-tint { animation-delay: -2.8s; }
-  .statement-pie-stage[data-flow-visible] .statement-chart-particles { animation-delay: -1.3s, -2s; }
-  .statement-budget .budget-track i[data-flow-visible]::before {
+  .monthly-statement [data-flow-visible] .statement-chart-tint,
+  .monthly-statement [data-flow-visible] .statement-chart-particles { animation-play-state: running; }
+  .statement-pie-stage .statement-chart-tint { animation-delay: -2.8s; }
+  .statement-pie-stage .statement-chart-particles { animation-delay: -1.3s; }
+  .statement-budget .budget-track i::before {
     content: "";
     position: absolute;
-    inset: 0;
+    inset: 0 -50%;
     pointer-events: none;
-    background: inherit;
-    animation: statement-budget-tint 4.5s ease-in-out infinite alternate;
+    opacity: .6;
+    background: linear-gradient(90deg, var(--budget-deep), var(--budget-light), var(--budget-mid), var(--budget-deep));
+    animation: statement-budget-tint 6s ease-in-out infinite alternate;
+    animation-play-state: paused;
   }
-  .statement-budget .budget-track i[data-flow-visible]::after {
+  .statement-budget .budget-track i::after {
     content: "";
     position: absolute;
-    inset: 0;
+    inset: 0 0 0 -72px;
     opacity: .67;
     pointer-events: none;
     background:
-      radial-gradient(circle at 16px 4px, #ffffffd9 0 .75px, transparent 1.4px) 0 0 / 47px 100% repeat-x,
-      radial-gradient(circle at 39px 9px, #f6fbffb3 0 .65px, transparent 1.3px) 0 0 / 69px 100% repeat-x;
-    animation: statement-budget-drift 4s linear infinite;
+      radial-gradient(circle at 16px 4px, #ffffffd9 0 .75px, transparent 1.4px),
+      radial-gradient(circle at 49px 9px, #f6fbffb3 0 .65px, transparent 1.3px);
+    background-size: 72px 100%;
+    animation: statement-budget-drift 4.5s linear infinite;
+    animation-play-state: paused;
   }
-}
-@keyframes statement-chart-open {
-  from { opacity: .15; transform: scale(.955); }
-  to { opacity: 1; transform: scale(1); }
-}
-@keyframes statement-center-open { from { opacity: 0; } to { opacity: 1; } }
-@keyframes statement-budget-open {
-  from { clip-path: inset(0 100% 0 0 round 5px); }
-  to { clip-path: inset(0 0 0 0 round 5px); }
+  .statement-budget .budget-track i[data-flow-visible]::before,
+  .statement-budget .budget-track i[data-flow-visible]::after { animation-play-state: running; }
 }
 @keyframes statement-chart-tint {
-  from { transform: translateY(-38px); }
-  to { transform: translateY(38px); }
+  from { transform: translate3d(0,-32px,0); }
+  to { transform: translate3d(0,32px,0); }
 }
-@keyframes statement-chart-rise { to { transform: translateY(-64px); } }
+@keyframes statement-chart-rise { to { transform: translate3d(0,-64px,0); } }
 @keyframes statement-bar-tint {
-  from { background-position: 0 0, 0 0, 0 12%; }
-  to { background-position: 0 0, 0 0, 0 94%; }
+  from { transform: translate3d(0,-16%,0); }
+  to { transform: translate3d(0,16%,0); }
 }
-@keyframes statement-particles-rise {
-  to { background-position: 0 -38px, 0 -57px, 0 -72px; }
+@keyframes statement-particles-rise { to { transform: translate3d(0,-72px,0); } }
+@keyframes statement-budget-tint {
+  from { transform: translate3d(-12%,0,0); }
+  to { transform: translate3d(12%,0,0); }
 }
-@keyframes statement-particle-tint {
-  from { opacity: .53; }
-  to { opacity: .68; filter: hue-rotate(22deg); }
-}
-@keyframes statement-budget-tint { to { background-position: 0 0, 100% 0; } }
-@keyframes statement-budget-drift { to { background-position: 47px 0, 69px 0; } }
+@keyframes statement-budget-drift { to { transform: translate3d(72px,0,0); } }
 .document-hidden .monthly-statement .trend-bars i::before,
 .document-hidden .monthly-statement .trend-bars i::after,
 .document-hidden .statement-chart-tint,

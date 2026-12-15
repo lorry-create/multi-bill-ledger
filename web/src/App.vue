@@ -19,6 +19,7 @@ import { auth, restoreSession, signOut } from "./session";
 import { isDemo } from "./api";
 import { notice } from "./motion";
 import BrandMark from "./components/BrandMark.vue";
+import ParticleField from "./components/ParticleField.vue";
 
 const route = useRoute();
 const router = useRouter();
@@ -38,6 +39,7 @@ const nav = [
   { to: "/rules", label: "分类规则", icon: BookOpenCheck },
   { to: "/sync", label: "自动同步", icon: RefreshCw },
 ];
+const activeNav = computed(() => nav.findIndex(item => item.to === route.path));
 const importLink = { to: "/import", label: "导入账单", icon: Plus };
 const mobileNav = [...nav, importLink];
 const inImport = computed(
@@ -112,6 +114,9 @@ async function leave() {
   <div v-if="auth.loading" class="startup">正在打开归账…</div>
   <RouterView v-else-if="publicPage" />
   <div v-else-if="auth.session" class="shell horizontal-shell">
+    <div v-flow-in-view class="workspace-atmosphere" aria-hidden="true">
+      <ParticleField ambient />
+    </div>
     <a class="skip-to-content" href="#workspace-content">跳到主要内容</a>
     <header ref="header" class="workspace-header">
       <div class="workspace-header-inner">
@@ -129,7 +134,9 @@ async function leave() {
             ><strong>归账</strong><small>把每一笔，归于清晰</small></span
           >
         </RouterLink>
-        <nav aria-label="主导航" class="workspace-nav">
+        <nav aria-label="主导航" class="workspace-nav"
+          :style="{ '--nav-index': Math.max(0, activeNav), '--nav-visible': Number(activeNav >= 0) }"
+        >
           <RouterLink
             v-for="item in nav"
             :key="item.to"
@@ -226,11 +233,9 @@ async function leave() {
     <main id="workspace-content" class="main" tabindex="-1">
       <div class="page-wrap">
         <RouterView v-slot="{ Component }">
-          <Transition name="screen" mode="out-in">
-            <div :key="route.path" v-page-entrance class="page-screen">
-              <component :is="Component" />
-            </div>
-          </Transition>
+          <div :key="route.path" v-page-entrance class="page-screen">
+            <component :is="Component" />
+          </div>
         </RouterView>
       </div>
     </main>

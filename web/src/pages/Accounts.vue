@@ -237,10 +237,17 @@ async function handleDownloadTemplate() {
 
     <div v-if="error" class="alert error" role="alert">{{ error }}</div>
 
-    <div v-reveal class="account-body">
+    <div class="account-body">
       <div v-if="loading" class="empty-state">正在读取银行账户…</div>
-      <div v-else-if="!accounts.length" class="empty-state">
-        <Landmark :size="26" />
+      <div v-else-if="!accounts.length" v-reveal class="empty-state account-empty">
+        <div v-flow-in-view class="account-empty-art" aria-hidden="true">
+          <span class="account-preview-back"></span>
+          <span class="account-preview-front">
+            <Landmark :size="24" />
+            <span class="preview-card-chip"></span>
+            <span class="preview-card-lines"><i></i><i></i><i></i><i></i></span>
+          </span>
+        </div>
         <strong>还没有添加银行账户</strong>
         <span>先登记一张常用银行卡（如平安银行储蓄卡），导入 CSV、XLSX 或加密 PDF 流水时即可自动关联。</span>
         <div class="empty-actions">
@@ -253,8 +260,10 @@ async function handleDownloadTemplate() {
 
       <div v-else class="account-grid">
         <article
-          v-for="item in accounts"
+          v-for="(item, index) in accounts"
           :key="item.id"
+          v-reveal="{ delay: index * 70 }"
+          v-flow-in-view
           class="account-card"
           :class="{ disabled: !item.enabled }"
         >

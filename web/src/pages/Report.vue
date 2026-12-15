@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
-import type { ObjectDirective } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import {
   ArrowDownRight,
@@ -31,17 +30,6 @@ import { notify } from "../motion";
 
 const router = useRouter();
 const route = useRoute();
-const flowObserver = new IntersectionObserver((entries) => {
-  for (const entry of entries) {
-    entry.target.toggleAttribute("data-flow-visible", entry.isIntersecting);
-    if (entry.isIntersecting) entry.target.setAttribute("data-flow-entered", "");
-  }
-});
-const vFlowInView: ObjectDirective<HTMLElement> = {
-  mounted(element) { flowObserver.observe(element); },
-  unmounted(element) { flowObserver.unobserve(element); },
-};
-onUnmounted(() => flowObserver.disconnect());
 const dedupStats = ref<{ count: number; savedFen: number } | null>(null);
 const currentMonth = new Date()
   .toLocaleDateString("sv-SE", { timeZone: "Asia/Shanghai" })
@@ -86,6 +74,9 @@ const report = ref<MonthlyReport | null>(null),
   exporting = ref(false),
   exportRetryable = ref(false);
 let reportRequest = 0;
+onUnmounted(() => {
+  reportRequest++;
+});
 
 const budgetCategoryOptions = Object.entries(categories).filter(
   ([key]) => key !== "pending",
@@ -781,7 +772,7 @@ function goCategory(category: Category, flow_type?: "income" | "expense") {
               </div>
             </div>
             <div v-if="categoryTotal" class="category-content">
-              <div v-flow-in-view class="donut" @pointerleave="leaveCategory">
+              <div v-reveal="{ type: 'chart' }" v-flow-in-view class="donut" @pointerleave="leaveCategory">
                 <svg viewBox="0 0 180 180" role="group" aria-label="支出类别环形图">
                   <defs>
                     <linearGradient
@@ -953,13 +944,11 @@ function goCategory(category: Category, flow_type?: "income" | "expense") {
                 </svg>
                 <div class="donut-hole" aria-live="polite" aria-atomic="true">
                   <div class="statement-center-label">
-                    <Transition name="statement-center">
-                      <span :key="inspectedCategory?.category ?? 'total'">{{
-                        inspectedCategory
-                          ? categories[inspectedCategory.category]
-                          : "毛支出"
-                      }}</span>
-                    </Transition>
+                    <span :key="inspectedCategory?.category ?? 'total'">{{
+                      inspectedCategory
+                        ? categories[inspectedCategory.category]
+                        : "毛支出"
+                    }}</span>
                   </div>
                   <strong
                     :style="{ '--amount-length': yuan(inspectedAmount).length }"
@@ -967,14 +956,12 @@ function goCategory(category: Category, flow_type?: "income" | "expense") {
                     <RollingAmount :value="inspectedAmount" />
                   </strong>
                   <div class="statement-center-share">
-                    <Transition name="statement-center">
-                      <small
-                        v-if="inspectedCategory"
-                        :key="inspectedCategory.category"
-                      >
-                        {{ inspectedCategory.percent.toFixed(1) }}%
-                      </small>
-                    </Transition>
+                    <small
+                      v-if="inspectedCategory"
+                      :key="inspectedCategory.category"
+                    >
+                      {{ inspectedCategory.percent.toFixed(1) }}%
+                    </small>
                   </div>
                 </div>
               </div>
@@ -1026,6 +1013,7 @@ function goCategory(category: Category, flow_type?: "income" | "expense") {
             <div v-if="incomeSlices.length" class="statement-income-breakdown">
               <div
                 v-flow-in-view
+                v-reveal="{ type: 'chart' }"
                 class="statement-pie-stage"
                 @pointerleave="leaveIncome"
               >
