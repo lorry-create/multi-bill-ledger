@@ -59,7 +59,11 @@ services:
       migrate:
         condition: service_completed_successfully
     # No host port. The image probes /ready (database + migration version).
-    networks: [data, edge]
+    networks:
+      data: {}
+      edge:
+        # Do not let the first service claim Web's reserved proxy address.
+        ipv4_address: ${LEDGER_API_IP:-172.29.237.3}
 
   web:
     build:
