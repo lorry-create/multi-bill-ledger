@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref } from "vue";
+import LedgerStreams from "./LedgerStreams.vue";
 import PlatformLogo from "./PlatformLogo.vue";
 
 const issueDate = new Date();
@@ -25,7 +26,10 @@ const currentStep = ref(0);
         <div class="cover-issue">
           <span>月度账本</span><span>{{ issueYear }}</span>
         </div>
-        <p class="cover-month">{{ issueMonth }}</p>
+        <div class="cover-title">
+          <p class="cover-month">{{ issueMonth }}</p>
+          <LedgerStreams class="cover-streams" />
+        </div>
         <p class="cover-intro">把两份流水，归成一本账。</p>
         <div class="cover-sources">
           <span><PlatformLogo source="wechat" :size="25" />微信支付</span>
@@ -121,8 +125,16 @@ const currentStep = ref(0);
   opacity: 0;
   pointer-events: none;
 }
+.cover-title {
+  margin: clamp(25px, 4vh, 53px) 0 10px;
+  display: grid;
+  align-items: center;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 12px;
+}
+.cover-streams { width: 100%; max-width: 205px; justify-self: end; }
 .cover-month {
-  margin: clamp(25px, 4vh, 53px) 0 8px;
+  margin: 0;
   font-family: "Songti SC", "Noto Serif CJK SC", "SimSun", serif;
   font-size: clamp(51px, 5.8vw, 84px);
   font-weight: 600;
@@ -265,8 +277,8 @@ const currentStep = ref(0);
   .cover-paper {
     padding: 21px 22px;
   }
+  .cover-title { margin-top: 17px; }
   .cover-month {
-    margin-top: 17px;
     font-size: 40px;
   }
   .cover-sources {

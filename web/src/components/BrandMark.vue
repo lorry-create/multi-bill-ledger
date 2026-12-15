@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useId } from "vue";
+const ink = useId();
 defineProps<{ animated?: boolean; opening?: boolean }>();
 </script>
 
@@ -12,12 +14,19 @@ defineProps<{ animated?: boolean; opening?: boolean }>();
     aria-hidden="true"
   >
     <svg viewBox="0 0 48 48" fill="none" focusable="false">
+      <defs>
+        <linearGradient :id="ink" x1="0" y1="0" x2="0.85" y2="1">
+          <stop stop-color="#569ef6" />
+          <stop offset=".55" stop-color="#306fd0" />
+          <stop offset="1" stop-color="#17499f" />
+        </linearGradient>
+      </defs>
       <rect
         class="brand-symbol-ground"
         width="48"
         height="48"
         rx="13"
-        fill="#2865B8"
+        :fill="`url(#${ink})`"
       />
       <rect
         class="brand-symbol-wash"
@@ -36,6 +45,7 @@ defineProps<{ animated?: boolean; opening?: boolean }>();
         d="M26.5 17.75a6.25 6.25 0 0 1 6.25-6.25h4.75V32h-2.73a9 9 0 0 0-5.22 1.65L26.5 36V17.75Z"
         fill="white"
       />
+      <path class="brand-symbol-ribbon" d="M30 11.95Q32 11 35 11.5v11l-2.5-2-2.5 2Z" fill="#53c9ed" />
     </svg>
   </span>
 </template>
@@ -65,6 +75,7 @@ defineProps<{ animated?: boolean; opening?: boolean }>();
   .brand-symbol-animated .brand-symbol-back {
     animation: brand-page-join 0.7s 0.06s cubic-bezier(0.16, 1, 0.3, 1) both;
   }
+  .brand-symbol-animated .brand-symbol-ribbon,
   .brand-symbol-animated .brand-symbol-front {
     animation: brand-page-settle 0.65s 0.16s cubic-bezier(0.16, 1, 0.3, 1) both;
   }
