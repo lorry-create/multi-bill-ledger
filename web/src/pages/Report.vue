@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
-import type { ObjectDirective } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import {
   ArrowDownRight,
@@ -24,6 +23,9 @@ import type {
 import { categories, download, parseYuan, yuan } from "../format";
 import { csrf, errorText, withCsrfRetry } from "../session";
 import "../styles/monthly-statement.css";
+import { ringPath, trendScale } from "../utils/statementChart";
+import ChartSurface from "../components/ChartSurface.vue";
+import LedgerLake from "../components/LedgerLake.vue";
 import AnimatedAmount from "../components/AnimatedAmount.vue";
 import RollingAmount from "../components/RollingAmount.vue";
 import MonthlyReminderBanner from "../components/MonthlyReminderBanner.vue";
@@ -31,17 +33,6 @@ import { notify } from "../motion";
 
 const router = useRouter();
 const route = useRoute();
-const flowObserver = new IntersectionObserver((entries) => {
-  for (const entry of entries) {
-    entry.target.toggleAttribute("data-flow-visible", entry.isIntersecting);
-    if (entry.isIntersecting) entry.target.setAttribute("data-flow-entered", "");
-  }
-});
-const vFlowInView: ObjectDirective<HTMLElement> = {
-  mounted(element) { flowObserver.observe(element); },
-  unmounted(element) { flowObserver.unobserve(element); },
-};
-onUnmounted(() => flowObserver.disconnect());
 const dedupStats = ref<{ count: number; savedFen: number } | null>(null);
 const currentMonth = new Date()
   .toLocaleDateString("sv-SE", { timeZone: "Asia/Shanghai" })
@@ -56,6 +47,9 @@ const month = computed(() =>
 );
 const monthHeading = computed(
   () => `${month.value.slice(0, 4)} 年 ${Number(month.value.slice(5))} 月`,
+);
+const yearMonths = computed(() =>
+  Array.from({ length: 12 }, (_, i) => month.value.slice(0, 5) + String(i + 1).padStart(2, "0")),
 );
 function selectMonth(value: string) {
   if (validMonth(value) && value !== month.value)
@@ -86,6 +80,9 @@ const report = ref<MonthlyReport | null>(null),
   exporting = ref(false),
   exportRetryable = ref(false);
 let reportRequest = 0;
+onUnmounted(() => {
+  reportRequest++;
+});
 
 const budgetCategoryOptions = Object.entries(categories).filter(
   ([key]) => key !== "pending",
@@ -111,6 +108,7 @@ watch(budgetCategory, (category) => {
 });
 
 function onReportKeydown(event: KeyboardEvent) {
+  if (event.key === "Escape") clearInspection();
   if (event.key === "Escape" && budgetOpen.value && !saving.value) {
     budgetOpen.value = false;
   }
@@ -137,9 +135,15 @@ function placeTooltip(
   rows: Tooltip["rows"],
 ) {
   if (event.pointerType === "touch") return;
+  const width = 218;
+  const height = 60 + rows.length * 26;
+  const x = event.clientX + width + 24 < window.innerWidth
+    ? event.clientX + 15 : event.clientX - width - 15;
+  const y = event.clientY >= height + 24
+    ? event.clientY - height - 8 : event.clientY + 15;
   tooltip.value = {
-    x: Math.max(12, Math.min(event.clientX + 18, window.innerWidth - 228)),
-    y: Math.max(12, Math.min(event.clientY + 18, window.innerHeight - 154)),
+    x: Math.max(8, x),
+    y: Math.max(8, y),
     title,
     color,
     rows,
@@ -155,11 +159,12 @@ function showCategoryTooltip(
     { label: "占比", value: `${item.percent.toFixed(1)}%` },
   ]);
 }
+function isTouchSelection(event: MouseEvent) {
+  return (event as PointerEvent).pointerType === "touch" ||
+    (event.detail > 0 && window.matchMedia("(hover: none)").matches);
+}
 function selectSegment(event: MouseEvent, category: Category) {
-  if (
-    (event as PointerEvent).pointerType === "touch" ||
-    (event.detail > 0 && window.matchMedia("(hover: none)").matches)
-  ) {
+  if (isTouchSelection(event)) {
     activeCategory.value = category;
     return;
   }
@@ -178,9 +183,20 @@ function showTrendTooltip(event: PointerEvent, index: number) {
 function hideTooltip() {
   tooltip.value = null;
 }
-function leaveCategory(event: PointerEvent) {
+function clearInspection() {
   hideTooltip();
-  if (event.pointerType !== "touch") activeCategory.value = null;
+  activeTrendIndex.value = null;
+  activeCategory.value = null;
+  activeIncome.value = null;
+}
+function resetHover() {
+  if (tooltip.value) clearInspection();
+}
+onMounted(() => window.addEventListener("scroll", resetHover, true));
+onUnmounted(() => window.removeEventListener("scroll", resetHover, true));
+function leaveCategory(event?: PointerEvent) {
+  hideTooltip();
+  if (event?.pointerType !== "touch") activeCategory.value = null;
 }
 function shiftMonth(delta: number) {
   const [year, part] = month.value.split("-").map(Number);
@@ -215,12 +231,8 @@ const trendData = computed(() => {
   return weeks;
 });
 const inspectedTrend = computed(() => {
-  const items = trendData.value;
-  const fallback = items.findIndex(
-    (item) =>
-      item.income_fen > 0 || item.gross_expense_fen > 0 || item.refund_fen > 0,
-  );
-  return items[activeTrendIndex.value ?? (fallback < 0 ? 0 : fallback)];
+  if (activeTrendIndex.value !== null) return trendData.value[activeTrendIndex.value];
+  return report.value && { label: "全月合计", ...report.value.totals };
 });
 const trendPeak = computed(() =>
   Math.max(
@@ -230,7 +242,8 @@ const trendPeak = computed(() =>
     ),
   ),
 );
-const maxTrend = computed(() => trendPeak.value || 1);
+const scale = computed(() => trendScale(trendPeak.value));
+const maxTrend = computed(() => scale.value.ceiling);
 function axisAmount(fen: number) {
   const value = fen / 100;
   if (value >= 10000)
@@ -246,16 +259,16 @@ const categoryTotal = computed(
     0,
 );
 const categoryColors: Record<Category, string> = {
-  dining: "#3474db",
-  shopping: "#a4c9f3",
-  transport: "#70a7ec",
-  housing: "#345a91",
-  entertainment: "#597fd0",
-  health: "#80b9da",
-  education: "#8ca4d4",
-  salary: "#2863ce",
-  other: "#7d9fc5",
-  pending: "#a9b8ca",
+  dining: "#1448a3",
+  shopping: "#1fa5b2",
+  transport: "#4587ee",
+  housing: "#4255a1",
+  entertainment: "#7461d6",
+  health: "#47b391",
+  education: "#3690cf",
+  salary: "#265ed1",
+  other: "#527392",
+  pending: "#8b9fb7",
 };
 function incomeSource(item: Transaction): Omit<IncomePart, "amount_fen"> {
   const text = `${item.merchant} ${item.description}`;
@@ -265,14 +278,14 @@ function incomeSource(item: Transaction): Omit<IncomePart, "amount_fen"> {
         key: `${item.category}-side-job`,
         label: "副业收入",
         category: item.category,
-        color: "#5b9de5",
+        color: "#048eab",
       };
     if (/奖金|绩效|年终奖/.test(text))
       return {
         key: `${item.category}-bonus`,
         label: "奖金",
         category: item.category,
-        color: "#a7c9f2",
+        color: "#7354ca",
       };
   }
   return {
@@ -295,7 +308,7 @@ const chartSegments = computed(() => {
         ...x,
         percent,
         offset,
-        gap: percent === 100 ? 0 : Math.min(1.1, percent * 0.15),
+        path: ringPath(offset, percent),
         color: categoryColors[x.category],
       };
       offset += percent;
@@ -331,7 +344,7 @@ const incomeSlices = computed(() => {
     const share = part.amount_fen / total;
     const start = incomePiePoint(offset);
     offset += share;
-    const shift = incomePiePoint(offset - share / 2, 3);
+    const shift = incomePiePoint(offset - share / 2, parts.length > 1 ? 4 : 0);
     const end = incomePiePoint(index === parts.length - 1 ? 1 : offset);
     // A full circle needs two arcs because a single SVG arc with identical endpoints is empty.
     const arc = `A ${incomePieRadius} ${incomePieRadius}`;
@@ -342,12 +355,14 @@ const incomeSlices = computed(() => {
     return {
       ...part,
       path,
+      divider: parts.length === 1 ? "" : `M90 90L${start.x} ${start.y}`,
+      percent: share * 100,
       shareText: incomeShareFormatter.format(share),
       shiftX: `${shift.x - incomePieCenter}px`,
       shiftY: `${shift.y - incomePieCenter}px`,
       labelPoint:
-        parts.length > 1 && share >= 0.16
-          ? incomePiePoint(offset - share / 2, 53)
+        parts.length > 1 && share >= 0.105
+          ? incomePiePoint(offset - share / 2, share < .16 ? 57 : 50)
           : null,
     };
   });
@@ -363,8 +378,15 @@ function showIncomeTooltip(
     { label: "占比", value: part.shareText },
   ]);
 }
-function leaveIncome() {
-  activeIncome.value = null;
+function selectIncome(event: MouseEvent, part: IncomePart) {
+  if (isTouchSelection(event)) {
+    activeIncome.value = part.key;
+    return;
+  }
+  goCategory(part.category, "income");
+}
+function leaveIncome(event?: PointerEvent | FocusEvent) {
+  if (!(event instanceof PointerEvent && event.pointerType === "touch")) activeIncome.value = null;
   hideTooltip();
 }
 const budgetByCategory = computed(
@@ -397,6 +419,17 @@ function changeTrendMode(mode: "daily" | "weekly") {
   activeTrendIndex.value = null;
   hideTooltip();
 }
+function monthDates(value: string) {
+  const [year, part] = value.split("-").map(Number);
+  return {
+    date_from: `${value}-01`,
+    date_to: `${value}-${new Date(year, part, 0).getDate()}`,
+  };
+}
+const monthlyLedger = computed(() => ({
+  path: "/transactions",
+  query: { ...monthDates(month.value), exclude_reconciled: "true" },
+}));
 async function load() {
   const request = ++reportRequest;
   const requestedMonth = month.value;
@@ -409,9 +442,7 @@ async function load() {
       query: { month: requestedMonth },
     });
     if (request !== reportRequest) return;
-    const [year, part] = requestedMonth.split("-").map(Number);
-    const date_to = `${requestedMonth}-${new Date(year, part, 0).getDate()}`;
-    const dates = { date_from: `${requestedMonth}-01`, date_to };
+    const dates = monthDates(requestedMonth);
     // 收入、支出均为零时，也可能已经确认了还款或转账。
     const hasReportActivity =
       nextReport.totals.income_fen > 0 ||
@@ -479,8 +510,7 @@ watch(
   month,
   () => {
     activeCategory.value = null;
-    activeTrendIndex.value = null;
-    hideTooltip();
+    clearInspection();
     if (route.path === "/report") load();
   },
   { immediate: true },
@@ -547,17 +577,9 @@ async function exportPdf() {
   }
 }
 function goCategory(category: Category, flow_type?: "income" | "expense") {
-  const [year, part] = month.value.split("-").map(Number);
-  const last = new Date(year, part, 0).getDate();
   router.push({
-    path: "/transactions",
-    query: {
-      category,
-      flow_type,
-      date_from: `${month.value}-01`,
-      date_to: `${month.value}-${last}`,
-      exclude_reconciled: "true",
-    },
+    path: monthlyLedger.value.path,
+    query: { ...monthlyLedger.value.query, category, flow_type },
   });
 }
 </script>
@@ -577,6 +599,13 @@ function goCategory(category: Category, flow_type?: "income" | "expense") {
           </label>
         </h1>
         <span>收支月报</span>
+      </div>
+      <div class="year-strip" role="group" aria-label="快速选择月份">
+        <button v-for="(value, index) in yearMonths" :key="index" type="button"
+          :aria-label="value.slice(0, 4) + '年' + (index + 1) + '月'"
+          :aria-pressed="month === value"
+          :aria-current="currentMonth === value ? 'date' : undefined"
+          @click="selectMonth(value)">{{ index + 1 }}月</button>
       </div>
       <div class="statement-actions">
         <div class="month-arrows">
@@ -608,38 +637,36 @@ function goCategory(category: Category, flow_type?: "income" | "expense") {
         重试
       </button>
     </div>
-    <div v-if="loading" class="empty-state" role="status">正在读取月报…</div>
+    <div v-if="loading" class="statement-spread statement-loading" role="status">
+      <span class="sr-only">正在读取月报…</span>
+      <div aria-hidden="true"></div>
+      <div aria-hidden="true"></div>
+    </div>
     <template v-else-if="report">
-      <MonthlyReminderBanner v-if="!isDemo" :month="month" />
-      <div
-        v-if="dedupStats && dedupStats.count > 0"
-        style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding:10px 14px;margin-bottom:14px;border-radius:10px;border:1px solid #bbf7d0;background:#f0fdf4;color:#166534;font-size:13px;"
-        role="status"
-      >
-        <span>
-          跨源去重已生效：本月已剔除 <strong>{{ dedupStats.count }}</strong> 组跨来源重复/互转，避免重复计账
-          <strong>{{ yuan(dedupStats.savedFen) }}</strong>
-        </span>
-        <RouterLink to="/reconciliation" style="color:#15803d;font-weight:600;">查看对账明细 →</RouterLink>
-      </div>
       <div v-if="!confirmedActivity" class="statement-empty">
+        <LedgerLake class="statement-empty-art" />
         <div>
           <h2>本月还没有已确认的账单</h2>
-          <p>导入账单文件或截图，核对后即可查看当月收支。</p>
+          <p>导入文件或截图，核对后即可查看本月收支。</p>
         </div>
-        <RouterLink class="primary-btn" to="/import"
-          ><Plus :size="16" /> 导入账单</RouterLink
-        >
+        <div class="statement-actions">
+          <RouterLink class="primary-btn" to="/import"><Plus :size="16" />导入账单</RouterLink>
+          <RouterLink class="secondary-btn" to="/sync">自动同步</RouterLink>
+        </div>
       </div>
       <template v-if="confirmedActivity">
         <div class="statement-spread">
-          <section class="statement-balance" aria-label="月度收支汇总">
-            <h2>本月收支差额</h2>
+          <section v-flow-in-view class="statement-balance" aria-label="月度收支汇总">
+            <LedgerLake class="balance-landscape" />
+            <div class="balance-heading">
+              <h2>本月收支差额</h2>
+              <RouterLink :to="monthlyLedger">本月明细<ChevronRight :size="14" /></RouterLink>
+            </div>
             <strong
               class="statement-amount"
               :class="{
-                'compact-amount':
-                  Math.abs(report.totals.balance_fen) >= 100000000,
+                'wide-amount': Math.abs(report.totals.balance_fen) >= 100000,
+                'compact-amount': Math.abs(report.totals.balance_fen) >= 100000000,
               }"
               ><AnimatedAmount :value="report.totals.balance_fen"
             /></strong>
@@ -653,7 +680,7 @@ function goCategory(category: Category, flow_type?: "income" | "expense") {
                 <dd>{{ yuan(report.totals.net_expense_fen) }}</dd>
               </div>
             </dl>
-            <p>按已确认账单统计，净支出已扣除退款。</p>
+            <p>仅统计已确认账单，净支出已扣除退款。</p>
           </section>
           <section class="trend-panel statement-trend">
             <div class="panel-heading">
@@ -679,22 +706,15 @@ function goCategory(category: Category, flow_type?: "income" | "expense") {
             </div>
             <div class="statement-plot">
               <div class="statement-scale" aria-label="纵轴金额（元）">
-                <small v-if="trendPeak">{{ axisAmount(trendPeak) }}</small>
-                <small
-                  v-if="trendPeak >= 2"
-                  class="half-tick"
-                  :style="{
-                    top:
-                      (1 - Math.round(trendPeak / 2) / trendPeak) * 100 + '%',
-                  }"
-                  >{{ axisAmount(Math.round(trendPeak / 2)) }}</small
-                >
-                <small class="zero-tick">0 元</small>
+                <small v-for="tick in scale.ticks" :key="tick"
+                  :style="{ bottom: (tick / maxTrend) * 100 + '%' }"
+                >{{ tick ? axisAmount(tick) : "0 元" }}</small>
               </div>
               <div class="statement-chart-scroll">
                 <div
                   :key="trendMode"
                   class="trend-chart"
+                  :style="{ '--grid-count': Math.max(1, scale.ticks.length - 1) }"
                   :class="{ weekly: trendMode === 'weekly' }"
                   aria-label="收入、毛支出与退款柱状图"
                 >
@@ -708,7 +728,8 @@ function goCategory(category: Category, flow_type?: "income" | "expense") {
                     :aria-label="`${day.range} 收入 ${yuan(day.income_fen)}，支出 ${yuan(day.gross_expense_fen)}，退款 ${yuan(day.refund_fen)}`"
                     @pointerenter="showTrendTooltip($event, index)"
                     @pointermove="showTrendTooltip($event, index)"
-                    @pointerleave="hideTooltip()"
+                    @pointerleave="resetHover"
+                    @blur="clearInspection"
                     @focus="activeTrendIndex = index"
                     @click="activeTrendIndex = index"
                     @keydown.enter="activeTrendIndex = index"
@@ -756,17 +777,17 @@ function goCategory(category: Category, flow_type?: "income" | "expense") {
               class="trend-inspector statement-inspector"
               aria-live="polite"
             >
-              <strong>{{ inspectedTrend.range }}</strong>
+              <strong>{{ inspectedTrend.label }}{{ activeTrendIndex !== null && trendMode === "daily" ? "日" : "" }}</strong>
               <div class="chart-key">
                 <span
                   ><i class="income-key"></i>收入
-                  {{ yuan(inspectedTrend.income_fen) }}</span
+                  <b>{{ yuan(inspectedTrend.income_fen) }}</b></span
                 ><span
                   ><i class="expense-key"></i>支出
-                  {{ yuan(inspectedTrend.gross_expense_fen) }}</span
+                  <b>{{ yuan(inspectedTrend.gross_expense_fen) }}</b></span
                 ><span
                   ><i class="refund-key"></i>退款
-                  {{ yuan(inspectedTrend.refund_fen) }}</span
+                  <b>{{ yuan(inspectedTrend.refund_fen) }}</b></span
                 >
               </div>
             </div>
@@ -781,7 +802,7 @@ function goCategory(category: Category, flow_type?: "income" | "expense") {
               </div>
             </div>
             <div v-if="categoryTotal" class="category-content">
-              <div v-flow-in-view class="donut" @pointerleave="leaveCategory">
+              <div v-reveal="{ type: 'chart' }" v-flow-in-view class="donut" @pointerleave="leaveCategory">
                 <svg viewBox="0 0 180 180" role="group" aria-label="支出类别环形图">
                   <defs>
                     <linearGradient
@@ -796,170 +817,58 @@ function goCategory(category: Category, flow_type?: "income" | "expense") {
                     >
                       <stop
                         offset="0"
-                        :stop-color="`color-mix(in srgb, ${item.color}, white 14%)`"
+                        :stop-color="`color-mix(in srgb, ${item.color}, white 26%)`"
                       />
                       <stop offset=".45" :stop-color="item.color" />
                       <stop
                         offset="1"
-                        :stop-color="`color-mix(in srgb, ${item.color}, #183d71 14%)`"
+                        :stop-color="`color-mix(in srgb, ${item.color}, #0c2b69 26%)`"
                       />
                     </linearGradient>
-                    <mask
-                      id="expense-surface-mask"
-                      maskUnits="userSpaceOnUse"
-                      x="0"
-                      y="0"
-                      width="180"
-                      height="180"
-                    >
-                      <circle
-                        v-for="item in chartSegments"
-                        :key="item.category"
-                        class="statement-ring-mask"
-                        :class="{ active: activeCategory === item.category }"
-                        cx="90"
-                        cy="90"
-                        r="70"
-                        fill="none"
-                        stroke="white"
-                        stroke-width="22"
-                        pathLength="100"
-                        :stroke-dasharray="`${item.percent - item.gap} ${100 - item.percent + item.gap}`"
-                        :stroke-dashoffset="-item.offset - item.gap / 2"
-                        transform="rotate(-90 90 90)"
-                      />
-                    </mask>
-                    <linearGradient
-                      id="expense-bevel"
-                      x1="24"
-                      y1="12"
-                      x2="145"
-                      y2="165"
-                      gradientUnits="userSpaceOnUse"
-                    >
-                      <stop offset="0" stop-color="#f4fbff" stop-opacity=".2" />
-                      <stop offset=".27" stop-color="#edf8ff" stop-opacity=".06" />
-                      <stop offset=".58" stop-color="#edf8ff" stop-opacity="0" />
-                      <stop offset="1" stop-color="#163354" stop-opacity=".08" />
-                    </linearGradient>
-                    <linearGradient
-                      id="expense-flow-light"
-                      x1="0"
-                      y1="0"
-                      x2="0"
-                      y2="180"
-                      gradientUnits="userSpaceOnUse"
-                      spreadMethod="reflect"
-                    >
-                      <stop offset="0" stop-color="#133e79" stop-opacity=".06" />
-                      <stop offset=".32" stop-color="#a8d6ff" stop-opacity=".03" />
-                      <stop offset=".56" stop-color="#f3fbff" stop-opacity=".12" />
-                      <stop offset=".77" stop-color="#7eb5f0" stop-opacity=".02" />
-                      <stop offset="1" stop-color="#163f79" stop-opacity=".05" />
-                    </linearGradient>
-                    <pattern
-                      id="expense-flow-particles"
-                      width="46"
-                      height="64"
-                      patternUnits="userSpaceOnUse"
-                    >
-                      <circle cx="7" cy="11" r=".6" fill="#f6fcff" />
-                      <circle cx="32" cy="37" r=".8" fill="#f0fbff" />
-                      <circle cx="19" cy="57" r=".45" fill="#bfe4ff" />
-                    </pattern>
+                    <clipPath id="expense-surface-clip">
+                      <path v-for="item in chartSegments" :key="item.category"
+                        class="ring-profile" clip-rule="evenodd" :d="item.path"
+                        :class="{ active: activeCategory === item.category }" />
+                    </clipPath>
                   </defs>
-                  <circle
-                    class="donut-track"
-                    cx="90"
-                    cy="90"
-                    r="70"
-                    fill="none"
-                    stroke-width="22"
-                  />
-                  <g
-                    class="statement-chart-depth"
-                    transform="translate(0 1.6)"
-                    aria-hidden="true"
-                    pointer-events="none"
-                  >
-                    <circle
-                      v-for="item in chartSegments"
-                      :key="item.category"
-                      cx="90"
-                      cy="90"
-                      r="70"
-                      fill="none"
-                      stroke-width="22"
-                      :stroke="`color-mix(in srgb, ${item.color}, #15385e 38%)`"
-                      pathLength="100"
-                      :stroke-dasharray="`${item.percent - item.gap} ${100 - item.percent + item.gap}`"
-                      :stroke-dashoffset="-item.offset - item.gap / 2"
-                      transform="rotate(-90 90 90)"
-                    />
+                  <g class="statement-chart-depth" transform="translate(0 3)" aria-hidden="true" pointer-events="none">
+                    <path v-for="item in chartSegments" :key="item.category"
+                      class="ring-profile" fill-rule="evenodd" :d="item.path"
+                      :class="{ active: activeCategory === item.category }"
+                      :fill="`color-mix(in srgb, ${item.color}, #122f63 42%)`" />
                   </g>
-                  <circle
+                  <path
                     v-for="item in chartSegments"
                     :key="item.category"
-                    class="donut-segment"
+                    class="donut-segment ring-profile"
                     :class="{
                       muted: activeCategory && activeCategory !== item.category,
                       active: activeCategory === item.category,
                     }"
-                    cx="90"
-                    cy="90"
-                    r="70"
-                    fill="none"
-                    stroke-width="22"
-                    pathLength="100"
-                    :stroke="`url(#ink-${item.category})`"
-                    :stroke-dasharray="`${item.percent - item.gap} ${100 - item.percent + item.gap}`"
-                    :stroke-dashoffset="-item.offset - item.gap / 2"
-                    transform="rotate(-90 90 90)"
+                    fill-rule="evenodd"
+                    :d="item.path"
+                    :fill="`url(#ink-${item.category})`"
                     role="button"
                     tabindex="0"
                     :aria-label="`${categories[item.category]} ${yuan(item.amount_fen)}，占 ${item.percent.toFixed(1)}%`"
                     @pointerenter="showCategoryTooltip($event, item)"
                     @pointermove="showCategoryTooltip($event, item)"
+                    @pointerleave="leaveCategory"
                     @focus="activeCategory = item.category"
-                    @blur="activeCategory = null"
+                    @blur="leaveCategory()"
                     @click="selectSegment($event, item.category)"
                     @keydown.enter="goCategory(item.category, 'expense')"
                     @keydown.space.prevent="goCategory(item.category, 'expense')"
                   />
-                  <g
-                    class="statement-chart-material"
-                    mask="url(#expense-surface-mask)"
-                    aria-hidden="true"
-                    pointer-events="none"
-                  >
-                    <rect width="180" height="180" fill="url(#expense-bevel)" />
-                    <rect
-                      class="statement-chart-tint"
-                      x="0"
-                      y="-180"
-                      width="180"
-                      height="540"
-                      fill="url(#expense-flow-light)"
-                    />
-                    <rect
-                      class="statement-chart-particles"
-                      x="0"
-                      y="-64"
-                      width="180"
-                      height="308"
-                      fill="url(#expense-flow-particles)"
-                    />
-                  </g>
+                  <ChartSurface clip="expense-surface-clip" />
                 </svg>
                 <div class="donut-hole" aria-live="polite" aria-atomic="true">
                   <div class="statement-center-label">
-                    <Transition name="statement-center">
-                      <span :key="inspectedCategory?.category ?? 'total'">{{
-                        inspectedCategory
-                          ? categories[inspectedCategory.category]
-                          : "毛支出"
-                      }}</span>
-                    </Transition>
+                    <span :key="inspectedCategory?.category ?? 'total'">{{
+                      inspectedCategory
+                        ? categories[inspectedCategory.category]
+                        : "毛支出"
+                    }}</span>
                   </div>
                   <strong
                     :style="{ '--amount-length': yuan(inspectedAmount).length }"
@@ -967,14 +876,13 @@ function goCategory(category: Category, flow_type?: "income" | "expense") {
                     <RollingAmount :value="inspectedAmount" />
                   </strong>
                   <div class="statement-center-share">
-                    <Transition name="statement-center">
-                      <small
-                        v-if="inspectedCategory"
-                        :key="inspectedCategory.category"
-                      >
-                        {{ inspectedCategory.percent.toFixed(1) }}%
-                      </small>
-                    </Transition>
+                    <small
+                      v-if="inspectedCategory"
+                      :key="inspectedCategory.category"
+                    >
+                      {{ inspectedCategory.percent.toFixed(1) }}%
+                    </small>
+                    <small v-else key="count">{{ chartSegments.length }} 个类别</small>
                   </div>
                 </div>
               </div>
@@ -982,6 +890,7 @@ function goCategory(category: Category, flow_type?: "income" | "expense") {
                 <button
                   v-for="item in chartSegments"
                   :key="item.category"
+                  :style="{ '--part-color': item.color, '--part-width': item.percent + '%' }"
                   :class="{ active: activeCategory === item.category }"
                   @pointerenter="showCategoryTooltip($event, item)"
                   @pointermove="showCategoryTooltip($event, item)"
@@ -1026,6 +935,7 @@ function goCategory(category: Category, flow_type?: "income" | "expense") {
             <div v-if="incomeSlices.length" class="statement-income-breakdown">
               <div
                 v-flow-in-view
+                v-reveal="{ type: 'chart' }"
                 class="statement-pie-stage"
                 @pointerleave="leaveIncome"
               >
@@ -1048,12 +958,12 @@ function goCategory(category: Category, flow_type?: "income" | "expense") {
                     >
                       <stop
                         offset="0"
-                        :stop-color="`color-mix(in srgb, ${part.color}, white 14%)`"
+                        :stop-color="`color-mix(in srgb, ${part.color}, white 26%)`"
                       />
                       <stop offset=".45" :stop-color="part.color" />
                       <stop
                         offset="1"
-                        :stop-color="`color-mix(in srgb, ${part.color}, #183d71 14%)`"
+                        :stop-color="`color-mix(in srgb, ${part.color}, #0c2b69 26%)`"
                       />
                     </linearGradient>
                     <clipPath id="income-surface-clip">
@@ -1061,7 +971,7 @@ function goCategory(category: Category, flow_type?: "income" | "expense") {
                         v-for="part in incomeSlices"
                         :key="part.key"
                         class="statement-income-clip"
-                        :class="{ active: activeIncome === part.key }"
+                        :class="{ active: activeIncome === part.key, narrow: part.percent < 16 }"
                         :style="{
                           '--slice-x': part.shiftX,
                           '--slice-y': part.shiftY,
@@ -1069,48 +979,10 @@ function goCategory(category: Category, flow_type?: "income" | "expense") {
                         :d="part.path"
                       />
                     </clipPath>
-                    <linearGradient
-                      id="income-bevel"
-                      x1="24"
-                      y1="12"
-                      x2="145"
-                      y2="165"
-                      gradientUnits="userSpaceOnUse"
-                    >
-                      <stop offset="0" stop-color="#f4fbff" stop-opacity=".2" />
-                      <stop offset=".27" stop-color="#edf8ff" stop-opacity=".06" />
-                      <stop offset=".58" stop-color="#edf8ff" stop-opacity="0" />
-                      <stop offset="1" stop-color="#163354" stop-opacity=".08" />
-                    </linearGradient>
-                    <linearGradient
-                      id="income-flow-light"
-                      x1="0"
-                      y1="0"
-                      x2="0"
-                      y2="180"
-                      gradientUnits="userSpaceOnUse"
-                      spreadMethod="reflect"
-                    >
-                      <stop offset="0" stop-color="#133e79" stop-opacity=".06" />
-                      <stop offset=".32" stop-color="#a8d6ff" stop-opacity=".03" />
-                      <stop offset=".56" stop-color="#f3fbff" stop-opacity=".12" />
-                      <stop offset=".77" stop-color="#7eb5f0" stop-opacity=".02" />
-                      <stop offset="1" stop-color="#163f79" stop-opacity=".05" />
-                    </linearGradient>
-                    <pattern
-                      id="income-flow-particles"
-                      width="46"
-                      height="64"
-                      patternUnits="userSpaceOnUse"
-                    >
-                      <circle cx="7" cy="11" r=".6" fill="#f6fcff" />
-                      <circle cx="32" cy="37" r=".8" fill="#f0fbff" />
-                      <circle cx="19" cy="57" r=".45" fill="#bfe4ff" />
-                    </pattern>
                   </defs>
                   <g
                     class="statement-chart-depth"
-                    transform="translate(0 1.6)"
+                    transform="translate(0 3.5)"
                     aria-hidden="true"
                     pointer-events="none"
                   >
@@ -1143,34 +1015,11 @@ function goCategory(category: Category, flow_type?: "income" | "expense") {
                     @pointerleave="leaveIncome"
                     @focus="activeIncome = part.key"
                     @blur="leaveIncome"
-                    @click="goCategory(part.category, 'income')"
+                    @click="selectIncome($event, part)"
                     @keydown.enter="goCategory(part.category, 'income')"
                     @keydown.space.prevent="goCategory(part.category, 'income')"
                   />
-                  <g
-                    class="statement-chart-material"
-                    clip-path="url(#income-surface-clip)"
-                    aria-hidden="true"
-                    pointer-events="none"
-                  >
-                    <rect width="180" height="180" fill="url(#income-bevel)" />
-                    <rect
-                      class="statement-chart-tint"
-                      x="0"
-                      y="-180"
-                      width="180"
-                      height="540"
-                      fill="url(#income-flow-light)"
-                    />
-                    <rect
-                      class="statement-chart-particles"
-                      x="0"
-                      y="-64"
-                      width="180"
-                      height="308"
-                      fill="url(#income-flow-particles)"
-                    />
-                  </g>
+                  <ChartSurface clip="income-surface-clip" />
                   <g
                     class="statement-income-edges"
                     aria-hidden="true"
@@ -1180,9 +1029,7 @@ function goCategory(category: Category, flow_type?: "income" | "expense") {
                       v-for="part in incomeSlices"
                       :key="part.key"
                       class="statement-income-edge"
-                      :class="{ active: activeIncome === part.key }"
-                      :style="{ '--slice-x': part.shiftX, '--slice-y': part.shiftY }"
-                      :d="part.path"
+                      :d="part.divider"
                     />
                   </g>
                   <g
@@ -1221,6 +1068,7 @@ function goCategory(category: Category, flow_type?: "income" | "expense") {
                 <button
                   v-for="part in incomeSlices"
                   :key="part.key"
+                  :style="{ '--part-color': part.color, '--part-width': part.percent + '%' }"
                   class="statement-income-item"
                   :class="{ active: activeIncome === part.key }"
                   type="button"
@@ -1295,6 +1143,18 @@ function goCategory(category: Category, flow_type?: "income" | "expense") {
         </section>
 
       </div>
+      <MonthlyReminderBanner v-if="!isDemo" :month="month" />
+      <div
+        v-if="dedupStats && dedupStats.count > 0"
+        style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding:10px 14px;margin-bottom:14px;border-radius:10px;border:1px solid #bbf7d0;background:#f0fdf4;color:#166534;font-size:13px;"
+        role="status"
+      >
+        <span>
+          跨源去重已生效：本月已剔除 <strong>{{ dedupStats.count }}</strong> 组跨来源重复/互转，避免重复计账
+          <strong>{{ yuan(dedupStats.savedFen) }}</strong>
+        </span>
+        <RouterLink to="/reconciliation" style="color:#15803d;font-weight:600;">查看对账明细 →</RouterLink>
+      </div>
     </template>
   </article>
   <div
@@ -1359,7 +1219,7 @@ function goCategory(category: Category, flow_type?: "income" | "expense") {
   <Teleport to="body">
     <div
       v-if="tooltip"
-      class="chart-cursor-tooltip"
+      class="chart-cursor-tooltip report-tooltip"
       :style="{ left: `${tooltip.x}px`, top: `${tooltip.y}px` }"
       role="status"
     >
