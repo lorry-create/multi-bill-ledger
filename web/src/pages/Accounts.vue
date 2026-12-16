@@ -215,7 +215,7 @@ async function handleDownloadTemplate() {
     <header class="page-head">
       <div>
         <h1>银行账户</h1>
-        <p>管理你的借记卡/银行账户；导入平安、建行、招行、工行流水时可按账户归档与筛选。</p>
+        <p>按银行卡归档流水，在全部账单中按账户筛选。</p>
       </div>
       <div class="account-head-actions">
         <span v-if="!loading && !error" class="account-count">
@@ -237,10 +237,17 @@ async function handleDownloadTemplate() {
 
     <div v-if="error" class="alert error" role="alert">{{ error }}</div>
 
-    <div v-reveal class="account-body">
+    <div class="account-body">
       <div v-if="loading" class="empty-state">正在读取银行账户…</div>
-      <div v-else-if="!accounts.length" class="empty-state">
-        <Landmark :size="26" />
+      <div v-else-if="!accounts.length" v-reveal class="empty-state account-empty">
+        <div v-flow-in-view class="account-empty-art" aria-hidden="true">
+          <span class="account-preview-back"></span>
+          <span class="account-preview-front">
+            <Landmark :size="24" />
+            <span class="preview-card-chip"></span>
+            <span class="preview-card-lines"><i></i><i></i><i></i><i></i></span>
+          </span>
+        </div>
         <strong>还没有添加银行账户</strong>
         <span>先登记一张常用银行卡（如平安银行储蓄卡），导入 CSV、XLSX 或加密 PDF 流水时即可自动关联。</span>
         <div class="empty-actions">
@@ -253,8 +260,10 @@ async function handleDownloadTemplate() {
 
       <div v-else class="account-grid">
         <article
-          v-for="item in accounts"
+          v-for="(item, index) in accounts"
           :key="item.id"
+          v-reveal="{ delay: index * 70 }"
+          v-flow-in-view
           class="account-card"
           :class="{ disabled: !item.enabled }"
         >
@@ -287,6 +296,10 @@ async function handleDownloadTemplate() {
           </div>
 
           <div class="card-tail-row">
+            <svg class="card-engraving" viewBox="0 0 480 112" preserveAspectRatio="none" aria-hidden="true">
+              <path v-for="n in 23" :key="n"
+                :d="`M-24 ${112 + n * 2} C182 ${145 - n * 2} 238 ${8 + n * 5} 320 ${52 - n * 3} S463 ${155 - n * 9} 516 ${42 + n * 3}`" />
+            </svg>
             <span class="card-mask">
               {{ item.card_last4 ? `••••  ••••  ••••  ${item.card_last4}` : "未登记卡尾号" }}
             </span>
@@ -340,7 +353,9 @@ async function handleDownloadTemplate() {
     </div>
 
     <footer class="bank-support-note">
-      <strong>支持格式说明：</strong>内置自动识别 <strong>平安银行</strong>、<strong>建设银行</strong>、<strong>招商银行</strong>、<strong>工商银行</strong> 的 CSV / XLSX 及手机 App 导出的<strong>加密 PDF 电子流水</strong>（打开密码仅在内存中一次性解密，不落库）；其他银行可下载上方通用 CSV 模板导入。
+      <strong>支持哪些流水？</strong>
+      <p>平安、建行、招行和工行支持 CSV、XLSX 和银行 App 导出的加密 PDF。其他银行请使用通用流水模板。</p>
+      <small>PDF 密码仅用于本次解密，不会保存到数据库。</small>
     </footer>
   </section>
 
@@ -557,8 +572,21 @@ async function handleDownloadTemplate() {
   background: #f5f9fd;
   border: 1px solid #e4eef7;
 }
+ .card-engraving {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  fill: none;
+  stroke: #bbebff;
+  stroke-opacity: .34;
+  stroke-width: .85;
+  pointer-events: none;
+}
+.card-mask, .card-state-tag { position: relative; }
 .card-mask {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: inherit;
+  font-weight: 600;
   font-size: 14px;
   letter-spacing: 0.06em;
   color: #1f3c5c;
@@ -594,6 +622,8 @@ async function handleDownloadTemplate() {
   color: #b91c1c;
   background: #fee2e2;
 }
+ .bank-support-note p { margin: 3px 0; }
+.bank-support-note small { color: #526e8b; font-size: 12px; }
 .bank-support-note {
   margin-top: 22px;
   padding: 14px 16px;

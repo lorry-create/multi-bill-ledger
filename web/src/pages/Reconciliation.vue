@@ -142,7 +142,7 @@ async function runScan() {
       scanReconciliations(
         {
           month: monthFilter.value || null,
-          use_ai: useAi.value,
+          use_ai: aiEnabled.value && useAi.value,
         },
         token,
       ),
@@ -309,9 +309,9 @@ onMounted(() => {
   <div class="reconcile-page">
     <header class="page-head reconcile-head">
       <div>
-        <h1>跨来源待对账</h1>
+        <h1>待对账</h1>
         <p class="muted">
-          自动识别微信 / 支付宝与银行卡之间的同笔消费（R1）、内部转账/还款（R3）及跨来源退款（R4），确认后月报、预算与 PDF 仅计一次，随时可撤销。
+          核对不同平台的重复交易。确认关联后，月报和预算会自动去重。
         </p>
       </div>
       <div class="reconcile-head-actions">
@@ -334,17 +334,20 @@ onMounted(() => {
         </button>
         <label class="month-picker">
           <span>账期</span>
-          <input v-model="monthFilter" type="month" aria-label="按月份筛选待对账" />
+          <span class="scope-month">
+            <span aria-hidden="true">{{ monthFilter || "全部月份" }}</span>
+            <input v-model="monthFilter" type="month" aria-label="按月份筛选待对账" />
+          </span>
           <button
             v-if="monthFilter"
             type="button"
-            class="link-clear"
+            class="link-clear" aria-label="清除账期筛选"
             @click="monthFilter = ''"
           >
             全部
           </button>
         </label>
-        <label class="ai-toggle">
+        <label v-if="aiEnabled" class="ai-toggle">
           <input v-model="useAi" type="checkbox" />
           <Sparkles :size="15" />
           <span>DeepSeek 语义复核</span>
@@ -356,22 +359,22 @@ onMounted(() => {
           @click="runScan"
         >
           <ScanSearch :size="16" />
-          {{ scanning ? "正在扫描分析…" : "智能扫描对账" }}
+          {{ scanning ? "正在扫描…" : "智能扫描对账" }}
         </button>
       </div>
     </header>
 
     <div class="engine-banner">
-      <span class="engine-pill" :class="{ active: aiEnabled }">
+      <span class="engine-pill" :class="{ active: aiEnabled && useAi }">
         <Sparkles :size="14" />
-        <template v-if="aiEnabled">
-          已接入 DeepSeek（{{ aiModel || "deepseek-chat" }}）· 脱敏字段复核
+        <template v-if="aiEnabled && useAi">
+          扫描时使用 DeepSeek（{{ aiModel || "deepseek-chat" }}）复核脱敏字段
         </template>
-        <template v-else>
-          当前为本地规则引擎模式（配置 DEEPSEEK_API_KEY 后自动启用 AI 语义复核）
-        </template>
+        <template v-else>本次扫描仅使用本地规则</template>
       </span>
-      <RouterLink to="/report" class="engine-link">前往月度报告核对金额 →</RouterLink>
+      <RouterLink :to="{ path: '/report', query: { month: monthFilter || undefined } }" class="engine-link">
+        查看{{ monthFilter ? "所选月份的" : "" }}月报
+      </RouterLink>
     </div>
 
     <div v-if="lastScan" class="alert info scan-summary" role="status">
@@ -399,9 +402,9 @@ onMounted(() => {
       <input v-model="manualForm.primary_txn_id" type="text" placeholder="主记录交易 ID（保留分类）" style="flex:1 1 180px;padding:6px 10px;" />
       <input v-model="manualForm.secondary_txn_id" type="text" placeholder="从记录交易 ID（待排除重复）" style="flex:1 1 180px;padding:6px 10px;" />
       <select v-model="manualForm.relation_type" style="padding:6px 10px;">
-        <option value="r1_same_expense">R1 同笔消费</option>
-        <option value="r3_internal_transfer">R3 内部转账/还款</option>
-        <option value="r4_refund_dedupe">R4 跨来源退款</option>
+        <option value="r1_same_expense">同笔消费</option>
+        <option value="r3_internal_transfer">内部转账或还款</option>
+        <option value="r4_refund_dedupe">跨来源退款</option>
       </select>
       <input v-model="manualForm.note" type="text" placeholder="备注（可选）" style="flex:1 1 140px;padding:6px 10px;" />
       <button type="submit" class="primary-btn" :disabled="manualSubmitting">
@@ -410,7 +413,7 @@ onMounted(() => {
     </form>
 
     <section class="reconcile-toolbar">
-      <div class="reconcile-tabs" role="tablist" aria-label="对账状态">
+      <div class="reconcile-tabs" role="tablist" aria-label="对账状态" :style="{ '--tab-index': tabs.findIndex(tab => tab.key === activeTab) }">
         <button
           v-for="tab in tabs"
           :key="tab.key"
@@ -427,10 +430,10 @@ onMounted(() => {
       <label class="relation-filter">
         <span>场景</span>
         <select v-model="relationFilter">
-          <option value="">全部场景（R1 / R3 / R4）</option>
-          <option value="r1_same_expense">R1 同笔消费</option>
-          <option value="r3_internal_transfer">R3 内部转账/还款</option>
-          <option value="r4_refund_dedupe">R4 跨来源退款</option>
+          <option value="">全部场景</option>
+          <option value="r1_same_expense">同笔消费</option>
+          <option value="r3_internal_transfer">内部转账或还款</option>
+          <option value="r4_refund_dedupe">跨来源退款</option>
         </select>
       </label>
     </section>
@@ -438,14 +441,18 @@ onMounted(() => {
     <div v-if="loading" class="empty-card muted">正在加载对账记录…</div>
 
     <div v-else-if="!items.length" class="empty-card">
-      <ArrowLeftRight :size="28" class="empty-icon" />
+      <div v-flow-in-view class="reconcile-empty-art" aria-hidden="true">
+        <span class="source-sheet"><PlatformLogo source="wechat" :size="28" /><i></i><i></i><i></i></span>
+        <span class="match-path"><ArrowLeftRight :size="22" /><i></i><i></i><i></i></span>
+        <span class="source-sheet"><PlatformLogo source="bank" :size="28" /><i></i><i></i><i></i></span>
+      </div>
       <h2 v-if="activeTab === 'pending'">
-        {{ totalCount === 0 ? "尚未发现待对账候选" : "当前筛选下没有待确认候选" }}
+        {{ totalCount === 0 ? "暂无待核对的交易" : "当前筛选下没有待核对的交易" }}
       </h2>
       <h2 v-else>当前分类下暂无记录</h2>
       <p class="muted">
         <template v-if="activeTab === 'pending'">
-          导入微信/支付宝账单和银行卡流水后，点击右上角「智能扫描对账」，系统会自动找出同金额、时间吻合的跨来源记录供你核对。
+          导入不同平台的账单后，扫描金额相同、时间相近的交易，逐笔确认是否重复。
         </template>
         <template v-else>
           切换顶部状态标签或清空账期筛选即可查看其它对账记录。
@@ -458,12 +465,12 @@ onMounted(() => {
         :disabled="scanning"
         @click="runScan"
       >
-        <ScanSearch :size="16" />立即扫描全部账单
+        <ScanSearch :size="16" />{{ scanning ? "正在扫描…" : monthFilter ? "扫描 " + monthFilter + " 的账单" : "扫描全部账单" }}
       </button>
     </div>
 
     <div v-else class="reconcile-list">
-      <article v-for="item in items" :key="item.id" class="reconcile-card">
+      <article v-for="(item, index) in items" :key="item.id" v-reveal="{ delay: index * 60 }" v-flow-in-view class="reconcile-card">
         <header class="card-top">
           <div class="card-badges">
             <span class="badge relation" :class="item.relation_type">
@@ -609,9 +616,9 @@ onMounted(() => {
             >
               <span>确认场景</span>
               <select v-model="selectedRelation[item.id]">
-                <option value="r1_same_expense">R1 同笔消费</option>
-                <option value="r3_internal_transfer">R3 内部转账/还款</option>
-                <option value="r4_refund_dedupe">R4 跨来源退款</option>
+                <option value="r1_same_expense">同笔消费</option>
+                <option value="r3_internal_transfer">内部转账或还款</option>
+                <option value="r4_refund_dedupe">跨来源退款</option>
               </select>
             </label>
             <button
@@ -699,6 +706,7 @@ onMounted(() => {
   align-items: flex-end;
   justify-content: space-between;
   gap: 16px;
+  margin-bottom: 0;
 }
 
 .reconcile-head-actions {
@@ -719,12 +727,14 @@ onMounted(() => {
   font-size: 0.88rem;
 }
 
-.month-picker input {
-  border: none;
-  background: transparent;
-  font: inherit;
-  color: inherit;
-}
+.month-picker { min-height: 42px; }
+.scope-month { position: relative; color: #1b559d; padding: 4px; font-weight: 600; }
+.scope-month input { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; min-width: 0; cursor: pointer; }
+.scope-month input::-webkit-calendar-picker-indicator { position: absolute; inset: 0; width: 100%; height: 100%; cursor: pointer; }
+.scope-month:focus-within { outline: 2px solid #326fca; border-radius: 5px; }
+.empty-card h2 { margin: 10px 0 0; font-size: 21px; }
+.empty-card p { margin: 0 0 12px; text-wrap: balance; }
+
 
 .link-clear {
   border: none;

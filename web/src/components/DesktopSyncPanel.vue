@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
 import { RouterLink } from "vue-router";
-import { ArrowUpRight, LoaderCircle } from "@lucide/vue";
+import { ArrowUpRight, LoaderCircle, ShieldCheck, Monitor, ScanLine } from "@lucide/vue";
 import PlatformLogo from "./PlatformLogo.vue";
 import { ApiError, isDemo } from "../api";
 import {
@@ -290,18 +290,25 @@ async function acquire(source: Platform) {
 
 <template>
   <section aria-label="自动获取账单">
-    <p v-if="isDemo" class="notice">演示模式不会连接支付账户，请登录真实账本后使用。</p>
-    <p v-else-if="local" class="notice">
-      请在已解锁的 Windows 桌面操作。首次点击将按需联网安装、绑定并启动本机助手。仅获取所选账期，上传至当前归账服务后由你核对。
-    </p>
-    <p v-else class="notice">
-      远程网页不能操作你当前的电脑。任务只会发给此账号已绑定的在线助手，请在对应电脑完成登录。首次使用请在 Windows 本机运行 start_all.bat。
-    </p>
+    <div class="notice">
+      <ShieldCheck :size="17" aria-hidden="true" />
+      <p v-if="isDemo">演示模式不会连接支付账户，请登录真实账本后使用。</p>
+      <p v-else-if="local">
+        请保持 Windows 桌面解锁。首次获取会按需联网安装、绑定并启动助手，仅将所选账期的账单上传到当前归账服务。
+      </p>
+      <p v-else>
+        远程网页不能操作你当前的电脑。任务只会发给此账号已绑定的在线助手，请在对应电脑完成登录。首次使用请在 Windows 本机运行 start_all.bat。
+      </p>
+    </div>
     <div class="platform-grid">
-      <article v-for="source in platforms" :key="source" :aria-busy="preparing === source || active(tasks[source])">
-        <h2><PlatformLogo :source="source" :size="34" /> {{ source === "wechat" ? "电脑微信" : "支付宝" }}</h2>
-        <p v-if="source === 'wechat'">请先登录电脑微信，在「微信支付」里打开「账单流水文件」卡片所在的会话，让账单范围和「查看详情」可见。跨月文件在本机筛选，只上传所选月份的交易。</p>
-        <p v-else>请在支付宝官方窗口扫码并完成下载验证。若仍显示「最近一周」，请选「自定义」，设置所选月份的起止日期后点「搜索」。</p>
+      <article v-for="source in platforms" :key="source" :class="source" :aria-busy="preparing === source || active(tasks[source])">
+        <div class="platform-top">
+          <h2><PlatformLogo :source="source" :size="44" /> {{ source === "wechat" ? "电脑微信" : "支付宝" }}</h2>
+          <span v-if="source === 'wechat'"><Monitor :size="15" />电脑端登录</span>
+          <span v-else><ScanLine :size="15" />手机扫码</span>
+        </div>
+        <p v-if="source === 'wechat'">点击获取后切回「微信支付」，让「账单流水文件」的账单范围和「查看详情」同时可见。跨月文件在本机筛选，只上传所选月份的交易。</p>
+        <p v-else>请在支付宝官方窗口扫码登录并完成下载验证。若仍显示「最近一周」，请选「自定义」，设置所选月份的起止日期后点「搜索」。</p>
         <div class="controls">
           <label>账期
             <input type="month" v-model="months[source]" :max="month()"
@@ -314,7 +321,7 @@ async function acquire(source: Platform) {
             {{ preparing === source ? "准备中…" : active(tasks[source]) ? "获取中…" : source === "wechat" ? "自动获取微信账单" : "打开支付宝获取账单" }}
           </button>
         </div>
-        <div class="feedback" role="status" aria-live="polite">
+        <div class="feedback" :class="{ visible: errors[source] || progress[source] || tasks[source] }" role="status" aria-live="polite">
           <template v-if="errors[source]">
             <p class="issue">{{ errors[source] }}</p>
             <button v-if="unknownSubmission === source" type="button" class="secondary-btn"
@@ -340,21 +347,103 @@ async function acquire(source: Platform) {
 </template>
 
 <style scoped>
-section { margin-block: .75rem 1.25rem; color: #16304b; }
-.notice, article p { margin: 0; line-height: 1.6; color: #48617b; font-size: .89rem; }
-.platform-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 1rem; margin-top: .9rem; }
-article { display: flex; flex-direction: column; gap: .9rem; padding: 1.25rem; border: 1px solid #cfdeed; border-radius: 16px; background: white; min-width: 0; }
-h2, .controls, .feedback a { display: flex; align-items: center; gap: .65rem; }
-h2 { margin: 0; font-size: 1.1rem; }
-.controls { margin-top: auto; align-items: flex-end; flex-wrap: wrap; }
-.controls label { flex: 1 1 145px; display: grid; gap: .25rem; color: #48617b; font-size: .82rem; }
-.controls input { min-width: 0; width: 100%; height: 42px; border: 1px solid #c9daec; border-radius: 10px; background: white; color: #17304a; padding-inline: .5rem; }
-.controls button { min-height: 42px; flex: 1 1 155px; }
-.feedback:empty { display: none; }
-.feedback p { color: #184e86; overflow-wrap: anywhere; }
-.feedback a { width: fit-content; color: #145ebe; font-weight: 600; margin-top: .4rem; }
+section { margin-bottom: 18px; color: #16304b; }
+.notice, .platform-top, .platform-top span, h2, .controls, .feedback a {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.notice {
+  margin-bottom: 16px;
+  color: #486786;
+  font-size: 13px;
+  line-height: 1.65;
+}
+.notice svg { flex: none; color: #326fca; }
+p { margin: 0; }
+.platform-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0,1fr));
+  gap: 20px;
+}
+article {
+  --tint: #d6ecff;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  gap: 16px;
+  padding: clamp(18px, 2.2vw, 28px);
+  border: 1px solid #d3e4f7;
+  border-radius: 22px;
+  background: radial-gradient(ellipse at 97% -25%, var(--tint), transparent 60%), #fff;
+  min-width: 0;
+  box-shadow: inset 0 1px #fff, 0 9px 24px -14px #1b539a26;
+  transition: border-color .3s, box-shadow .3s;
+}
+.wechat { --tint: #d9f5f3; }
+article:is(:focus-within, :hover, [aria-busy=true]) {
+  border-color: #95bae7;
+  box-shadow: 0 12px 30px -16px #1e539548;
+}
+.platform-top { justify-content: space-between; }
+.platform-top span { font-size: 12px; color: #496685; gap: 5px; }
+h2 { gap: 12px; margin: 0; font-size: 21px; letter-spacing: -.025em; }
+article > p { text-wrap: balance; color: #48617b; font-size: 14px; line-height: 1.75; }
+.controls { margin-top: auto; align-items: flex-end; gap: 14px; }
+.controls label { min-width: 0; flex: 1; display: grid; gap: 6px; color: #48617b; font-size: 13px; }
+.controls input {
+  min-width: 0;
+  width: 100%;
+  height: 46px;
+  border: 1px solid #d0deee;
+  border-radius: 12px;
+  background: #f5f9ff;
+  color: #193e69;
+  font-size: 15px;
+  font-weight: 600;
+  padding-inline: 12px;
+  transition: background-color .2s, border-color .2s;
+}
+.controls input:focus { outline: 3px solid #accff799; background: white; border-color: #558bd2; }
+.controls button { min-height: 46px; flex: 1; justify-content: center; font-size: 14px; border-radius: 12px; }
+.feedback:not(.visible) { display: none; }
+.feedback {
+  position: relative;
+  padding: 12px 14px;
+  background: #f1f7ff;
+  border-radius: 12px;
+  overflow: hidden;
+}
+.feedback p { font-size: 14px; line-height: 1.7; color: #184e86; overflow-wrap: anywhere; }
+.feedback a { width: fit-content; color: #145ebe; font-weight: 600; margin-top: 5px; }
+.feedback:has(.issue) { background: #fff4f2; }
 .feedback .issue { color: #972b2b; }
 .feedback small { display: block; margin-top: 4px; color: #87403a; overflow-wrap: anywhere; }
-.spinning { animation: spin 1s linear infinite; }
+.feedback button { margin-top: 8px; }
+@media (prefers-reduced-motion: no-preference) {
+  [aria-busy=true] .feedback::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto;
+    height: 2px;
+    background: linear-gradient(90deg, transparent, #4381d7, #91ccff, transparent);
+    animation: collecting 2.1s ease-in-out infinite;
+  }
+  .spinning { animation: spin 1s linear infinite; }
+  .feedback.visible { animation: appear .3s ease-out; }
+}
+@keyframes appear { from { opacity: 0; transform: translateY(-3px); } }
+@keyframes collecting { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
 @keyframes spin { to { transform: rotate(360deg); } }
+@media (max-width: 850px) {
+  .platform-grid { grid-template-columns: 1fr; gap: 14px; }
+  article { gap: 12px; }
+  h2 { font-size: 19px; }
+  .controls { gap: 9px; }
+  .controls button { padding-inline: 8px; font-size: 13px; }
+  .controls input { padding-inline: 6px; font-size: 14px; }
+}
+@media (max-width: 370px) {
+  .controls { display: grid; grid-template-columns: 1fr; }
+}
 </style>

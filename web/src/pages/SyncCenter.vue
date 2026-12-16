@@ -6,6 +6,9 @@ import {
   Check,
   CheckCircle2,
   Clock,
+  ChevronDown,
+  FolderOpen,
+  Settings2,
   Copy,
   KeyRound,
   LoaderCircle,
@@ -40,6 +43,7 @@ import type {
   SyncTokenCreated,
   SyncTokenItem,
 } from "../api/sync";
+import LedgerStreams from "../components/LedgerStreams.vue";
 import PlatformLogo from "../components/PlatformLogo.vue";
 import MonthlyReminderBanner from "../components/MonthlyReminderBanner.vue";
 import MailSyncPanel from "../components/MailSyncPanel.vue";
@@ -133,6 +137,12 @@ const revokingId = ref("");
 const newlyCreatedToken = ref<SyncTokenCreated | null>(null);
 const copiedKey = ref("");
 const localAgent = ref<LocalAgentStatus | null>(null);
+const waitingForAgent = computed(() => localAgent.value?.running && !agentOnline.value);
+const agentLabel = computed(() => {
+  if (agentOnline.value) return "桌面助手在线";
+  if (waitingForAgent.value) return "助手已启动，等待连接";
+  return localAgent.value?.available ? "桌面助手未启动" : "桌面助手未连接";
+});
 const pasteToken = ref("");
 const bindingLocalAgent = ref(false);
 const installingDeps = ref(false);
@@ -458,11 +468,12 @@ async function handleStopLocalAgent() {
 
 <template>
   <section class="sync-center">
-    <header class="page-head">
+    <header class="page-head sync-intro">
       <div>
-        <h1>微信与支付宝账单同步</h1>
-        <p>选择账期，一键从电脑微信或支付宝获取账单。核对后再入账。</p>
+        <h1>账单同步</h1>
+        <p>选择账期，从微信或支付宝获取账单。每笔交易经你核对后再入账。</p>
       </div>
+      <LedgerStreams class="sync-art" />
     </header>
 
     <DesktopSyncPanel
@@ -473,11 +484,12 @@ async function handleStopLocalAgent() {
     />
     <details class="experimental-desktop-section" @toggle="toggleFallback">
       <summary class="experimental-summary">
+        <FolderOpen :size="21" />
         <div>
-          <strong>备用方式 · 导入已导出的账单</strong>
-          <small class="muted">无需助手，可选文件、拖入文件或监听专用文件夹。收起即停止监听。</small>
+          <strong>导入已有文件</strong>
+          <small class="muted">备用方式，可拖入文件或监听专用文件夹。收起即停止监听。</small>
         </div>
-        <span>{{ fallback ? "收起" : "展开" }}</span>
+        <span>{{ fallback ? "收起" : "展开" }} <ChevronDown :size="16" /></span>
       </summary>
       <BrowserWatchPanel v-if="fallback" :runs="runs" @uploaded="loadHistory(true)" />
     </details>
@@ -598,11 +610,12 @@ async function handleStopLocalAgent() {
 
     <details class="experimental-desktop-section" @toggle="toggleAdvanced">
       <summary class="experimental-summary">
+        <Settings2 :size="21" />
         <div>
           <strong>高级选项 · 桌面助手、邮箱与官方 API</strong>
           <small class="muted">管理助手和连接器。下方高级采集按连接器设置入账，不影响上方按钮的人工核对。</small>
         </div>
-        <span>{{ advanced ? "收起" : "展开" }}</span>
+        <span>{{ advanced ? "收起" : "展开" }} <ChevronDown :size="16" /></span>
       </summary>
       <div v-if="advanced" :key="auth.session?.user.id" class="experimental-body">
         <h2>桌面采集助手</h2>
@@ -610,7 +623,7 @@ async function handleStopLocalAgent() {
           <span class="agent-pill" :class="{ online: agentOnline }">
             <Wifi v-if="agentOnline" :size="15" />
             <WifiOff v-else :size="15" />
-            <span>{{ agentOnline ? "桌面助手在线" : "桌面助手未启动" }}</span>
+            <span>{{ agentLabel }}</span>
             <small v-if="agentLastSeenAt">· {{ formatDateTime(agentLastSeenAt) }}</small>
           </span>
           <button
@@ -667,7 +680,7 @@ async function handleStopLocalAgent() {
           <article
             v-for="item in connectors"
             :key="item.source"
-            class="connector-card"
+            v-flow-in-view class="connector-card"
             :class="{ disabled: !item.enabled }"
           >
             <div class="connector-top">
@@ -685,7 +698,7 @@ async function handleStopLocalAgent() {
                 </div>
               </div>
               <span class="status-chip" :class="item.agent_status">
-                {{ connectorStatusLabels[item.agent_status] }}
+                {{ waitingForAgent ? "等待助手连接" : connectorStatusLabels[item.agent_status] }}
               </span>
             </div>
 
@@ -714,7 +727,7 @@ async function handleStopLocalAgent() {
                 type="button"
                 class="primary-btn trigger-btn"
                 :disabled="desktopBusy || !item.enabled || !agentOnline || triggering === item.source"
-                :title="!agentOnline ? '请先点击上方「一键启动自动采集助手」' : ''"
+                :title="agentOnline ? '' : agentLabel"
                 @click="triggerSync(item.source)"
               >
                 <LoaderCircle
@@ -775,12 +788,16 @@ async function handleStopLocalAgent() {
 
         <div v-if="!agentOnline" class="helper-banner">
           <ShieldCheck :size="18" />
-          <div>
+          <div v-if="waitingForAgent">
+            <strong>助手已启动，正在等待连接</strong>
+            <p>连接后会自动更新平台状态。若迟迟没有连接，请检查下方运行日志。</p>
+          </div>
+          <div v-else>
             <strong>
               {{
                 (localAgent?.missing_deps?.length ?? 0) > 0
                   ? `检测到缺少 ${localAgent?.missing_deps?.length} 个桌面采集依赖（${localAgent?.missing_deps?.join("、")}）`
-                  : "桌面自动采集助手尚未启动"
+                  : agentLabel
               }}
             </strong>
             <p v-if="localAgent?.available">
@@ -1475,20 +1492,24 @@ async function handleStopLocalAgent() {
 }
 .experimental-desktop-section {
   margin-top: 20px;
-  border: 1px dashed var(--line, #cbd5e1);
-  border-radius: 14px;
-  background: var(--surface, #fff);
-  padding: 12px 16px;
+  border: 1px solid #d7e4f3;
+  border-radius: 16px;
+  background: #ffffffbe;
+  padding: 15px 22px;
 }
 .experimental-summary {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
   cursor: pointer;
   list-style: none;
 }
+.experimental-summary > svg { margin-right: 5px; color: #3370bf; }
+.experimental-summary > span { display: flex; align-items: center; gap: 4px; color: #255faa; font-size: 13px; }
+.experimental-summary > span svg { transition: transform .28s var(--ease-arrive); }
+details[open] > .experimental-summary > span svg { transform: rotate(180deg); }
 .experimental-summary small {
   display: block;
   margin-top: 2px;
@@ -1548,5 +1569,39 @@ async function handleStopLocalAgent() {
   .token-create-form {
     flex-direction: column;
   }
+}
+
+.sync-center .sync-intro {
+  align-items: center;
+  display: grid;
+  grid-template-columns: minmax(0,1fr) 32%;
+  margin: 0 0 18px;
+}
+.sync-center .sync-intro > div { align-self: start; }
+.sync-art { width: 100%; max-width: 308px; justify-self: end; margin-block: -16px; }
+.sync-center .history-section {
+  border: 0;
+  padding-top: 8px;
+  margin-bottom: 24px;
+}
+.run-list, .history-empty {
+  border: 1px solid #d9e6f5;
+  background: #ffffffcd;
+  border-radius: 17px;
+  overflow: hidden;
+}
+.run-row { padding-inline: 20px; }
+.run-row:last-child { border-bottom: 0; }
+.run-detail { overflow-wrap: anywhere; }
+.history-filters select { min-height: 42px; }
+@media (max-width: 740px) {
+  .sync-center .sync-intro { display: block; position: relative; margin: 0 0 18px; }
+  .sync-intro h1 { min-height: 52px; display: flex; align-items: center; }
+  .sync-art { position: absolute; right: 0; top: 0; margin: 0; width: min(45%, 146px); }
+  .experimental-desktop-section { padding: 14px; }
+  .history-filters { width: 100%; display: grid; grid-template-columns: auto 1fr 1fr; gap: 6px; }
+  .history-filters select { width: 100%; min-width: 0; padding: 0 4px; font-size: 13px; }
+  .history-filters button { padding-inline: 9px; }
+  .run-row { padding-inline: 14px; }
 }
 </style>

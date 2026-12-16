@@ -6,6 +6,13 @@
   margin-bottom: 22px;
 }
 
+.ledger-heading-copy {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  column-gap: 18px;
+}
+
 .ledger-heading h1 {
   margin: 0;
   color: var(--ink);
@@ -40,13 +47,14 @@
 .ledger-workspace {
   background: #fff;
   border: 1px solid var(--ledger-line);
-  border-radius: 14px;
+  border-radius: 18px;
+  box-shadow: 0 8px 26px -16px #244e8024;
 }
 
 .ledger-filter {
-  background: #fbfcfe;
+  background: linear-gradient(105deg, #f3f8ff, #fcfdff);
   border-bottom: 1px solid var(--ledger-line);
-  border-radius: 14px 14px 0 0;
+  border-radius: 18px 18px 0 0;
 }
 
 .ledger-filter-bar {
@@ -79,7 +87,7 @@
   border-radius: 7px;
   background: #fff;
   transform: translateX(calc(var(--platform-index) * 100%));
-  transition: transform 0.22s var(--ease-arrive);
+  transition: transform 0.36s var(--ease-arrive);
 }
 
 .ledger-platforms button,
@@ -265,7 +273,7 @@
 }
 
 .ledger-date-rail {
-  background: #f8fafd;
+  background: #f2f7fe;
   color: var(--ledger-muted);
   vertical-align: top;
   border-block-start: 1px solid var(--ledger-line);
@@ -279,7 +287,7 @@
 }
 
 .ledger-date-rail strong {
-  color: #2b4665;
+  color: #27548a;
   font-size: clamp(18px, 1.65vw, 25px);
   font-weight: 580;
   letter-spacing: -0.035em;
@@ -303,7 +311,28 @@
   vertical-align: middle;
 }
 
+.trade-symbol {
+  display: grid;
+  place-items: center;
+  color: #205aaf;
+  background: #ebf3ff;
+  border-radius: 14px;
+  width: 40px;
+  height: 40px;
+  position: absolute;
+  left: 15px;
+  top: calc(50% - 20px);
+}
+.trade-symbol:is(.dining, .pending) { background: #fff2e1; color: #995217; }
+.trade-symbol:is(.salary, .health) { background: #def5ef; color: #086d65; }
+.trade-symbol:is(.education, .entertainment) { background: #f1eeff; color: #5d4cb2; }
+@media (hover:hover) and (prefers-reduced-motion:no-preference) {
+  .trade-symbol svg { transition: transform .34s var(--ease-arrive); }
+  .ledger-row:hover .trade-symbol svg { transform: rotate(-8deg) scale(1.12); }
+}
 .ledger-table .ledger-row .ledger-trade {
+  position: relative;
+  padding-left: 68px;
   min-width: 0;
   white-space: normal;
 }
@@ -684,6 +713,18 @@
 }
 
 @media (min-width: 960px) {
+  .ledger-filter-bar { padding: 14px 18px; }
+  .ledger-platforms { width: 404px; }
+  .ledger-platforms button,
+  .ledger-filter-actions button { font-size: 13px; min-height: 38px; }
+  .ledger-row-open { font-size: 15px; }
+  .ledger-table td .ledger-row-description,
+  .ledger-table .ledger-row-amount time,
+  .ledger-row-category,
+  .ledger-date-rail small { font-size: 12px; }
+  .ledger-table .ledger-row-amount :is(.money, strong) { font-size: 16px; }
+  .ledger-table .ledger-row:hover .ledger-row-open { color: var(--ledger-accent); }
+
   .ledger-table .ledger-row td {
     padding-block: 14px;
   }
@@ -849,8 +890,16 @@
 
   .ledger-table .ledger-row .ledger-trade {
     grid-area: 1 / 1;
+    padding-left: 44px;
   }
 
+  .trade-symbol {
+    left: 0;
+    top: 11px;
+    width: 34px;
+    height: 34px;
+    border-radius: 12px;
+  }
   .ledger-row-open {
     min-height: 44px;
   }
@@ -866,6 +915,7 @@
     gap: 3px 7px;
     grid-area: 2 / 1;
     margin-top: 5px;
+    padding-left: 44px;
   }
 
   .ledger-row-meta .ledger-row-category {
@@ -894,6 +944,11 @@
   .ledger-editor-body .dialog-actions {
     padding-inline: 15px;
   }
+}
+
+@media (max-width: 370px) {
+  .trade-symbol { display: none; }
+  .ledger-table .ledger-row :is(.ledger-trade, .ledger-row-meta) { padding-left: 0; }
 }
 
 @media (prefers-reduced-motion: reduce) {

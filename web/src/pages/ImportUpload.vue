@@ -8,7 +8,7 @@ import {
   FileSpreadsheet,
   ImageUp,
   LockKeyhole,
-  UploadCloud,
+  Check,
   X,
 } from "@lucide/vue";
 import { api } from "../api";
@@ -79,16 +79,11 @@ onMounted(async () => {
 function selectSource(next: Source) {
   if (source.value === next) return;
   source.value = next;
-  error.value = "";
+  clearFile();
   if (next === "bank") {
     method.value = "file";
     if (!accountId.value && accounts.value.length === 1) {
       accountId.value = accounts.value[0].id;
-    }
-  } else {
-    filePassword.value = "";
-    if (file.value?.name.toLowerCase().endsWith(".pdf")) {
-      clearFile();
     }
   }
 }
@@ -128,36 +123,19 @@ function formatDupTime(iso: string): string {
     hour12: false,
   });
 }
-function choose(e: Event) {
-  file.value = (e.target as HTMLInputElement).files?.[0] ?? null;
-  error.value = "";
-}
-function onDrop(e: DragEvent) {
-  dragging.value = false;
-  if (busy.value) return;
-  const dropped = e.dataTransfer?.files?.[0] ?? null;
-  if (dropped) {
-    file.value = dropped;
-    error.value = "";
-  }
-}
-function switchMethod(next: IngestionMethod) {
-  if (next === method.value) return;
-  method.value = next;
-  file.value = null;
-  filePassword.value = "";
-  dragging.value = false;
-  error.value = "";
-}
-async function submit() {
-  if (!file.value) {
-    error.value = "请选择需要导入的文件。";
+function selectFiles(files?: FileList | null) {
+  if (!files?.length || busy.value) return;
+  const f = files[0];
+  const multiple = files.length > 1;
+  clearFile();
+  if (multiple) {
+    error.value = "这里每次只导入一个文件，请单独选择。";
     return;
   }
-  const f = file.value;
   const image = method.value === "screenshot";
-  if (f.size > (image ? 5 : 10) * 1024 * 1024) {
-    error.value = `${image ? "截图不能超过 5 MiB" : "账单文件不能超过 10 MiB"}。`;
+  const limit = image ? 5 : 10;
+  if (f.size > limit * 1024 * 1024) {
+    error.value = (image ? "截图" : "账单文件") + "不能超过 " + limit + " MiB。";
     return;
   }
   const allowBankPdf = source.value === "bank" && !image;
@@ -174,6 +152,24 @@ async function submit() {
         : "请选择 CSV、XLSX 或平台导出的 ZIP 压缩包文件。";
     return;
   }
+  file.value = f;
+}
+function choose(e: Event) {
+  selectFiles((e.target as HTMLInputElement).files);
+}
+function onDrop(e: DragEvent) {
+  dragging.value = false;
+  selectFiles(e.dataTransfer?.files);
+}
+function switchMethod(next: IngestionMethod) {
+  if (next === method.value) return;
+  clearFile();
+  method.value = next;
+  dragging.value = false;
+}
+async function submit() {
+  if (busy.value || !file.value) return;
+  const f = file.value;
   busy.value = true;
   error.value = "";
   duplicateBatch.value = null;
@@ -223,7 +219,7 @@ async function submit() {
     <header class="page-head">
       <div>
         <h1>导入账单</h1>
-        <p>上传微信、支付宝或银行卡流水（支持 CSV、XLSX、银行加密 PDF 及交易截图），识别后逐笔核对。</p>
+        <p>上传流水文件或交易截图，识别后逐笔核对。</p>
       </div>
     </header>
     <section v-reveal class="upload-main">
@@ -332,9 +328,19 @@ async function submit() {
               : '.png,.jpg,.jpeg,image/png,image/jpeg'
           "
           @change="choose"
-        /><span class="upload-icon"
-          ><UploadCloud :size="28" :stroke-width="1.6" /></span
-        ><strong>{{ file ? "已选择文件，点击可替换" : method === "file" ? "选择或拖入账单文件" : "选择或拖入交易截图" }}</strong
+        /><span class="file-pocket" aria-hidden="true">
+          <span class="pocket-paper" :key="method">
+            <FileSpreadsheet v-if="method === 'file'" :size="22" />
+            <ImageUp v-else :size="22" />
+          </span>
+          <span class="pocket-front">
+            <Check v-if="file" :size="19" :stroke-width="3" />
+            <svg v-else width="19" height="19" viewBox="0 0 20 20" fill="none">
+              <path d="M10 16V4m-5 5 5-5 5 5" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </span>
+        </span
+        ><strong>{{ file ? "点击或拖入新文件替换" : method === "file" ? "选择或拖入账单文件" : "选择或拖入交易截图" }}</strong
         ><span>{{
           method === "file"
             ? source === "bank"
@@ -371,7 +377,7 @@ async function submit() {
       <p v-if="error" class="form-error" role="alert">{{ error }}</p>
       <div class="upload-action">
         <span>逐笔确认后计入月报</span>
-        <button class="primary-btn" :disabled="busy" @click="submit">
+        <button class="primary-btn" :disabled="busy || !file" @click="submit">
           {{ busy ? "正在上传…" : "开始导入" }} <ArrowRight :size="18" />
         </button>
       </div>
@@ -565,10 +571,72 @@ async function submit() {
   color: #55708b;
 }
 @media (max-width: 600px) {
-  .ingest-sheet .source-grid { grid-template-columns: 1fr; }
+  .ingest-sheet .source-grid { gap: 6px; }
+  .ingest-sheet .source-option { display: flex; flex-direction: column; padding: 10px 2px; gap: 6px; justify-content: center; }
+  .ingest-sheet .source-option .radio-dot { display: none; }
+  .ingest-sheet .source-option.selected { color: #1456b8; border-color: #3878d8; }
+  .ingest-sheet .ingest-method .method-tabs { display: grid; width: 100%; grid-template-columns: 1fr 1fr; }
+  .ingest-sheet .method-tabs button { padding-inline: 4px; justify-content: center; }
 }
 .ingest-sheet .method-tabs { margin: 0; display: inline-flex; max-width: 100%; border-bottom: none; }
-.ingest-sheet .method-tabs button { padding: 8px 15px; }
+.ingest-sheet .method-tabs button { padding-block: 8px; color: #526b86; }
+.ingest-sheet .method-tabs button.active { color: #1456b8; }
+.ingest-sheet .upload-action button:disabled { opacity: 1; background: #e5effc; color: #50698b; box-shadow: none; border-color: transparent; }
+.ingest-sheet .source-option { color: #193d68; }
+.file-pocket {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  width: 74px;
+  height: 52px;
+  margin: 13px 0 7px;
+  border-radius: 6px 9px 10px 10px;
+  background: #265fbf;
+  box-shadow: 0 9px 16px -7px #205bae61;
+}
+.file-pocket::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: -5px;
+  width: 33px;
+  height: 10px;
+  background: #265fbf;
+  border-radius: 7px 9px 0 0;
+}
+.pocket-paper {
+  position: absolute;
+  top: -12px;
+  padding-top: 5px;
+  width: 54px;
+  height: 48px;
+  display: flex;
+  justify-content: center;
+  color: #2466bc;
+  background: white;
+  border: 1px solid #b9d6fc;
+  border-radius: 6px;
+  transform: rotate(-7deg);
+}
+.pocket-front {
+  position: absolute;
+  inset: 14px -1px 0;
+  color: white;
+  border-radius: 7px 7px 10px 10px;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(160deg,#7cbcff,#2764d0 86%);
+  box-shadow: inset 0 1px 1px #d4f1ff;
+  transform-origin: bottom;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .pocket-paper { transition: transform .4s var(--ease-arrive); animation: pocket-in .4s var(--ease-arrive); }
+  .pocket-front { transition: transform .4s var(--ease-arrive); }
+  .dropzone:not(.has-file):is(:hover,:focus-within,.dragging) .pocket-paper { transform: translateY(-7px) rotate(3deg); }
+  .dropzone:not(.has-file):is(:hover,:focus-within,.dragging) .pocket-front { transform: perspective(140px) rotateX(-16deg); }
+  .dropzone.has-file .pocket-paper { transform: translateY(8px); }
+}
+@keyframes pocket-in { from { opacity: 0; transform: translateY(12px); } }
 .ingest-sheet .dropzone {
   margin: 0;
   min-height: clamp(160px, 22vh, 220px);
@@ -580,7 +648,9 @@ async function submit() {
 }
 .ingest-sheet .dropzone:focus-within { outline: 3px solid #5491dd; outline-offset: 3px; }
 .ingest-sheet .dropzone.has-file, .ingest-sheet .dropzone.dragging { background-color: #eaf3ff; }
-.ingest-sheet .dropzone > span:last-child { color: #526c88; }
+.ingest-sheet .dropzone > span:last-child { color: #526c88; text-align: center; font-size: 12px; line-height: 1.6; }
+.ingest-sheet .dropzone > strong { font-size: 15px; }
+.ingest-sheet .dropzone > *:not(input) { pointer-events: none; }
 .ingest-sheet .upload-action { margin: 22px 0 0; gap: 12px; align-items: center; justify-content: space-between; }
 .ingest-sheet .upload-action > span { color: #526c88; font-size: 12px; }
 .dup-upload-dialog {

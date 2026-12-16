@@ -85,11 +85,12 @@ function fixture({ component = "components/BrowserWatchPanel", secure = true, pi
     app.component("PlatformLogo", () => null);
     app.component("FolderOpen", () => null);
     app.component("UploadCloud", () => null);
-    for (const name of ["LoaderCircle", "ArrowUpRight", "RefreshCw", "MonthlyReminderBanner",
+    for (const name of ["LedgerStreams", "Monitor", "ScanLine", "Settings2", "ChevronDown", "LoaderCircle", "ArrowUpRight", "RefreshCw", "MonthlyReminderBanner",
       "Clock", "AlertTriangle", "CheckCircle2", "RotateCcw", "Wifi", "WifiOff", "Play", "KeyRound",
       "ShieldCheck", "MailSyncPanel", "OfficialApiSyncPanel", "X", "Check", "Copy", "Trash2"])
       app.component(name, () => null);
     app.directive("reveal", {});
+    app.directive("flow-in-view", {});
     app.component("DesktopSyncPanel", () => "desktop-entry");
     app.component("BrowserWatchPanel", () => "file-entry");
     return renderToString(app);

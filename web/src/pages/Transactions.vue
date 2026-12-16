@@ -18,6 +18,8 @@ import {
   ChevronDown,
   Download,
   FileSpreadsheet,
+  BookOpen, BriefcaseBusiness, BusFront, Clapperboard, HeartPulse, House,
+  ShoppingBag, Utensils, CircleHelp,
   ListFilter,
   Pencil,
   ReceiptText,
@@ -51,6 +53,11 @@ import PlatformLogo from "../components/PlatformLogo.vue";
 import TransactionEvidence from "../components/TransactionEvidence.vue";
 import { notify } from "../motion";
 
+const categoryIcons = {
+  dining: Utensils, transport: BusFront, shopping: ShoppingBag, salary: BriefcaseBusiness,
+  housing: House, entertainment: Clapperboard, health: HeartPulse, education: BookOpen,
+  other: ReceiptText, pending: CircleHelp,
+} satisfies Record<Category, typeof ReceiptText>;
 const PAGE_SIZE = 50;
 const wideLedger = window.matchMedia("(min-width: 960px)");
 const inlineMode = ref(wideLedger.matches);
@@ -267,19 +274,28 @@ async function replayEntrance() {
     !ledgerTable.value?.animate
   )
     return;
-  const rows = ledgerTable.value.querySelectorAll<HTMLElement>(".ledger-row");
-  const step = Math.min(80, 600 / Math.max(1, rows.length - 1));
+  // The full-page entrance owns navigation. Platform clicks after it finishes
+  // still replay the requested row-by-row slide.
+  if (ledgerTable.value.closest('[data-page-transition="playing"]')) return;
+  // Read all bounds together before starting animations. Offscreen records stay
+  // readable and do not allocate compositor layers for a long filtered page.
+  const rows = [...ledgerTable.value.querySelectorAll<HTMLElement>(".ledger-row")]
+    .filter((row) => {
+      const rect = row.getBoundingClientRect();
+      return rect.bottom > 0 && rect.top < window.innerHeight;
+    });
+  const step = Math.min(40, 160 / Math.max(1, rows.length - 1));
   for (const [index, row] of rows.entries()) {
     entranceAnimations.push(
       row.animate(
         [
-          { opacity: 0, transform: "translateX(-48px)" },
-          { opacity: 1, transform: "translateX(0)" },
+          { opacity: 0, transform: "translate3d(-24px,0,0)" },
+          { opacity: 1, transform: "translate3d(0,0,0)" },
         ],
         {
-          duration: 560,
+          duration: 420,
           delay: index * step,
-          easing: "cubic-bezier(0.16, 1, 0.3, 1)",
+          easing: "cubic-bezier(0.22, 1, 0.36, 1)",
           fill: "backwards",
         },
       ),
@@ -892,6 +908,9 @@ async function exportLedger(format: "csv" | "xlsx") {
                       </time>
                     </th>
                     <td role="cell" class="ledger-trade">
+                      <span class="trade-symbol" :class="t.category" aria-hidden="true">
+                        <component :is="categoryIcons[t.category]" :size="19" :stroke-width="1.8" />
+                      </span>
                       <button
                         :id="'ledger-open-' + t.id"
                         class="ledger-row-open"
