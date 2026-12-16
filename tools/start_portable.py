@@ -15,6 +15,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.request import ProxyHandler, build_opener
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -92,7 +93,7 @@ def install(env: dict[str, str]) -> str:
     return npm
 
 
-def stage(site: Path, npm: str, env: dict[str, str]) -> None:
+def stage(site: Path, npm: str, env: dict[str, str]) -> str:
     # 临时站点只带代码和公开静态资源。构建从上级 runtime/portable 解析 node_modules。
     # 不复制 .env、旧 dist、local-data、个人助手配置、账单或用户自己的 node_modules。
     print("[3/4] 正在检查类型并构建本地网页…")
@@ -118,7 +119,17 @@ def stage(site: Path, npm: str, env: dict[str, str]) -> None:
                 dest = site / path.relative_to(ROOT)
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(path, dest)
+    # Fingerprint what was actually staged, including uncommitted source and exported ZIPs.
+    digest = hashlib.sha256()
+    for path in sorted(site.rglob("*")):
+        if path.is_file():
+            digest.update(path.relative_to(site).as_posix().encode("utf-8"))
+            digest.update(hashlib.sha256(path.read_bytes()).digest())
+    digest.update((WEB / "package-lock.json").read_bytes())
+    build_id = digest.hexdigest()[:12]
+    print(f"本次运行的代码版本：{build_id}")
     subprocess.run([npm, "run", "build"], cwd=web, env=env, check=True)
+    return build_id
 
 
 def local_keys(data: Path) -> dict[str, str]:
@@ -157,6 +168,16 @@ def wait_ready(process, url: str, instance: str, smoke: bool) -> None:
             if b"/assets/" not in response.read():
                 raise RuntimeError("同步页面未构建成功，请检查 npm 构建日志。")
         if smoke:
+            for brand in ("wechat", "alipay"):
+                with http.open(f"{url}/brands/{brand}.svg", timeout=5) as response:
+                    if response.headers.get_content_type() != "image/svg+xml" or b"<svg" not in response.read(1024):
+                        raise RuntimeError(f"品牌图标加载失败：{brand}")
+            try:
+                with http.open(url + "/brands/missing.svg", timeout=5):
+                    raise RuntimeError("缺失的图标被错误地返回为网页。")
+            except HTTPError as error:
+                if error.code != 404:
+                    raise
             with http.open(url + "/api/auth/captcha?purpose=register", timeout=5) as response:
                 if not json.load(response).get("image", "").startswith("data:image/"):
                     raise RuntimeError("注册验证码加载失败。")
@@ -164,12 +185,13 @@ def wait_ready(process, url: str, instance: str, smoke: bool) -> None:
     raise RuntimeError("服务 60 秒内未就绪，请检查启动日志。")
 
 
-def serve(site: Path, data: Path, port: int, env: dict[str, str], args) -> None:
+def serve(site: Path, data: Path, port: int, env: dict[str, str], args, build_id: str) -> None:
     print("[4/4] 初始化 SQLite 并启动本机服务…")
     url = f"http://{HOST}:{port}"
     env = env | local_keys(data) | {
         "PYTHONPATH": str(site / "agent"), "MBL_WEB_AGENT_ROOT": str(data / "desktop"),
-        "APP_PORT": str(port), "APP_ENV": "portable", "CORS_ORIGINS": url, "INSTANCE_ID": secrets.token_hex(16),
+        "APP_PORT": str(port), "APP_ENV": "portable", "CORS_ORIGINS": url,
+        "INSTANCE_ID": f"{build_id}-{secrets.token_hex(8)}",
         "DATABASE_URL": "sqlite+pysqlite:///" + (data / "ledger.db").as_posix(),
         "SERVE_WEB_DIST": "1", "IMPORT_WORKER_ENABLED": "1",
     }
@@ -187,7 +209,7 @@ def serve(site: Path, data: Path, port: int, env: dict[str, str], args) -> None:
     try:
         wait_ready(proc, url, env["INSTANCE_ID"], args.smoke)
         if args.smoke:
-            print("SMOKE OK: /ready + SQLite + worker + /sync + registration captcha")
+            print("SMOKE OK: /ready + SQLite + worker + /sync + brand SVG/404 + registration captcha")
             return
         print(f"归账已就绪：{url}/sync\n数据目录：{data}\n保持窗口开启，按 Ctrl+C 停止。")
         if not args.no_browser:
@@ -222,7 +244,10 @@ def main() -> None:
         try:
             sock.bind((HOST, args.port))
         except OSError as e:
-            raise RuntimeError(f"端口 {args.port} 不可用，请改用 start_all.bat --port 8766。") from e
+            raise RuntimeError(
+                f"端口 {args.port} 正在使用。更新代码后请先等任务完成，再到原启动窗口按 Ctrl+C 停止旧服务，"
+                "重新运行 start_all.bat。若端口被其他程序使用，请用 --port 指定空闲端口。"
+            ) from e
     RUNTIME.mkdir(parents=True, exist_ok=True)
     env = clean_env()
     npm = install(env)
@@ -233,9 +258,9 @@ def main() -> None:
         )
     with tempfile.TemporaryDirectory(prefix="site-", dir=RUNTIME) as folder:
         site = Path(folder)
-        stage(site, npm, env)
+        build_id = stage(site, npm, env)
         data = site / "temporary-data" if args.smoke else RUNTIME / "data" / args.profile
-        serve(site, data, args.port, env, args)
+        serve(site, data, args.port, env, args, build_id)
 
 
 if __name__ == "__main__":

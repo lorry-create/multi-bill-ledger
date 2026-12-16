@@ -317,6 +317,42 @@ class SyncApiTest(unittest.TestCase):
         self.assertEqual("needs_review", finished["status"], finished)
         self.assertEqual("2026-11", finished["target_month"])
 
+    def test_wechat_locally_extracted_month_is_validated_and_replay_reuses_review(self) -> None:
+        from openpyxl import Workbook
+        from bill_sync_agent.collectors.wechat_month import prepare_month_file
+
+        self._ensure_user("monthly_extract_test")
+        client, csrf = self._login("monthly_extract_test")
+        self.addCleanup(client.close)
+        agent = SyncApiClient("http://testserver", self._create_token(client, csrf)["plain_token"], client=client)
+        created = client.post("/api/sync/runs", json={"source": "wechat", "target_month": "2024-11",
+                              "require_review": True}, headers={"X-CSRF-Token": csrf})
+        self.assertEqual(202, created.status_code)
+        run_id = created.json()["id"]
+        self.assertIn(run_id, [item["run_id"] for item in agent.heartbeat()["pending_runs"]])
+        with tempfile.TemporaryDirectory() as tmp:
+            book = Workbook()
+            sheet = book.active
+            sheet.append(["微信支付账单明细"])
+            sheet.append(["起始时间：[2024-09-16 00:00:00] 终止时间：[2024-12-16 10:00:00]"])
+            sheet.append(["交易时间", "交易类型", "交易对方", "商品", "收/支", "金额(元)", "支付方式", "当前状态", "交易单号"])
+            for day in ("2024-10-31", "2024-11-01", "2024-11-30", "2024-12-01"):
+                sheet.append([day + " 12:00:00", "商户消费", "测试", "测试", "支出", 1, "零钱", "支付成功", "test-" + day])
+            source = Path(tmp) / "source.xlsx"
+            book.save(source)
+            book.close()
+            filtered = prepare_month_file(source, "2024-11")
+            def upload():
+                return agent.ingest_file(source="wechat", file_path=filtered, target_month="2024-11",
+                                         run_id=run_id, auto_confirm=False)
+            batch = upload()["batch_id"]
+            self.assertEqual(batch, upload()["batch_id"])
+        self.assertTrue(self.worker.tick())
+        task = agent.get_run(run_id)
+        self.assertEqual("needs_review", task["status"])
+        self.assertEqual(2, task["fetched_count"])
+        self.assertEqual(0, task["imported_count"])
+
     def test_waiting_login_expires_and_same_month_can_be_retried(self) -> None:
         self._ensure_user("timeout_test_user")
         client, csrf = self._login("timeout_test_user")
@@ -493,6 +529,130 @@ class SyncApiTest(unittest.TestCase):
             self.assertEqual("failed", done.json()["status"])
         finally:
             client.close()
+
+    def test_alipay_split_limit_applies_only_to_manual_desktop_jobs(self) -> None:
+        for size, expected in ((500, [500]), (501, [1, 500])):
+            with self.subTest(size=size):
+                username = f"alipay_limit_{size}"
+                self._ensure_user(username)
+                client, csrf = self._login(username)
+                self.addCleanup(client.close)
+                headers = {"X-CSRF-Token": csrf}
+                token = self._create_token(client, csrf)["plain_token"]
+                agent = SyncApiClient("http://testserver", token, client=client)
+                lines = ["交易号,交易创建时间,交易对方,商品名称,金额（元）,收/支,交易状态"]
+                lines.extend(
+                    f"LIMIT-{i},2026-10-02 08:{i // 60:02d}:{i % 60:02d},测试餐厅,早餐,8.00,支出,交易成功"
+                    for i in range(size)
+                )
+                data = "\r\n".join(lines).encode("gb18030")
+                run = client.post("/api/sync/runs", headers=headers, json={
+                    "source": "alipay", "target_month": "2026-10", "require_review": True,
+                }).json()
+                agent.heartbeat()
+                with tempfile.TemporaryDirectory() as tmp:
+                    file = Path(tmp) / "alipay_record_limits.csv"
+                    file.write_bytes(data)
+                    agent.ingest_file(source="alipay", file_path=file, target_month="2026-10",
+                                      run_id=run["id"], auto_confirm=True)
+                self.assertTrue(self.worker.tick())
+                history = client.get("/api/sync/runs").json()["items"]
+                self.assertEqual(expected, sorted(r["needs_review_count"] for r in history))
+                self.assertTrue(all(r["status"] == "needs_review" for r in history))
+                if size > 500:
+                    uploaded = client.post("/api/imports", headers=headers,
+                                           data={"source": "alipay", "ingestion_method": "file"},
+                                           files={"file": ("manual.csv", data, "text/csv")})
+                    self.assertEqual(202, uploaded.status_code, uploaded.text)
+                    self.assertTrue(self.worker.tick())
+                    detail = client.get(f"/api/imports/{uploaded.json()['id']}").json()
+                    self.assertEqual("failed", detail["status"])
+                    self.assertIn("TOO_MANY_ROWS", {issue["code"] for issue in detail["issues"]})
+
+    def test_alipay_large_manual_retry_splits_without_upload_or_auto_confirmation(self) -> None:
+        from app.services import imports
+
+        self._ensure_user("alipay_split_test")
+        client, csrf = self._login("alipay_split_test")
+        self.addCleanup(client.close)
+        agent = SyncApiClient("http://testserver", self._create_token(client, csrf)["plain_token"], client=client)
+        headers = {"X-CSRF-Token": csrf}
+        run = client.post("/api/sync/runs", json={
+            "source": "alipay", "target_month": "2026-10", "require_review": True,
+        }, headers=headers).json()
+        self.assertIn(run["id"], [item["run_id"] for item in agent.heartbeat()["pending_runs"]])
+        rows = ["交易号,交易创建时间,交易对方,商品名称,金额（元）,收/支,交易状态"]
+        for i in range(514):
+            rows.append(f"SPLIT-{i},2026-10-02 08:{i // 60:02d}:{i % 60:02d},测试餐厅,早餐,8.00,支出,交易成功")
+        data = "\r\n".join(rows).encode("gb18030")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "alipay_record_test.csv"
+            path.write_bytes(data)
+            def upload():
+                return agent.ingest_file(source="alipay", file_path=path, target_month="2026-10",
+                                         run_id=run["id"], auto_confirm=False)
+            root = upload()["batch_id"]
+            # 旧版本已将原批次标为超限。超过首次处理时限后，仍可用原件重试。
+            with self.app.state.session_factory() as db:
+                batch = db.get(models.ImportBatch, root)
+                batch.created_at = utcnow() - timedelta(minutes=15)
+                imports.mark_failed(db, batch, "TOO_MANY_ROWS", "测试超限", self.settings.data_encryption_key)
+                from app.services.sync import finalize_sync_batch
+                finalize_sync_batch(db, batch, self.settings)
+            self.assertEqual("TOO_MANY_ROWS", agent.get_run(run["id"])["error_code"])
+            repeated = client.post("/api/sync/runs", json={
+                "source": "alipay", "target_month": "2026-10", "require_review": True,
+            }, headers=headers).json()
+            agent.heartbeat()
+            reused = agent.ingest_file(source="alipay", file_path=path, target_month="2026-10",
+                                       run_id=repeated["id"], auto_confirm=False)
+            self.assertEqual(root, reused["batch_id"])
+            self.assertEqual("TOO_MANY_ROWS", agent.get_run(repeated["id"])["error_code"])
+            endpoint = f"/api/imports/{root}"
+            version = client.get(endpoint).json()["version"]
+            def retry():
+                return client.post(endpoint + "/retry", json={"expected_version": version}, headers=headers)
+            self.assertEqual(202, retry().status_code)
+            self.assertEqual(0, self.worker.sweep())
+            self.assertTrue(self.worker.tick())
+            self.assertEqual(409, retry().status_code)
+            self.assertEqual(root, upload()["batch_id"])
+
+        history = client.get("/api/sync/runs?source=alipay").json()["items"]
+        self.assertEqual([14, 500, 500], sorted(r["needs_review_count"] for r in history))
+        self.assertTrue(all(r["status"] == "needs_review" and r["imported_count"] == 0 for r in history))
+        ids = {r["import_batch_id"] for r in history}
+        self.assertEqual(2, len(ids))
+        child = (ids - {root}).pop()
+        orders = []
+        for batch_id, count in ((root, 500), (child, 14)):
+            detail = client.get(f"/api/imports/{batch_id}").json()
+            self.assertEqual(count, len(detail["rows"]))
+            self.assertIn("BATCH_SPLIT", {issue["code"] for issue in detail["issues"]})
+            orders.extend(row["source_transaction_id"] for row in detail["rows"])
+            self.assertEqual(data, client.get(f"/api/imports/{batch_id}/original").content)
+        self.assertEqual([f"SPLIT-{i}" for i in range(514)], orders)
+        other, _ = self._login("sync_user_b")
+        self.addCleanup(other.close)
+        self.assertEqual(404, other.get(f"/api/imports/{child}/original").status_code)
+        fields = ("source_transaction_id", "occurred_at", "amount_fen", "currency",
+                  "flow_type", "merchant", "description", "category")
+        for batch_id, count in ((root, 500), (child, 14)):
+            detail = client.get(f"/api/imports/{batch_id}").json()
+            self.assertEqual("pending_review", detail["status"])
+            payload = {
+                "request_id": str(uuid.uuid4()), "expected_version": detail["version"],
+                "rows": [{"row_id": row["row_id"], "transaction": {k: row[k] for k in fields}}
+                         for row in detail["rows"]],
+            }
+            response = client.post(f"/api/imports/{batch_id}/confirm", json=payload, headers=headers)
+            self.assertEqual(200, response.status_code)
+            self.assertEqual(count, response.json()["created_count"])
+            replay = client.post(f"/api/imports/{batch_id}/confirm", json=payload, headers=headers)
+            self.assertEqual(response.json(), replay.json())
+        completed = client.get("/api/sync/runs").json()["items"]
+        self.assertTrue(all(r["status"] == "completed" for r in completed))
+        self.assertEqual([0, 14, 500], sorted(r["imported_count"] for r in completed))
 
     def test_alipay_file_auto_ingest_and_safe_auto_confirm(self) -> None:
         client, csrf = self._login("sync_user_a")

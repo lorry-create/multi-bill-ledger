@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 
 from .parent_guard import start_parent_guard
-from .wechat_supervisor import INIT, OCR, STAGES, _PREFIX
+from .wechat_supervisor import FILTER_MONTH, INIT, OCR, STAGES, _PREFIX
 
 
 def _emit(**event) -> None:
@@ -56,6 +56,7 @@ def main() -> int:
     start_parent_guard(lambda: os._exit(1))
     try:
         from .collectors.wechat_bill_file_downloader import WeChatBillFileDownloader
+        from .collectors.wechat_month import MonthError, prepare_month_file
 
         def stage(message: str) -> None:
             if message in STAGES:
@@ -63,12 +64,20 @@ def main() -> int:
 
         root = Path(location)
         result = WeChatBillFileDownloader(
-            download_dir=root, system_downloads_dir=root,
+            download_dir=root, system_downloads_dir=root, allow_month_extract=True,
         ).download_latest_bill(target_month=month, on_status=stage)
         if result.error_code:
             _emit(error=result.error_code, message=result.error_message)
         elif result.files:
-            _emit(file=result.files[0].name)
+            stage(FILTER_MONTH)
+            try:
+                selected = prepare_month_file(result.files[0], month)
+            except MonthError as exc:
+                _emit(error=exc.code)
+            except Exception:
+                _emit(error="WECHAT_MONTH_READ_FAILED")
+            else:
+                _emit(file=selected.name)
         return 0
     except Exception:
         # Exceptions from native libraries can include paths or window names.

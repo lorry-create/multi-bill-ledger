@@ -19,18 +19,27 @@ from .collectors.base import CollectResult
 INIT = "正在检查 Windows 桌面并初始化微信采集组件…"
 WINDOW = "正在查找已登录的电脑版微信窗口…"
 OCR = "正在初始化微信账单识别组件…"
+SEARCH = "正在搜索「微信支付」服务号…"
+FOREGROUND = "请在 60 秒内点击任务栏的微信图标，打开「微信支付」聊天。助手确认后会自动继续，无需再次提交。"
+OPEN_CHAT = "请在电脑微信打开「微信支付」聊天窗口，助手会自动继续。"
+CHECK_BILL = "已打开「微信支付」，正在核对账单流水文件的账期…"
+FIND_DETAIL = "已看到文件卡片，正在定位下方的「查看详情」…"
+HISTORY = "当前画面未能确认所选账期，正在查找其他账单卡片…"
+FILTER_MONTH = "正在本机核对文件日期，仅提取所选月份的交易…"
 UPLOAD = "已保存微信账单，正在上传归账…"
 STAGES = {
-    INIT, WINDOW, OCR, UPLOAD,
+    INIT, WINDOW, OCR, SEARCH, FOREGROUND, OPEN_CHAT, CHECK_BILL, UPLOAD,
     "正在定位 PC 微信「微信支付」账单流水文件卡片…",
     "请将电脑版微信切到前台，助手确认窗口后继续。",
-    "正在搜索「微信支付」服务号…",
-    "最新消息没有账单文件，正在向上查找微信支付历史…",
+    FIND_DETAIL, HISTORY, FILTER_MONTH,
     "已定位「账单流水文件 → 查看详情」，正在点击下载…",
     "正在自动保存微信账单 XLSX 文件…",
 }
-_LIMITS = {INIT: 45.0, WINDOW: 30.0, OCR: 45.0}
+_LIMITS = {INIT: 45.0, WINDOW: 30.0, OCR: 45.0, SEARCH: 45.0, OPEN_CHAT: 75.0, FOREGROUND: 75.0}
 _TIMEOUT_CODES = {
+    FOREGROUND: ("WECHAT_FOREGROUND_TIMEOUT", "等待微信切到前台超时。点击获取后请切回微信支付会话。"),
+    OPEN_CHAT: ("WECHAT_PAY_CHAT_NOT_FOUND", "未能确认微信支付会话。请从微信聊天列表打开「微信支付」后重试。"),
+    SEARCH: ("WECHAT_SEARCH_TIMEOUT", "查找微信支付会话超时。请先在电脑版微信打开「微信支付」再重试。"),
     INIT: ("WECHAT_INIT_TIMEOUT", "微信采集组件初始化超时。请保持 Windows 已解锁后重试。"),
     WINDOW: ("WECHAT_WINDOW_TIMEOUT", "查找电脑版微信窗口超时。打开并登录微信、保持窗口可见后重试。"),
     OCR: ("WECHAT_OCR_INIT_TIMEOUT", "微信账单识别组件初始化超时。请重试，或使用文件导入。"),

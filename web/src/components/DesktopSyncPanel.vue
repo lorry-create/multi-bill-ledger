@@ -300,8 +300,8 @@ async function acquire(source: Platform) {
     <div class="platform-grid">
       <article v-for="source in platforms" :key="source" :aria-busy="preparing === source || active(tasks[source])">
         <h2><PlatformLogo :source="source" :size="34" /> {{ source === "wechat" ? "电脑微信" : "支付宝" }}</h2>
-        <p v-if="source === 'wechat'">请先登录电脑微信。助手会在「微信支付」会话中查找并保存当月的「账单流水文件」。如尚未收到，请先在手机微信申请。</p>
-        <p v-else>助手将打开支付宝官方页面。请按提示用手机扫码登录；如需下载验证，请本人完成，随后继续获取账单。</p>
+        <p v-if="source === 'wechat'">请先登录电脑微信，在「微信支付」里打开「账单流水文件」卡片所在的会话，让账单范围和「查看详情」可见。跨月文件在本机筛选，只上传所选月份的交易。</p>
+        <p v-else>请在支付宝官方窗口扫码并完成下载验证。若仍显示「最近一周」，请选「自定义」，设置所选月份的起止日期后点「搜索」。</p>
         <div class="controls">
           <label>账期
             <input type="month" v-model="months[source]" :max="month()"
@@ -325,9 +325,12 @@ async function acquire(source: Platform) {
           <p v-else-if="progress[source]">{{ progress[source] }}</p>
           <template v-else-if="tasks[source]">
             <p :class="{ issue: tasks[source]?.status === 'failed' }">{{ syncRunText(tasks[source]) }}</p>
-            <RouterLink v-if="tasks[source]?.status === 'needs_review' && tasks[source]?.import_batch_id"
+            <small v-if="tasks[source]?.status === 'failed' && syncErrorHint(tasks[source]?.error_code)">
+              错误码 {{ tasks[source]?.error_code }}
+            </small>
+            <RouterLink v-if="tasks[source]?.import_batch_id && (tasks[source]?.status === 'needs_review' || tasks[source]?.status === 'failed')"
               :to="'/import/' + encodeURIComponent(tasks[source]?.import_batch_id || '')">
-              去核对 <ArrowUpRight :size="16" />
+              {{ tasks[source]?.status === 'failed' ? '查看批次' : '去核对' }} <ArrowUpRight :size="16" />
             </RouterLink>
           </template>
         </div>
@@ -351,6 +354,7 @@ h2 { margin: 0; font-size: 1.1rem; }
 .feedback p { color: #184e86; overflow-wrap: anywhere; }
 .feedback a { width: fit-content; color: #145ebe; font-weight: 600; margin-top: .4rem; }
 .feedback .issue { color: #972b2b; }
+.feedback small { display: block; margin-top: 4px; color: #87403a; overflow-wrap: anywhere; }
 .spinning { animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 </style>

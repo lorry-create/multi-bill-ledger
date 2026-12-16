@@ -316,7 +316,8 @@ class ImportWorker:
             expired = [
                 batch
                 for batch in rows
-                if (as_utc(batch.started_at) or as_utc(batch.created_at)) < now - deadline
+                # A retry is queued with a new updated_at and no started_at until claimed.
+                if (as_utc(batch.started_at) or as_utc(batch.updated_at)) < now - deadline
             ]
             for batch in expired:
                 imports.mark_failed(

@@ -28,7 +28,7 @@ from . import sync as sync_service
 _AGENT_DIR = REPO_ROOT / "agent"
 _MANIFEST = _AGENT_DIR / "requirements-direct.txt"
 _REQUIRED_AGENT_MODULES = ("httpx", "playwright", "pyzipper")
-_WINDOWS_AGENT_MODULES = ("uiautomation", "comtypes", "PIL", "rapidocr_onnxruntime")
+_WINDOWS_AGENT_MODULES = ("uiautomation", "comtypes", "PIL", "rapidocr_onnxruntime", "openpyxl")
 
 
 def _missing_agent_deps() -> list[str]:

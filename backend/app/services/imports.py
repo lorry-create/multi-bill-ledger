@@ -27,7 +27,7 @@ import hashlib
 import json
 import os
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import NamedTuple
 
 from sqlalchemy import select, update
@@ -754,6 +754,81 @@ def mark_duplicates(
     return marked
 
 
+def _review_parts(
+    db: Session, batch: models.ImportBatch, drafts: list[TransactionDraft], issues: list[Issue],
+) -> tuple[models.SyncRun | None, list[tuple[list[TransactionDraft], list[Issue]]]]:
+    """仅支付宝桌面同步可分批。普通上传和每次确认仍受 500 行限制。"""
+    if len(drafts) <= MAX_DRAFT_ROWS:
+        return None, [(drafts, issues)]
+    if batch.source != Source.alipay.value or batch.ingestion_method != IngestionMethod.file.value:
+        return None, []
+    run = db.scalar(select(models.SyncRun).where(
+        models.SyncRun.user_id == batch.user_id,
+        models.SyncRun.import_batch_id == batch.id,
+        models.SyncRun.source == batch.source,
+        models.SyncRun.trigger_type == "manual",
+        models.SyncRun.token_id.is_not(None),
+        models.SyncRun.idempotency_key.is_not(None),
+    ))
+    if run is None:
+        return None, []
+    # 解析器已在整份文件上标记重复交易。按原顺序切分，保留稳定行号与逐行提示。
+    by_row: dict[str | None, list[Issue]] = {}
+    for issue in issues:
+        by_row.setdefault(issue.row_id, []).append(issue)
+    parts = []
+    count = (len(drafts) + MAX_DRAFT_ROWS - 1) // MAX_DRAFT_ROWS
+    for start in range(0, len(drafts), MAX_DRAFT_ROWS):
+        rows = drafts[start:start + MAX_DRAFT_ROWS]
+        notices = [Issue(
+            code="BATCH_SPLIT", field=None, row_id=None,
+            message=f"支付宝账单共 {len(drafts)} 笔，分为 {count} 批。当前为第 {len(parts) + 1} 批，共 {len(rows)} 笔。",
+        )]
+        if not start:
+            notices.extend(by_row.get(None, []))
+        for row_id in dict.fromkeys(row.row_id for row in rows):
+            notices.extend(by_row.get(row_id, []))
+        parts.append((rows, notices))
+    return run, parts
+
+
+def _save_review_parts(
+    db: Session, batch: models.ImportBatch, run: models.SyncRun,
+    parts: list[tuple[int, str]], key: str, now: datetime,
+) -> None:
+    """在原批次的租约校验成功后，同一事务内写入其余待核对批次和同步历史。"""
+    run.auto_confirm = False
+    run.status = "needs_review"
+    run.fetched_count = run.needs_review_count = parts[0][0]
+    run.finished_at = now
+    run.encrypted_detail = None
+    meta = read_filename_meta(batch, key)
+    # 原件只保存一份。子批次查看原件时需再次核验原批次的归属。
+    child_meta = encrypt_json(key, {
+        "name": meta["name"], "media_type": meta["media_type"],
+        "duplicate_match": meta.get("duplicate_match"), "original_batch_id": batch.id,
+    })
+    for size, encrypted in parts[1:]:
+        child = models.ImportBatch(
+            id=str(uuid.uuid4()), user_id=batch.user_id, account_id=batch.account_id,
+            source=batch.source, ingestion_method=batch.ingestion_method,
+            status=STATUS_PENDING_REVIEW, progress_current=size, progress_total=size,
+            created_at=now, updated_at=now, started_at=batch.started_at, expires_at=batch.expires_at,
+            encrypted_filename=child_meta, encrypted_rows=encrypted,
+        )
+        db.add(child)
+        db.flush()
+        db.add(models.SyncRun(
+            id=str(uuid.uuid4()), user_id=batch.user_id, token_id=run.token_id,
+            source=batch.source, trigger_type=run.trigger_type, target_month=run.target_month,
+            status="needs_review", auto_confirm=False, import_batch_id=child.id,
+            # A null key denotes a replay and suppresses the confirmed count in sync history.
+            idempotency_key=f"split:{child.id}",
+            fetched_count=size, needs_review_count=size,
+            created_at=now, started_at=run.started_at, finished_at=now,
+        ))
+
+
 def process_batch(
     db: Session,
     batch: models.ImportBatch,
@@ -768,7 +843,7 @@ def process_batch(
     旧持有者已主动放弃写回，避免覆盖新 Worker 的草稿。
     """
     key = settings.data_encryption_key
-    deadline_at = as_utc(batch.created_at) + timedelta(
+    deadline_at = as_utc(batch.started_at or batch.created_at) + timedelta(
         seconds=settings.batch_deadline_seconds
     )
     if utcnow() > deadline_at:
@@ -814,7 +889,8 @@ def process_batch(
     issues: list[Issue] = list(parsed.issues)
     drafts: list[TransactionDraft] = list(parsed.rows)
 
-    if len(drafts) > MAX_DRAFT_ROWS:
+    split_run, parts = _review_parts(db, batch, drafts, issues)
+    if not parts:
         return mark_failed(
             db,
             batch,
@@ -824,6 +900,51 @@ def process_batch(
             expected_claim_version=expected_claim_version,
         )
 
+    prepared = []
+    for rows, notices in parts:
+        encrypted = _prepare_review(db, batch, provider, settings, rows, notices)
+        prepared.append((len(rows), encrypted))
+        if utcnow() > deadline_at:
+            return mark_failed(
+                db, batch, BATCH_TIMEOUT, "批次处理超时，请点击重试", key,
+                expected_claim_version=expected_claim_version,
+            )
+    size, encrypted_rows = prepared[0]
+    now = utcnow()
+    values = dict(
+        encrypted_rows=encrypted_rows, encrypted_issues=None, status=STATUS_PENDING_REVIEW,
+        progress_current=size, progress_total=size, updated_at=now,
+        lease_owner=None, lease_expires_at=None,
+    )
+    if expected_claim_version is not None:
+        updated = db.execute(
+            update(models.ImportBatch)
+            .where(
+                models.ImportBatch.id == batch.id,
+                models.ImportBatch.claim_version == expected_claim_version,
+                models.ImportBatch.status == STATUS_PROCESSING,
+            )
+            .values(**values, version=models.ImportBatch.version + 1)
+        ).rowcount
+        if updated != 1:
+            db.rollback()
+            return False
+    else:
+        for field, value in values.items():
+            setattr(batch, field, value)
+        batch.version += 1
+    if split_run is not None:
+        _save_review_parts(db, batch, split_run, prepared, key, now)
+    db.commit()
+    db.refresh(batch)
+    return True
+
+
+def _prepare_review(
+    db: Session, batch: models.ImportBatch, provider: IntelligenceProvider, settings: Settings,
+    drafts: list[TransactionDraft], issues: list[Issue],
+) -> str:
+    key = settings.data_encryption_key
     if drafts:
         rules = load_rules(db, batch.user_id, batch.source, key)
         try:
@@ -865,61 +986,13 @@ def process_batch(
             )
         )
 
-    if utcnow() > deadline_at:
-        return mark_failed(
-            db,
-            batch,
-            BATCH_TIMEOUT,
-            "批次处理超时，请点击重试",
-            key,
-            expected_claim_version=expected_claim_version,
-        )
-
-    encrypted_rows = encrypt_json(
+    return encrypt_json(
         key,
         {
             "rows": [draft.model_dump(mode="json") for draft in drafts],
             "issues": [issue.model_dump(mode="json") for issue in issues],
         },
     )
-    now = utcnow()
-    if expected_claim_version is not None:
-        updated = db.execute(
-            update(models.ImportBatch)
-            .where(
-                models.ImportBatch.id == batch.id,
-                models.ImportBatch.claim_version == expected_claim_version,
-                models.ImportBatch.status == STATUS_PROCESSING,
-            )
-            .values(
-                encrypted_rows=encrypted_rows,
-                encrypted_issues=None,
-                status=STATUS_PENDING_REVIEW,
-                progress_current=len(drafts),
-                progress_total=len(drafts),
-                version=models.ImportBatch.version + 1,
-                updated_at=now,
-                lease_owner=None,
-                lease_expires_at=None,
-            )
-        ).rowcount
-        db.commit()
-        if updated != 1:
-            return False
-        db.refresh(batch)
-        return True
-
-    batch.encrypted_rows = encrypted_rows
-    batch.encrypted_issues = None
-    batch.status = STATUS_PENDING_REVIEW
-    batch.progress_current = len(drafts)
-    batch.progress_total = len(drafts)
-    batch.version += 1
-    batch.updated_at = now
-    batch.lease_owner = None
-    batch.lease_expires_at = None
-    db.commit()
-    return True
 
 
 # ---------------------------------------------------------------- 确认入账

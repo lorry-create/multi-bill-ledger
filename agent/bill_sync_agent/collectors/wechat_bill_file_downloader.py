@@ -17,7 +17,6 @@
 
 from __future__ import annotations
 
-import calendar
 import io
 import logging
 import re
@@ -29,20 +28,21 @@ from pathlib import Path
 from typing import Callable, Iterable
 
 from ..desktop import windows_desktop_ready
-from ..wechat_supervisor import INIT, OCR, WINDOW
+from ..wechat_supervisor import CHECK_BILL, FIND_DETAIL, FOREGROUND, HISTORY, INIT, OCR, OPEN_CHAT, SEARCH, WINDOW
 from .base import CollectResult
+from .wechat_month import month_bounds
 
 logger = logging.getLogger("bill_sync_agent.wechat_bill_downloader")
 
 _BILL_CARD_MARKERS = ("账单流水文件", "账单流水文件已生成", "你申请的账单流水文件")
 _VIEW_DETAIL_MARKERS = ("查看详情",)
 _WECHAT_PAY_MARKERS = ("微信支付",)
-_SEARCH_SECTION_END = ("最近使用", "聊天记录", "小程序", "联系人", "群聊", "公众号", "功能")
+_SEARCH_SECTION_END = ("最近使用", "聊天记录", "小程序", "联系人", "群聊", "公众号", "功能", "搜一搜", "网络搜索")
 _MAX_HISTORY_SCROLLS = 32
 _HISTORY_WHEEL_STEPS = 3
 _MAX_BOTTOM_SCROLLS = 8
 _SCROLL_SETTLE_SECONDS = 0.35
-_FOREGROUND_WAIT_SECONDS = 20
+_FOREGROUND_WAIT_SECONDS = 60
 _BILL_DATE = re.compile(r"(\d{4})[年./-](\d{1,2})[月./-](\d{1,2})(?:日|(?=\D|$|(?:[01]\d|2[0-3]):))")
 _CST = timezone(timedelta(hours=8))
 
@@ -129,14 +129,14 @@ def locate_wechat_pay_chat(
 
 def locate_bill_file_detail_button(
     boxes: Iterable[OcrBox], img_width: int, img_height: int, *,
-    detached: bool = False, target_month: str | None = None,
+    detached: bool = False, target_month: str | None = None, allow_month_extract: bool = False,
 ) -> tuple[int, int] | None:
     """在消息区定位最新一张符合目标账期的卡片及其「查看详情」。"""
     box_list = list(boxes)
     right_min_x = img_width * (0.08 if detached else 0.25)
 
     if target_month:
-        return _locate_monthly_bill(box_list, img_width, img_height, right_min_x, target_month)
+        return _locate_monthly_bill(box_list, img_width, img_height, right_min_x, target_month, allow_month_extract)
 
     anchors = [
         b
@@ -172,6 +172,7 @@ def locate_bill_file_detail_button(
 
 def _locate_monthly_bill(
     boxes: list[OcrBox], width: int, height: int, right_min_x: float, target_month: str,
+    allow_month_extract: bool = False,
 ) -> tuple[int, int] | None:
     today = datetime.now(_CST).date()
     titles = sorted(
@@ -198,8 +199,15 @@ def _locate_monthly_bill(
         )
         if detail is None:
             continue
-        # Preserve wrapped date lines when the OCR splits the range into separate boxes.
-        body = "".join(box.text for box in card if box.cy < detail.cy)
+        # 同行的日期框可能比“账单范围”高几像素。先按行合并，再拼接换行的日期。
+        lines: list[list[OcrBox]] = []
+        for box in card:
+            if box.cy >= detail.cy:
+                break
+            if not lines or box.cy - lines[-1][0].cy > (box.y2 - box.y1) * 0.4:
+                lines.append([])
+            lines[-1].append(box)
+        body = "".join(box.text for line in lines for box in sorted(line, key=lambda item: item.x1))
         _, label, range_text = re.sub(r"\s+", "", body).partition("账单范围")
         if not label or "重新申请" in body or "记账日报" in body:
             continue
@@ -210,12 +218,8 @@ def _locate_monthly_bill(
             start, end = [date(*(int(part) for part in fields)) for fields in dates]
         except ValueError:
             continue
-        if start.strftime("%Y-%m") != target_month or end.strftime("%Y-%m") != target_month:
-            continue
-        last_day = calendar.monthrange(start.year, start.month)[1]
-        if start.day == 1 and end <= today and (
-            target_month == today.strftime("%Y-%m") or end.day == last_day
-        ):
+        selected = month_bounds(start, end, target_month, today)
+        if selected and (allow_month_extract or selected == (start, end)):
             return detail.cx, detail.cy
     return None
 
@@ -252,7 +256,9 @@ def locate_wechat_pay_search_result(
                 break
             if label == "微信支付" and following.cy - section.cy <= height * 0.15:
                 return following.cx, following.cy
-    if not sections:
+    if not sections and not any(
+        b.text.replace(" ", "").startswith(("搜一搜", "网络搜索", "搜索微信支付")) for b in rows
+    ):
         # 深色模式下最顶部的灰字「服务号」可能未被 OCR 识别，仅当存在后续非服务号分组标题时兜底命中第一条结果
         other_sections = [
             b for b in rows
@@ -286,7 +292,16 @@ class _ChatFrame:
     def height(self) -> int:
         return self.bounds[3] - self.bounds[1]
 
+    def is_web_search(self) -> bool:
+        # 搜一搜顶部同样会出现「微信支付」，不能将输入框当作聊天标题。
+        labels = {b.text.replace(" ", "").upper() for b in self.boxes if b.cy < self.height * 0.32}
+        return bool(labels & {"相关搜索", "AI搜索", "微信支付-账号"}) or (
+            "搜索" in labels and len(labels & {"全部", "账号", "视频", "文章", "问一问", "百科"}) >= 2
+        )
+
     def is_wechat_pay(self) -> bool:
+        if self.is_web_search():
+            return False
         min_x, max_x = (0.0, 0.30) if self.detached else (0.22, 0.65)
         return any(
             b.text.replace(" ", "") == "微信支付"
@@ -301,6 +316,32 @@ class _ChatFrame:
 
 class _WechatNavigationInterrupted(RuntimeError):
     """前台切换或微信会话发生变化，停止发送鼠标键盘输入。"""
+
+    def __init__(self, message: str, code: str = "WECHAT_NAVIGATION_INTERRUPTED") -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def _replace_filename(auto, dlg, edit, pattern, target: Path) -> bool:
+    """一次替换文件名，不经过输入法、剪贴板或全局键盘。失败时禁止追加重试。"""
+    handle = edit.NativeWindowHandle
+    if handle and edit.ClassName == "Edit":
+        import ctypes
+
+        if not ctypes.windll.user32.IsChild(ctypes.c_void_p(dlg.NativeWindowHandle), ctypes.c_void_p(handle)):
+            return False
+        # 让标准编辑框自行产生文本变更通知，使文件选择器同步更新实际保存路径。
+        value = ctypes.create_unicode_buffer(str(target))
+        auto.SendMessage(handle, 0x00B1, 0, -1)  # EM_SETSEL
+        auto.SendMessage(handle, 0x00C2, 0, ctypes.addressof(value))  # EM_REPLACESEL
+    else:
+        # 部分文件选择器仅暴露 UIA 值。先确认旧值已清空，再写入一次。
+        pattern.SetValue("")
+        if pattern.Value != "":
+            return False
+        pattern.SetValue(str(target))
+    time.sleep(0.25)
+    return pattern.Value == str(target)
 
 
 def _wait_file_stable(path: Path, timeout_seconds: float = 15.0) -> bool:
@@ -354,10 +395,12 @@ class WeChatBillFileDownloader:
         download_dir: Path,
         system_downloads_dir: Path | None = None,
         save_dialog_timeout: float = 15.0,
+        allow_month_extract: bool = False,
     ) -> None:
         self._download_dir = download_dir
         self._system_downloads = system_downloads_dir or (Path.home() / "Downloads")
         self._save_dialog_timeout = save_dialog_timeout
+        self._allow_month_extract = allow_month_extract
 
     def _find_wechat_window(self, auto):  # noqa: ANN001
         """查找已登录的 PC 微信 3.9 或 4.0 主窗口。"""
@@ -369,22 +412,26 @@ class WeChatBillFileDownloader:
             window for window in auto.GetRootControl().GetChildren()
             if window.ProcessId in process_ids and window.Name != "微信支付"
         ]
-        main = next((window for window in windows if window.Name in {"微信", "WeChat"}), None)
-        if main is not None:
-            return main
-        return next(
+        main = next(
             (window for window in windows if window.ClassName in {"WeChatMainWndForPC", "mmui::MainWindow"}),
             None,
         )
+        if main is not None:
+            return main
+        return next((window for window in windows if window.Name in {"微信", "WeChat"}), None)
 
     @staticmethod
-    def _capture_chat(window, image_grab, engine, *, detached: bool) -> _ChatFrame:  # noqa: ANN001
+    def _capture_chat(window, image_grab, engine, *, detached: bool, search_only: bool = False) -> _ChatFrame:  # noqa: ANN001
         rect = window.BoundingRectangle
         bounds = rect.left, rect.top, rect.right, rect.bottom
         width, height = rect.right - rect.left, rect.bottom - rect.top
         if width < 200 or height < 200:
-            raise _WechatNavigationInterrupted("微信窗口当前不可见，请恢复到桌面后重试")
-        image = image_grab.grab(bbox=bounds, all_screens=True)
+            raise _WechatNavigationInterrupted("微信窗口当前不可见，请恢复到桌面后重试", "WECHAT_WINDOW_HIDDEN")
+        # 搜索结果只在左上方。保留窗口原点和尺寸，供下拉框定位和屏幕坐标换算使用。
+        region = bounds
+        if search_only:
+            region = (rect.left, rect.top, rect.left + int(width * 0.42), rect.top + int(height * 0.67))
+        image = image_grab.grab(bbox=region, all_screens=True)
         boxes, _, _ = run_rapidocr_on_image(image, engine=engine)
         if not detached and not any(
             b.cx < width * 0.23 and b.cy < height * 0.13
@@ -435,6 +482,8 @@ class WeChatBillFileDownloader:
                 for b in dd_boxes
                 if b.text.replace(" ", "") in {"服务号", "微信支付"}
             )
+        if search_only:
+            return _ChatFrame(bounds, boxes, b"", detached)
         message_area = image.crop((
             int(width * (0.08 if detached else 0.27)), int(height * 0.14),
             int(width * 0.97), int(height * 0.89),
@@ -455,6 +504,8 @@ class WeChatBillFileDownloader:
         window = auto.ControlFromHandle(hwnd) if detached else main
         if window is None or window.ProcessId != main.ProcessId:
             return None
+        if detached and window.Name != "微信支付":
+            return None
         frame = capture(window, detached=detached)
         if frame.is_wechat_pay():
             return window, frame
@@ -467,6 +518,7 @@ class WeChatBillFileDownloader:
         if hit is None:
             search = main.EditControl(Name="搜索", searchDepth=8)
             if search.Exists(0.35):
+                self._require_foreground(auto, main)
                 search.Click(simulateMove=False)
             else:
                 search_label = next((
@@ -474,18 +526,18 @@ class WeChatBillFileDownloader:
                     and frame.width * 0.04 <= b.cx <= frame.width * 0.23
                     and frame.height * 0.025 <= b.cy <= frame.height * 0.13
                 ), None)
-                if search_label is not None:
-                    auto.Click(*frame.position((search_label.cx, search_label.cy)))
-                else:
-                    self._require_foreground(auto, main)
-                    auto.SendKeys("{Ctrl}f")
-                    time.sleep(0.2)
+                if search_label is None:
+                    return None
+                self._require_foreground(auto, main)
+                auto.Click(*frame.position((search_label.cx, search_label.cy)))
             self._require_foreground(auto, main)
             auto.SendKeys("{Ctrl}a微信支付")
             for _ in range(5):
                 time.sleep(0.35)
                 self._require_foreground(auto, main)
-                frame = capture(main, detached=False)
+                frame = capture(main, detached=False, search_only=True)
+                if frame.is_web_search():
+                    return None
                 hit = locate_wechat_pay_search_result(frame.boxes, frame.width, frame.height)
                 if hit is not None:
                     break
@@ -504,42 +556,67 @@ class WeChatBillFileDownloader:
         return None
 
     def _find_latest_visible_bill(self, auto, window, frame, capture, on_status, *, target_month=None):  # noqa: ANN001
-        """回到最新消息，再以有重叠的视口逐段向上查找。"""
+        """优先取已完整显示的指定账期卡片，否则从最新消息向上查找。"""
+        def locate(current):
+            return locate_bill_file_detail_button(
+                current.boxes, current.width, current.height, detached=current.detached,
+                target_month=target_month, allow_month_extract=self._allow_month_extract,
+            )
+
+        def clipped(current):
+            right = current.width * (0.08 if current.detached else 0.25)
+            titles = [b for b in current.boxes if b.cx >= right and b.cy > current.height * 0.45
+                      and b.text.replace(" ", "") == "账单流水文件"]
+            return bool(titles) and not any(
+                b.cx >= right and b.cy > max(t.cy for t in titles)
+                and b.text.replace(" ", "").rstrip("›>〉→") == "查看详情" for b in current.boxes
+            )
+
+        if target_month and frame.is_wechat_pay():
+            point = locate(frame)
+            if point is not None:
+                self._require_foreground(auto, window)
+                return frame.position(point)
+
         def scroll(current, *, toward_newer):
             self._require_foreground(auto, window)
             auto.MoveTo(*current.position((int(current.width * 0.70), int(current.height * 0.61))), waitTime=0)
             if toward_newer:
-                auto.WheelDown(wheelTimes=12, waitTime=0)
+                auto.WheelDown(wheelTimes=1 if target_month and clipped(current) else 12, waitTime=0)
             else:
                 auto.WheelUp(wheelTimes=_HISTORY_WHEEL_STEPS, waitTime=0)
             time.sleep(_SCROLL_SETTLE_SECONDS)
             self._require_foreground(auto, window)
             next_frame = capture(window, detached=current.detached)
             if not next_frame.is_wechat_pay():
-                raise _WechatNavigationInterrupted("微信支付会话已变化，请重新触发取件")
+                raise _WechatNavigationInterrupted("无法确认微信支付会话标题", "WECHAT_CHAT_UNCONFIRMED")
             return next_frame
 
         stable = 0
+        if target_month and clipped(frame) and on_status:
+            on_status(FIND_DETAIL)
         for _ in range(_MAX_BOTTOM_SCROLLS):
             next_frame = scroll(frame, toward_newer=True)
+            if target_month:
+                point = locate(next_frame)
+                if point is not None:
+                    return next_frame.position(point)
             stable = stable + 1 if next_frame.message_signature == frame.message_signature else 0
             frame = next_frame
             if stable == 2:
                 break
         else:
-            raise _WechatNavigationInterrupted("未能回到微信支付的最新消息，请将会话滚到底部后重试")
+            raise _WechatNavigationInterrupted("未能回到微信支付的最新消息，请将会话滚到底部后重试", "WECHAT_SCROLL_UNSTABLE")
 
         stable = 0
         for step in range(_MAX_HISTORY_SCROLLS + 1):
-            point = locate_bill_file_detail_button(
-                frame.boxes, frame.width, frame.height, detached=frame.detached, target_month=target_month,
-            )
+            point = locate(frame)
             if point is not None:
                 return frame.position(point)
             if step == _MAX_HISTORY_SCROLLS or stable == 2:
                 return None
             if step == 0 and on_status:
-                on_status("最新消息没有账单文件，正在向上查找微信支付历史…")
+                on_status(HISTORY)
             next_frame = scroll(frame, toward_newer=False)
             stable = stable + 1 if next_frame.message_signature == frame.message_signature else 0
             frame = next_frame
@@ -555,54 +632,65 @@ class WeChatBillFileDownloader:
         time.sleep(0.3)
         if auto.GetForegroundWindow() != window.NativeWindowHandle:
             if on_status:
-                on_status("请将电脑版微信切到前台，助手确认窗口后继续。")
+                on_status(FOREGROUND)
             deadline = time.monotonic() + _FOREGROUND_WAIT_SECONDS
-            while auto.GetForegroundWindow() != window.NativeWindowHandle:
-                if time.monotonic() >= deadline:
-                    raise _WechatNavigationInterrupted("微信未切到前台，请打开电脑版微信后重试。")
+            while time.monotonic() < deadline:
+                hwnd = auto.GetForegroundWindow()
+                if hwnd == main.NativeWindowHandle:
+                    window = main
+                    break
+                if hwnd:
+                    active = auto.ControlFromHandle(hwnd)
+                    if active is not None and active.ProcessId == main.ProcessId and active.Name == "微信支付":
+                        window = detached = active
+                        break
                 time.sleep(0.25)
+            else:
+                raise _WechatNavigationInterrupted("等待微信切到前台超时。", "WECHAT_FOREGROUND_TIMEOUT")
         self._require_foreground(auto, window)
-        if window is detached:
-            frame = capture(window, detached=True)
-            if frame.is_wechat_pay():
-                return window, frame
-            raise _WechatNavigationInterrupted("无法确认微信支付窗口，请打开微信支付会话后重试。")
-
-        frame = capture(main, detached=False)
-        if on_status:
-            on_status("正在搜索「微信支付」服务号…")
-        opened = self._open_wechat_pay(auto, main, frame, capture)
-        if opened is not None:
-            return opened
-
-        # 旧版微信搜索结果可能没有「服务号」分组，仍可使用已验证的会话入口。
-        self._require_foreground(auto, main)
-        frame = capture(main, detached=False)
+        # 网页触发时前台通常是浏览器。激活后先检查主窗口内已有的会话。
+        frame = capture(window, detached=window is detached)
         if frame.is_wechat_pay():
-            return main, frame
-        pay_item = main.ListItemControl(Name="微信支付")
-        if pay_item.Exists(0.6):
-            self._require_foreground(auto, main)
-            pay_item.Click(simulateMove=False)
-        else:
-            exact_boxes = [b for b in frame.boxes if b.text.replace(" ", "") == "微信支付"]
-            point = locate_wechat_pay_chat(exact_boxes, frame.width, frame.height)
-            if point is None:
-                return None
-            self._require_foreground(auto, main)
-            auto.Click(*frame.position(point))
-        time.sleep(0.65)
-        return self._read_active_pay_view(auto, main, capture)
+            return window, frame
+        if window is main and not frame.is_web_search():
+            if on_status:
+                on_status(SEARCH)
+            # 先找已存在的本地会话。搜索下拉框中的同名候选不作为聊天列表项。
+            sidebar = any(_is_search_placeholder(b.text) and b.cx < frame.width * 0.23
+                          and b.cy < frame.height * 0.13 for b in frame.boxes)
+            point = locate_wechat_pay_chat(
+                [b for b in frame.boxes if b.text.replace(" ", "") == "微信支付" and b.cy > frame.height * 0.13],
+                frame.width, frame.height,
+            ) if sidebar else None
+            try:
+                if point:
+                    self._require_foreground(auto, main)
+                    auto.Click(*frame.position(point))
+                    time.sleep(0.65)
+                    opened = self._read_active_pay_view(auto, main, capture)
+                else:
+                    opened = self._open_wechat_pay(auto, main, frame, capture)
+                if opened is not None:
+                    return opened
+            except _WechatNavigationInterrupted:
+                # 搜索可能打开独立窗口。此处停止所有输入，等待本人回到已验证会话。
+                pass
+
+        if on_status:
+            on_status(OPEN_CHAT)
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            view = self._read_active_pay_view(auto, main, capture)
+            if view is not None:
+                return view
+            time.sleep(0.8)
+        return None
 
     def _find_save_dialog(self, auto):  # noqa: ANN001
         """查找弹出的 Windows 原生另存为（#32770）对话框。"""
-        for title in ("另存为", "保存", "Save As", "Save"):
-            dlg = auto.WindowControl(searchDepth=1, ClassName="#32770", Name=title)
-            if dlg.Exists(0.4):
-                return dlg
-        # 微信子进程有时将 #32770 作为主窗口的子窗口弹出
-        dlg = auto.WindowControl(searchDepth=2, ClassName="#32770")
-        if dlg.Exists(0.4):
+        hwnd = auto.GetForegroundWindow()
+        dlg = auto.ControlFromHandle(hwnd) if hwnd else None
+        if dlg and dlg.ClassName == "#32770" and dlg.Name in ("另存为", "保存", "Save As", "Save"):
             return dlg
         return None
 
@@ -616,7 +704,7 @@ class WeChatBillFileDownloader:
     ) -> Path | None:
         """接管 Windows 另存为对话框：重定向至受控目录或点击保存并返回落盘文件路径。"""
         self._download_dir.mkdir(parents=True, exist_ok=True)
-        dlg.SetActive()
+        self._require_foreground(auto, dlg)
         time.sleep(0.3)
 
         # 读取预填文件名（例如 微信支付账单流水文件(20261102-20261202)_20261202151607）
@@ -638,7 +726,10 @@ class WeChatBillFileDownloader:
                 raw_name = ""
 
             if raw_name:
-                base_name = Path(raw_name).name
+                base_name = Path(raw_name.strip('"')).name
+                if controlled_only and (not base_name.startswith("微信支付账单")
+                                        or Path(base_name).suffix.lower() not in ("", ".xlsx")):
+                    return None
                 if not Path(base_name).suffix:
                     base_name = f"{base_name}.xlsx"
                 target_path = self._download_dir / base_name
@@ -649,26 +740,18 @@ class WeChatBillFileDownloader:
                 try:
                     vp = file_edit.GetValuePattern()
                     if controlled_only:
-                        # The Windows file picker can display a UIA-written value but still save
-                        # in its original folder. Keyboard edits commit the full destination.
                         self._require_foreground(auto, dlg)
-                        file_edit.Click(simulateMove=False)
+                        file_edit.SetFocus()
                         if not file_edit.HasKeyboardFocus:
                             return None
                         self._require_foreground(auto, dlg)
-                        auto.SendKeys("{Ctrl}a")
-                        auto.SendKeys(str(target_path).translate(str.maketrans({"{": "{{}", "}": "{}}"})))
-                        entered = (vp.Value or "").strip().strip('"')
-                        if not entered or Path(entered) != target_path:
-                            # 中文输入法可能会拦截 SendKeys，兜底改用 SetValue 写入完整路径
-                            vp.SetValue(str(target_path))
-                            time.sleep(0.15)
-                            entered = (vp.Value or "").strip().strip('"')
-                        if not entered or Path(entered) != target_path:
+                        if not _replace_filename(auto, dlg, file_edit, vp, target_path):
                             return None
                     else:
                         vp.SetValue(str(target_path))
-                    time.sleep(0.25)
+                        time.sleep(0.25)
+                except _WechatNavigationInterrupted:
+                    raise
                 except Exception:
                     # 若 ValuePattern 只读，则保留默认 Downloads 路径直接点保存
                     target_path = None
@@ -682,26 +765,33 @@ class WeChatBillFileDownloader:
         save_btn = dlg.ButtonControl(Name="保存(S)")
         if not save_btn.Exists(0.5):
             save_btn = dlg.ButtonControl(Name="Save")
-        if save_btn.Exists(0.5):
+        has_save_button = save_btn.Exists(0.5)
+        self._require_foreground(auto, dlg)
+        if controlled_only:
+            try:
+                if vp.Value != str(target_path) or target_path.exists():
+                    return None
+            except Exception:
+                return None
+        if has_save_button:
             save_btn.Click(simulateMove=False)
         else:
             auto.SendKeys("{Alt}s")
 
         time.sleep(0.6)
 
-        # 默认系统下载路径可能与先前文件冲突。现有文件始终保留。
-        for title in ("确认另存为", "Confirm Save As"):
-            confirm_dlg = auto.WindowControl(searchDepth=2, ClassName="#32770", Name=title)
-            if confirm_dlg.Exists(0.4):
-                confirm_dlg.SetActive()
-                auto.SendKeys("{Esc}")
-                return None
+        # 只检查前台，遇到覆盖提示时留给用户取消。
+        active = auto.ControlFromHandle(auto.GetForegroundWindow())
+        if active and active.ClassName == "#32770" and active.Name in ("确认另存为", "Confirm Save As"):
+            raise _WechatNavigationInterrupted("检测到同名文件，请取消覆盖后重试。", "WECHAT_SAVE_CONFLICT")
 
         # 优先等待受控目录目标文件落盘
         if target_path is not None and _wait_file_stable(target_path, timeout_seconds=12.0):
             return target_path
         if controlled_only:
-            return None
+            raise _WechatNavigationInterrupted(
+                "已提交保存，但未在本次任务目录检测到完整文件。", "WECHAT_FILE_SAVE_FAILED",
+            )
 
         # 兜底：检查系统 Downloads 目录中是否新写入了微信支付账单文件
         deadline = time.monotonic() + 12.0
@@ -788,8 +878,8 @@ class WeChatBillFileDownloader:
             if on_status:
                 on_status("正在定位 PC 微信「微信支付」账单流水文件卡片…")
 
-            def capture(window, *, detached):
-                return self._capture_chat(window, ImageGrab, engine, detached=detached)
+            def capture(window, *, detached, search_only=False):
+                return self._capture_chat(window, ImageGrab, engine, detached=detached, search_only=search_only)
 
             try:
                 view = self._select_payment_view(auto, win, capture, on_status)
@@ -800,6 +890,8 @@ class WeChatBillFileDownloader:
                         error_message="未找到「微信支付」服务号，请在电脑版微信打开该会话后重试",
                     )
                 payment_window, frame = view
+                if on_status:
+                    on_status(CHECK_BILL)
                 detail_pos = self._find_latest_visible_bill(
                     auto, payment_window, frame, capture, on_status, target_month=target_month,
                 )
@@ -808,8 +900,7 @@ class WeChatBillFileDownloader:
                         source="wechat", target_month=target_month,
                         error_code="WECHAT_BILL_PERIOD_NOT_FOUND" if target_month else "WECHAT_BILL_HISTORY_NOT_FOUND",
                         error_message=(
-                            f"未找到能够确认账期为 {target_month} 的账单流水文件，请在手机微信申请该月账单，"
-                            "等待电脑版微信收到卡片后重试。"
+                            f"未能同时确认 {target_month} 的账单范围和查看详情入口，请让完整卡片可见后重试。"
                             if target_month else "未在微信支付近期消息找到可下载的账单流水文件，请确认手机上已申请账单"
                         ),
                     )
@@ -820,7 +911,7 @@ class WeChatBillFileDownloader:
             except _WechatNavigationInterrupted as exc:
                 return CollectResult(
                     source="wechat", target_month=target_month,
-                    error_code="WECHAT_NAVIGATION_INTERRUPTED", error_message=str(exc),
+                    error_code=exc.code, error_message=str(exc),
                 )
 
             # 3) 等待并自动接管 Windows「另存为」弹窗
@@ -843,15 +934,19 @@ class WeChatBillFileDownloader:
             if on_status:
                 on_status("正在自动保存微信账单 XLSX 文件…")
 
-            saved_path = self._complete_save_dialog(
-                auto, dlg, before_downloads=before_downloads, controlled_only=bool(target_month),
-            )
+            try:
+                saved_path = self._complete_save_dialog(
+                    auto, dlg, before_downloads=before_downloads, controlled_only=bool(target_month),
+                )
+            except _WechatNavigationInterrupted as exc:
+                return CollectResult(source="wechat", target_month=target_month,
+                                     error_code=exc.code, error_message=str(exc))
             if saved_path is None:
                 return CollectResult(
                     source="wechat",
                     target_month=target_month,
-                    error_code="WECHAT_FILE_SAVE_FAILED",
-                    error_message="已点击保存但未在目标目录检测到落盘的微信账单文件",
+                    error_code="WECHAT_SAVE_PATH_UNVERIFIED" if target_month else "WECHAT_FILE_SAVE_FAILED",
+                    error_message="未能确认另存为路径，已停止保存。" if target_month else "没有检测到保存的微信账单文件。",
                 )
 
             logger.info("已自动从 PC 微信下载账单文件")

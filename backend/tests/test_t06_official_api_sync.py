@@ -41,6 +41,26 @@ from app.services.official_api_sync import HttpRequest, HttpResponse  # noqa: E4
 PASSWORD = "ApiSync@2026"
 
 
+class StaticBrandTests(unittest.TestCase):
+    def test_brand_svg_type_ignores_windows_association_and_missing_files_are_404(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch("app.main.REPO_ROOT", Path(tmp)):
+            dist = Path(tmp) / "web" / "dist"
+            (dist / "brands").mkdir(parents=True)
+            (dist / "index.html").write_text("<html></html>", encoding="utf-8")
+            svg = b'<svg xmlns="http://www.w3.org/2000/svg"/>'
+            for name in ("wechat", "alipay"):
+                (dist / "brands" / f"{name}.svg").write_bytes(svg)
+            client = TestClient(create_app(replace(app.state.settings, serve_web_dist=True, import_worker_enabled=False)))
+            with patch("starlette.responses.guess_type", return_value=("image/svg", None)):
+                for name in ("wechat", "alipay"):
+                    res = client.get(f"/brands/{name}.svg")
+                    self.assertEqual(200, res.status_code)
+                    self.assertEqual("image/svg+xml", res.headers["content-type"])
+                    self.assertEqual(svg, res.content)
+            self.assertEqual(404, client.get("/brands/missing.svg").status_code)
+            self.assertEqual(200, client.get("/sync").status_code)
+
+
 class OfficialApiSyncTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:

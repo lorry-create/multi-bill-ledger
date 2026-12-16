@@ -1191,7 +1191,11 @@ def _reuse_agent_file_run(
                 existing.needs_review_count if run.status == SyncRunStatus.needs_review.value else 0
             )
             run.finished_at = utcnow() if run.status in _TERMINAL_RUN_STATUSES else None
-            run.encrypted_detail = _encode_detail(key, None, "相同账单已提交，已复用原批次")
+            # 复用失败批次时保留失败码，避免重复扫码后丢失分批重试入口。
+            run.encrypted_detail = (
+                existing.encrypted_detail if run.status == SyncRunStatus.failed.value
+                else _encode_detail(key, None, "相同账单已提交，已复用原批次")
+            )
             db.commit()
     return AgentFileIngestResult(
         run_id=run.id, batch_id=batch.id, batch_status=batch.status,

@@ -214,7 +214,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 except ValueError:
                     raise HTTPException(status_code=404, detail="Not Found")
                 if candidate.is_file():
-                    return FileResponse(str(candidate))
+                    # Windows 的 .svg 注册表关联可能覆盖 Python 内置的标准类型。
+                    media_type = "image/svg+xml" if candidate.suffix.lower() == ".svg" else None
+                    return FileResponse(str(candidate), media_type=media_type)
+                if clean.startswith("brands/"):
+                    raise HTTPException(status_code=404, detail="Not Found")
             return FileResponse(str(index_html))
 
     # 后端的 /openapi.json 是"已实现部分"的自描述，得和权威契约对得上

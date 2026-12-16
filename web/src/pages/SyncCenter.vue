@@ -49,7 +49,7 @@ import OfficialApiSyncPanel from "../components/OfficialApiSyncPanel.vue";
 import { sources } from "../format";
 import { notify } from "../motion";
 import { auth, errorText, withCsrfRetry } from "../session";
-import { syncRunText } from "../utils/syncRunText";
+import { syncErrorHint, syncRunText } from "../utils/syncRunText";
 
 function defaultPreviousMonth(): string {
   const now = new Date();
@@ -73,7 +73,7 @@ function formatDateTime(iso: string | null): string {
 
 const statusMeta: Record<SyncRunStatus, { label: string; tone: string }> = {
   queued: { label: "等待助手认领", tone: "info" },
-  waiting_login: { label: "等待人工登录", tone: "warn" },
+  waiting_login: { label: "等待本人操作", tone: "warn" },
   running: { label: "取件上传中", tone: "info" },
   needs_review: { label: "待核对", tone: "warn" },
   completed: { label: "已入账", tone: "ok" },
@@ -509,7 +509,7 @@ async function handleStopLocalAgent() {
           >
             <option value="">全部状态</option>
             <option value="queued">等待助手认领</option>
-            <option value="waiting_login">等待人工登录</option>
+            <option value="waiting_login">等待本人操作</option>
             <option value="running">取件上传中</option>
             <option value="needs_review">待核对</option>
             <option value="completed">已处理</option>
@@ -545,7 +545,7 @@ async function handleStopLocalAgent() {
                   :size="13"
                 />
                 <CheckCircle2 v-else :size="13" />
-                {{ run.error_code === "SYNC_RUN_TIMEOUT" ? "已超时" : run.status === "completed" && !run.imported_count ? "无新增入账" : statusMeta[run.status].label }}
+                {{ run.status === "failed" && run.error_code?.endsWith("_TIMEOUT") && syncErrorHint(run.error_code) ? "已超时" : run.status === "completed" && !run.imported_count ? "无新增入账" : statusMeta[run.status].label }}
               </span>
             </div>
             <p class="run-detail">
@@ -561,6 +561,9 @@ async function handleStopLocalAgent() {
             <small class="run-time">
               发起于 {{ formatDateTime(run.created_at) }}
               <template v-if="run.finished_at"> · 结束于 {{ formatDateTime(run.finished_at) }}</template>
+              <span v-if="run.status === 'failed' && syncErrorHint(run.error_code)" class="run-code">
+                错误码 {{ run.error_code }}
+              </span>
             </small>
           </div>
           <div class="run-actions">
@@ -1278,6 +1281,11 @@ async function handleStopLocalAgent() {
 }
 .run-msg {
   color: #546f89;
+}
+.run-code {
+  display: block;
+  overflow-wrap: anywhere;
+  user-select: text;
 }
 .run-time {
   font-size: 12px;

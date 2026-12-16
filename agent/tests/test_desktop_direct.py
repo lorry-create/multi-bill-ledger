@@ -59,6 +59,7 @@ class DesktopDirectTest(unittest.TestCase):
         page.wait_for_timeout.side_effect = lambda _: setattr(page, "url", ali.ALIPAY_PERSONAL_BILL_URL)
         download_event = page.expect_download.return_value.__enter__.return_value
         download_event.is_done.return_value = True
+        download_event.value.failure.return_value = None
         download_event.value.suggested_filename = "alipay_record_demo.csv"
         download_event.value.save_as.side_effect = lambda dest: Path(dest).write_bytes(b"synthetic")
         fake = self.root / "Microsoft/Edge/Application/msedge.exe"
@@ -74,10 +75,14 @@ class DesktopDirectTest(unittest.TestCase):
             launch.assert_not_called()
             fake.touch()
             result = collector.collect(target_month="2026-11", on_waiting_login=messages.append)
+            download_event.value.failure.return_value = "canceled"
+            failed = collector.collect(target_month="2026-11")
+            self.assertEqual("ALIPAY_DOWNLOAD_INCOMPLETE", failed.error_code)
+            download_event.value.save_as.assert_called_once()
         self.assertIsNone(result.error_code, result.error_message)
         self.assertEqual(str(fake), launch.call_args.kwargs["executable_path"])
         self.assertFalse(launch.call_args.kwargs["headless"])
         self.assertEqual(str(self.root / "profile"), launch.call_args.kwargs["user_data_dir"])
         self.assertIn("扫码登录", messages[0])
         self.assertEqual(b"synthetic", result.files[0].read_bytes())
-        launch.return_value.close.assert_called_once()
+        self.assertEqual(2, launch.return_value.close.call_count)

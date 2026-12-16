@@ -110,6 +110,9 @@ const confirmed = ref<{
   hasCategoryEdits: boolean;
 } | null>(null);
 const ready = computed(() => batch.value?.status === "pending_review");
+const splitNotice = computed(() => batch.value?.issues.find((issue) => issue.code === "BATCH_SPLIT"));
+const largeAlipayFile = computed(() => batch.value?.source === "alipay" &&
+  batch.value.issues.some((issue) => issue.code === "TOO_MANY_ROWS"));
 const selected = computed(() => rows.value.filter((r) => r.selected));
 const dupBatchMatch = computed<DuplicateBatchMatch | null>(
   () => batch.value?.duplicate_match ?? null,
@@ -925,8 +928,15 @@ async function submitResolveMissing(quickOnly = false) {
     <div v-if="dupCheckNotice" class="alert success" role="status">
       {{ dupCheckNotice }}
     </div>
+    <div v-if="splitNotice" class="split-notice">
+      <span>{{ splitNotice.message }} 请分别核对并确认每一批。</span>
+      <RouterLink to="/sync">在同步历史查看其他批次</RouterLink>
+    </div>
     <div v-if="batch.status === 'failed'" class="alert error">
-      {{ batch.issues.map((x) => x.message).join("；") || "本批次处理失败。" }}
+      <template v-if="largeAlipayFile">
+        账单超过 500 笔。通过桌面助手手动获取的支付宝账单可点「重试处理」自动分批，无需重新扫码。手动上传的文件请拆分后导入。
+      </template>
+      <template v-else>{{ batch.issues.map((x) => x.message).join("；") || "本批次处理失败。" }}</template>
       <button :disabled="busy" @click="retry">重试处理</button>
     </div>
     <div v-else-if="!ready && batch.status !== 'completed'" class="processing">
@@ -1554,6 +1564,19 @@ async function submitResolveMissing(quickOnly = false) {
   </div>
 </template>
 <style scoped>
+.split-notice {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px 20px;
+  padding: 14px 18px;
+  margin-bottom: 16px;
+  border-radius: 12px;
+  background: #e8f2ff;
+  color: #184e86;
+  line-height: 1.6;
+}
+.split-notice a { color: #145ebe; font-weight: 600; }
 .confirm-layout {
   grid-template-columns: minmax(205px, .72fr) minmax(0, 1.55fr);
   gap: clamp(12px, 1.8vw, 27px);

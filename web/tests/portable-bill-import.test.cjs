@@ -380,6 +380,18 @@ test("first Windows WeChat click installs once, binds, waits for heartbeat and t
   assert.equal(ui.state.occupied.value, false);
 });
 
+test("Alipay prompts distinguish login, merchant date selection and download verification", () => {
+  const show = message => syncText.syncRunText({
+    source: "alipay", status: "waiting_login", target_month: "2024-02", message,
+  });
+  assert.match(show("请在支付宝交易记录中点「交易时间」"), /2024-02-01 至 2024-02-29.*搜索/);
+  assert.match(show("请在支付宝交易记录里选择日期"), /自定义/);
+  assert.match(show("已核对账期。若页面有 Excel 格式下载入口，请点击它继续。"), /Excel 格式/);
+  assert.match(show("已核对账期。若支付宝弹出下载验证二维码，请扫码确认。"), /正在等待下载/);
+  assert.doesNotMatch(show("请在支付宝交易记录 private-diagnostic"), /private-diagnostic/);
+  assert.match(show("unknown"), /扫码或验证/);
+});
+
 test("Alipay login, verification, polling loss and failure never imply success or resend POST", async () => {
   const steps = ["waiting_login", "running", null, "failed"];
   const ui = desktop({ api: {
@@ -550,6 +562,42 @@ test("WeChat displays real safe running stages, hides unrecognized text, then sh
   assert.equal(ui.submits.length, 1);
 });
 
+test("Alipay batch failures link to the existing batch and expose only known codes", async () => {
+  for (const [code, hint] of [
+    ["UNSUPPORTED_TEMPLATE", "账单表头"],
+    ["INVALID_FILE", "无法读取账单文件"],
+    ["TOO_MANY_ROWS", "无需重新扫码"],
+    ["INTERNAL_ERROR", "服务处理出错"],
+    ["BATCH_TIMEOUT", "重试处理"],
+    ["PRIVATE_FIXTURE_CODE", "文件已收到"],
+  ]) {
+    const failed = { source: "alipay", status: "failed", trigger_type: "manual", id: "fixture",
+      import_batch_id: "batch-alipay", error_code: code, message: "private-fixture-message" };
+    const ui = desktop({ api: { async createSyncRun(input) { return { ...input, ...failed }; } } });
+    await ui.state.acquire("alipay");
+    const html = await ui.render();
+    assert.match(html, /查看批次/);
+    assert.ok(html.includes(hint));
+    assert.doesNotMatch(html, /PRIVATE_FIXTURE_CODE|private-fixture-message|去核对/);
+    if (code !== "PRIVATE_FIXTURE_CODE") assert.ok(html.includes(code));
+    if (code === "TOO_MANY_ROWS") {
+      assert.match(syncText.syncRunText({ ...failed, browser_upload: true }), /分批导入/);
+    }
+  }
+});
+
+test("WeChat distinguishes a clipped card and month verification from missing files", () => {
+  for (const message of [
+    "已看到文件卡片，正在定位下方的「查看详情」…",
+    "当前画面未能确认所选账期，正在查找其他账单卡片…",
+    "正在本机核对文件日期，仅提取所选月份的交易…",
+  ]) {
+    assert.equal(syncText.syncRunText({ source: "wechat", status: "running", message }), message);
+  }
+  assert.doesNotMatch(syncText.syncRunText({ source: "wechat", status: "running",
+    message: "最新消息没有账单文件，正在向上查找微信支付历史…" }), /没有账单文件/);
+});
+
 test("a stalled status GET respects exact history terminal row and its late reply cannot restore the lock", async () => {
   let signal, finish;
   const ui = desktop({ api: { getSyncRun(id, readSignal) {
@@ -602,6 +650,26 @@ test("timeout leaves exact known task active; polling resumes without any POST r
   assert.match(await ui.render(), /微信查找或保存账单超时/);
   assert.equal(ui.state.occupied.value, false);
   assert.equal(ui.submits.length, 1);
+});
+
+test("WeChat reports bill matching after chat selection and clears the search timeout", async () => {
+  for (const timeout of [true, false]) {
+    let read = 0;
+    const ui = desktop({ api: { async getSyncRun(id) {
+      if (++read === 1) return { id, source: "wechat", status: "running", message: "正在搜索「微信支付」服务号…" };
+      if (timeout) return { id, source: "wechat", status: "failed", error_code: "WECHAT_SEARCH_TIMEOUT" };
+      return { id, source: "wechat", status: "running", message: "已打开「微信支付」，正在核对账单流水文件的账期…" };
+    } } });
+    await ui.state.acquire("wechat");
+    await ui.poll();
+    assert.match(await ui.render(), /正在搜索「微信支付」/);
+    await ui.poll();
+    const html = await ui.render();
+    assert.doesNotMatch(html, /正在搜索「微信支付」/);
+    assert.match(html, timeout ? /查找「微信支付」超时/ : /正在核对账单流水文件的账期/);
+    assert.equal(ui.state.occupied.value, !timeout);
+    assert.equal(ui.submits.length, 1);
+  }
 });
 
 test("ambiguous POST remains locked; explicit read-only lookup follows the actual active run", async () => {
@@ -715,6 +783,13 @@ test("sync card and history agree on current and legacy initialization failures,
     ["WECHAT_INIT_TIMEOUT", ocr, ocr],
     ["WECHAT_OCR_INIT_TIMEOUT", privateText, ocr],
     ["WECHAT_INIT_TIMEOUT", privateText, startup],
+    ["WECHAT_SEARCH_TIMEOUT", privateText, "查找「微信支付」超时"],
+    ["WECHAT_FOREGROUND_TIMEOUT", privateText, "微信未切到前台"],
+    ["WECHAT_CHAT_UNCONFIRMED", privateText, "滚动后未能确认会话标题"],
+    ["WECHAT_SCROLL_UNSTABLE", privateText, "未能定位最新消息"],
+    ["WECHAT_SAVE_PATH_UNVERIFIED", privateText, "助手未点击保存"],
+    ["WECHAT_SAVE_CONFLICT", privateText, "请取消覆盖"],
+    ["WECHAT_FILE_SAVE_FAILED", privateText, "已提交保存"],
     ["UNRECOGNIZED_NATIVE_ERROR", privateText, "处理未完成，可检查平台与本机助手状态，或使用备用文件导入。"],
   ]) {
     const reported = { id: "synthetic", source: "wechat", trigger_type: "manual", status: "failed",
@@ -722,6 +797,10 @@ test("sync card and history agree on current and legacy initialization failures,
     const ui = desktop({ api: { async createSyncRun(input) { return { ...reported, ...input }; } } });
     await ui.state.acquire("wechat");
     page.state.runs.value = [{ ...reported, target_month: ui.state.months.wechat }];
+    if (code === "WECHAT_SEARCH_TIMEOUT") {
+      assert.match(await page.render(), /错误码 WECHAT_SEARCH_TIMEOUT/);
+      assert.match(await page.render(), /已超时/);
+    }
     for (const html of [await ui.render(), await page.render()]) {
       assert.ok(html.includes(expected), expected);
       assert.doesNotMatch(html, /SensitiveFixture|UNRECOGNIZED_NATIVE_ERROR|微信识别组件初始化超时/);

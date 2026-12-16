@@ -28,7 +28,7 @@ ALIPAY_BILL_URL = "https://mbillexprod.alipay.com/enterprise/fundAccountDetail.h
 ALIPAY_PERSONAL_BILL_URL = "https://consumeprod.alipay.com/record/standard.htm"
 _LOGIN_HOST_MARKERS = ("auth.alipay.com", "login.alipay.com", "authcenter")
 _RECENT_PERIOD = re.compile(r"^(最近一周|最近一个月|最近三个月|近一周|近一个月|近三个月|今天|昨天|本月|上月|上个月|自定义.*|指定时间)$")
-_CUSTOM_PERIOD = re.compile(r"^\s*(自\s*定\s*义(?:\s*[时日]\s*[间期])?|指定时间|指定日期|其他时间)\s*$")
+_CUSTOM_PERIOD = re.compile(r"^\s*(自\s*定\s*义(?:\s*[时日]\s*[间期](?:段|范围)?)?|指定时间|指定日期|其他时间)\s*$")
 
 
 def previous_month(now: datetime | None = None) -> str:
@@ -46,41 +46,74 @@ def month_date_range(target_month: str) -> tuple[str, str]:
 
 
 def _matches_period(href: str | None, start: str, end: str) -> bool:
-    params = parse_qs(urlsplit(href or "").query)
-    return params.get("beginDate") == [start] and params.get("endDate") == [end]
+    params = parse_qs(urlsplit(href or "").query, keep_blank_values=True)
+    return all(
+        params.get(key) in ([date], [date.replace(".", "-")], [date.replace(".", "/")])
+        for key, date in (("beginDate", start), ("endDate", end))
+    )
+
+
+def _on_records_page(page) -> bool:  # noqa: ANN001
+    url = urlsplit(page.url)
+    return url.scheme == "https" and url.hostname == "consumeprod.alipay.com" and url.path.startswith("/record/")
 
 
 def _has_verified_period(page, start: str, end: str) -> bool:  # noqa: ANN001
     # 支付宝查询结果里的统计入口携带服务端实际应用的账期。
-    stats = page.get_by_role("link", name="统计金额", exact=True)
-    return any(_matches_period(link.get_attribute("href"), start, end) for link in stats.all())
+    if not _on_records_page(page):
+        return False
+    stats = page.locator("a:visible").filter(has_text=re.compile(r"^\s*统计\s*金额\s*$"))
+    return stats.count() == 1 and _matches_period(stats.get_attribute("href", timeout=1500), start, end)
+
+
+def _choose_custom_period(page) -> bool:  # noqa: ANN001
+    # 标准版和商户版分别使用原生下拉框或自绘菜单。只操作明确的日期选项。
+    native = page.locator("select:visible").filter(has=page.locator("option").filter(has_text=_CUSTOM_PERIOD))
+    if native.count() == 1:
+        option = native.locator("option").filter(has_text=_CUSTOM_PERIOD)
+        if option.count() == 1:
+            native.select_option(index=option.evaluate("el => el.index"), timeout=3000)
+            return True
+    menu = page.get_by_text(_RECENT_PERIOD).and_(page.locator(":visible"))
+    if menu.count() != 1:
+        return False
+    menu.click(timeout=3000)
+    custom = page.get_by_text(_CUSTOM_PERIOD).and_(page.locator(":visible"))
+    custom.first.wait_for(state="visible", timeout=3000)
+    if custom.count() != 1:
+        return False
+    custom.click(timeout=3000)
+    return True
 
 
 def _apply_period(page, start: str, end: str) -> None:  # noqa: ANN001
-    if _has_verified_period(page, start, end):
+    if not _on_records_page(page) or _has_verified_period(page, start, end):
         return
-    begin = page.locator("input#beginDate:visible, input[name='beginDate']:visible, input#J-beginDate:visible")
-    finish = page.locator("input#endDate:visible, input[name='endDate']:visible, input#J-endDate:visible")
+    begin = page.locator("input:is(#beginDate,[name=beginDate],#J-beginDate,#J-beginTime,[name=startDate]):visible")
+    finish = page.locator("input:is(#endDate,[name=endDate],#J-endDate,#J-endTime):visible")
     if not begin.count() or not finish.count():
-        menu = page.get_by_role("link", name=_RECENT_PERIOD)
-        if menu.count():
-            menu.first.click(timeout=5000)
-            custom = page.locator("li:visible").filter(has_text=_CUSTOM_PERIOD).first
-            custom.wait_for(state="visible", timeout=5000)
-            custom.evaluate("option => option.click()")
+        if _choose_custom_period(page):
             begin.first.wait_for(state="visible", timeout=5000)
             finish.first.wait_for(state="visible", timeout=5000)
 
     if begin.count() != 1 or finish.count() != 1:
         return
     for field, day in ((begin, start), (finish, end)):
+        if field.get_attribute("type") == "date":
+            day = day.replace(".", "-")
         if field.get_attribute("readonly") is None:
             field.fill(day, timeout=5000)
+            field.blur(timeout=2000)
         else:
             # 只设置可见日历输入的日期；仍由支付宝原有查询按钮提交并校验。
-            field.evaluate("(input, value) => { input.value = value; input.dispatchEvent(new Event('change', { bubbles: true })); }", day)
-    search = page.locator("#J-set-query-form")
-    if search.count() == 1:
+            field.evaluate("""(input, value) => {
+                input.value = value;
+                for (const type of ['input','change']) input.dispatchEvent(new Event(type, {bubbles:true}));
+            }""", day)
+    search = page.locator("#J-set-query-form:visible:not(form)")
+    if not search.count():
+        search = page.get_by_role("button", name=re.compile(r"^(搜\s*索|查\s*询)$"))
+    if search.count() == 1 and _on_records_page(page):
         search.click(timeout=5000)
 
 
@@ -88,7 +121,7 @@ def _click_verified_download(page, start: str, end: str) -> bool:  # noqa: ANN00
     for frame in page.frames:
         url = urlsplit(frame.url)
         if (
-            url.hostname != "consumeprod.alipay.com"
+            url.scheme != "https" or url.hostname != "consumeprod.alipay.com"
             or url.path != "/record/download.htm"
             or not _matches_period(frame.url, start, end)
         ):
@@ -198,7 +231,7 @@ class AlipayPlaywrightCollector:
                             page.wait_for_timeout(1000)
 
                     # 确保停留在标准账单页
-                    if "consumeprod.alipay.com" not in page.url:
+                    if not _on_records_page(page):
                         page.goto(ALIPAY_PERSONAL_BILL_URL, wait_until="domcontentloaded", timeout=30000)
                     page.wait_for_timeout(1500)
 
@@ -212,7 +245,7 @@ class AlipayPlaywrightCollector:
                             break
                         page.wait_for_timeout(400)
                     if not _has_verified_period(page, start_str, end_str):
-                        msg = f"请在支付宝交易记录里选择 {start_str} 至 {end_str} 并点搜索，归账核对日期后继续下载。"
+                        msg = f"请在支付宝交易记录中点「交易时间」→「自定义」，选择 {start_str} 至 {end_str} 后点「搜索」。"
                         if on_waiting_login:
                             on_waiting_login(msg)
                         deadline = time.monotonic() + self._login_timeout
@@ -224,7 +257,7 @@ class AlipayPlaywrightCollector:
                                 )
                             page.wait_for_timeout(800)
 
-                    download_btn = page.locator("a:visible").filter(has_text=re.compile(r"^\s*Excel\s*格式\s*$", re.I))
+                    download_btn = page.locator("a:visible,button:visible").filter(has_text=re.compile(r"^\s*Excel\s*格式\s*$", re.I))
                     download_ready = True
                     try:
                         download_btn.first.wait_for(state="visible", timeout=10000)
@@ -236,8 +269,9 @@ class AlipayPlaywrightCollector:
                             error_code="ALIPAY_PERIOD_NOT_VERIFIED", error_message="下载前交易记录日期已变化，请重新获取账单",
                         )
                     with page.expect_download(timeout=self._login_timeout * 1000) as dl_info:
+                        download_ready = download_ready and download_btn.count() == 1
                         if download_ready:
-                            download_btn.first.click(timeout=5000)
+                            download_btn.click(timeout=5000)
                         if on_waiting_login:
                             on_waiting_login(
                                 f"已核对 {month} 账期。若支付宝弹出下载验证二维码，请扫码确认。"
@@ -249,6 +283,11 @@ class AlipayPlaywrightCollector:
                                 break
                             page.wait_for_timeout(400)
                     download = dl_info.value
+                    if download.failure() is not None:
+                        return CollectResult(
+                            source="alipay", target_month=month, error_code="ALIPAY_DOWNLOAD_INCOMPLETE",
+                            error_message="已开始下载，但浏览器未完成保存。请检查浏览器下载记录。",
+                        )
                     if not _has_verified_period(page, start_str, end_str):
                         return CollectResult(
                             source="alipay", target_month=month,

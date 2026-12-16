@@ -9,8 +9,7 @@
 运行（在 backend/ 目录）：
     python -m unittest tests.test_imports_api -v
 
-注意：本模块**必须**早于其它测试模块导入（字母序已满足），因为它用环境变量把
-上传上限调小到 512KiB/128KiB。否则 10MiB 的 413 用例要现造 11MiB 数据，测试会慢到没人愿意跑。
+上传上限和密钥仅在本测试应用生效，允许与同步测试按任意顺序执行。
 """
 
 from __future__ import annotations
@@ -22,16 +21,25 @@ import unittest
 import uuid
 from datetime import timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 TMP_DIR = tempfile.mkdtemp(prefix="mbl_imports_test_")
-os.environ["APP_ENV"] = "test"
-os.environ["DATABASE_URL"] = f"sqlite+pysqlite:///{Path(TMP_DIR, 'imports.db').as_posix()}"
-os.environ["SESSION_SECRET"] = "test-session-secret-not-for-production"
-os.environ["DATA_ENCRYPTION_KEY"] = "test-data-key-not-for-production"
-os.environ["COOKIE_SECURE"] = "0"
-os.environ["UPLOAD_MAX_FILE_BYTES"] = str(512 * 1024)
-os.environ["UPLOAD_MAX_IMAGE_BYTES"] = str(128 * 1024)
-os.environ["IMPORT_WORKER_POLL_SECONDS"] = "0.02"
+with patch.dict(os.environ, {
+    "APP_ENV": "test",
+    "DATABASE_URL": f"sqlite+pysqlite:///{Path(TMP_DIR, 'imports.db').as_posix()}",
+    "SESSION_SECRET": "test-session-secret-not-for-production",
+    "DATA_ENCRYPTION_KEY": "test-data-key-not-for-production",
+    "COOKIE_SECURE": "0",
+    "UPLOAD_MAX_FILE_BYTES": str(512 * 1024),
+    "UPLOAD_MAX_IMAGE_BYTES": str(128 * 1024),
+    "IMPORT_WORKER_POLL_SECONDS": "0.02",
+    "IMPORT_WORKER_ENABLED": "1",
+    "DEEPSEEK_API_KEY": "",
+}):
+    from app.config import load_settings
+    from app.main import create_app
+
+    app = create_app(load_settings())
 
 from fastapi.testclient import TestClient  # noqa: E402
 from sqlalchemy import func, select  # noqa: E402
@@ -40,7 +48,6 @@ from app import models  # noqa: E402
 from app.contracts import CONTRACT_VERSION  # noqa: E402
 from app.crypto import decrypt_json, encrypt_json  # noqa: E402
 from app.db import Base, utcnow  # noqa: E402
-from app.main import app  # noqa: E402
 from app.security import hash_password  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "real_format_samples"

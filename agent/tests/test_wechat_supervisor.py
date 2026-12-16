@@ -32,7 +32,7 @@ class WechatSupervisorTest(unittest.TestCase):
         child = r"""
 import json,os,sys,time
 from pathlib import Path
-mode,raw,window,ocr=sys.argv[1:]
+mode,raw,window,ocr,search,check_bill=sys.argv[1:]
 root=Path(raw)
 (root/"owned.pid").write_text(str(os.getpid()))
 def emit(**data): print("GUIZHANG_WECHAT "+json.dumps(data),flush=True)
@@ -42,6 +42,9 @@ emit(stage=window)
 if mode=="window": time.sleep(20)
 emit(stage=ocr)
 if mode=="ocr": time.sleep(20)
+emit(stage=search)
+if mode=="search": time.sleep(20)
+emit(stage=check_bill)
 emit(stage="正在自动保存微信账单 XLSX 文件…")
 if mode=="total":
     while True: time.sleep(1)
@@ -50,12 +53,15 @@ emit(file="synthetic.xlsx")
 time.sleep(20)
 """
         cmd = [sys._base_executable, "-I", "-B", "-u", "-X", "utf8", "-c", child,
-               mode, str(self.root), supervisor.WINDOW, supervisor.OCR]
+               mode, str(self.root), supervisor.WINDOW, supervisor.OCR, supervisor.SEARCH, supervisor.CHECK_BILL]
         start = time.monotonic()
+        # The real interpreter can take longer than a simulated phase under Windows CI load.
+        limits = {stage: 0.8 for stage in supervisor._LIMITS}
+        limits[supervisor.INIT] = 3.0
         result = supervisor.collect_wechat_bounded(
             "2026-11", self.root, status=self.steps.append,
-            cancelled=lambda: False, total_seconds=2.5,
-            phase_limits={stage: 0.8 for stage in (supervisor.INIT, supervisor.WINDOW, supervisor.OCR)},
+            cancelled=lambda: False, total_seconds=4.5,
+            phase_limits=limits,
             command=cmd,
         )
         self.assertLess(time.monotonic() - start, 7)
@@ -81,6 +87,7 @@ time.sleep(20)
             ("init", "WECHAT_INIT_TIMEOUT", supervisor.INIT),
             ("window", "WECHAT_WINDOW_TIMEOUT", supervisor.WINDOW),
             ("ocr", "WECHAT_OCR_INIT_TIMEOUT", supervisor.OCR),
+            ("search", "WECHAT_SEARCH_TIMEOUT", supervisor.SEARCH),
             ("total", "WECHAT_COLLECT_TIMEOUT", "正在自动保存微信账单 XLSX 文件…"),
         ):
             with self.subTest(mode=mode):
@@ -95,6 +102,7 @@ time.sleep(20)
         self.assertEqual(b"synthetic", result.files[0].read_bytes())
         self.assertEqual(supervisor.INIT, self.steps[0])
         self.assertIn(supervisor.WINDOW, self.steps)
+        self.assertIn(supervisor.CHECK_BILL, self.steps)
         self.assertNotIn("untrusted diagnostic: not to be published", self.steps)
 
     def test_real_worker_startup_without_any_window_or_account(self):

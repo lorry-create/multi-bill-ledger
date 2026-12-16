@@ -65,7 +65,7 @@ def main(argv: list[str] | None = None) -> int:
 
         # 这里只检测组件并运行合成图像，不枚举窗口、不截屏、不碰凭据。
         missing = [name for name in ("playwright", "uiautomation", "comtypes", "PIL",
-                                     "rapidocr_onnxruntime", "pyzipper")
+                                     "rapidocr_onnxruntime", "pyzipper", "openpyxl")
                    if importlib.util.find_spec(name) is None]
         print(f"DIRECT CHECK desktop_ready={windows_desktop_ready()} "
               f"browser_ready={browser_ready()} missing={missing}")

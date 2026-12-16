@@ -19,7 +19,7 @@ from .collectors.wechat_pc_uia import WeChatPcUiaCollector, discover_wechat_file
 from .config import AgentConfig
 from .notifier import notify
 from .utils.fingerprint import LocalFingerprintStore
-from .wechat_supervisor import UPLOAD, collect_wechat_bounded
+from .wechat_supervisor import FOREGROUND, OPEN_CHAT, UPLOAD, collect_wechat_bounded
 
 logger = logging.getLogger("bill_sync_agent.scheduler")
 
@@ -73,11 +73,11 @@ class SyncEngine:
         month = target_month or previous_month()
         with self._sync_lock:
             def _on_wait(msg: str) -> None:
-                notify("需要扫码登录支付宝", msg)
+                notify("支付宝账单获取需要确认", msg)
                 if run_id:
                     try:
                         self._api.update_run(run_id, status="waiting_login", message=msg)
-                    except SyncApiError:
+                    except (SyncApiError, HTTPError):
                         pass
 
             result = self._alipay.collect(target_month=month, on_waiting_login=_on_wait)
@@ -123,6 +123,8 @@ class SyncEngine:
         ) as folder:
             def _on_status(msg: str) -> None:
                 logger.info(msg)
+                if msg in (FOREGROUND, OPEN_CHAT):
+                    notify("需要打开微信支付会话", msg)
                 if run_id:
                     try:
                         self._api.update_run(run_id, status="running", message=msg)

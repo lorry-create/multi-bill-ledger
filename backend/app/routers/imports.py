@@ -179,6 +179,10 @@ def get_import_original(
     batch = imports.load_owned(db, auth.user.id, id)
 
     if not batch.encrypted_original:
+        parent = imports.read_filename_meta(batch, settings.data_encryption_key)["_raw"].get("original_batch_id")
+        if isinstance(parent, str):
+            batch = imports.load_owned(db, auth.user.id, parent)
+    if not batch.encrypted_original:
         raise ApiError("RESOURCE_NOT_FOUND", 404, "资源不存在")
     try:
         data = decrypt_bytes(settings.data_encryption_key, batch.encrypted_original)
