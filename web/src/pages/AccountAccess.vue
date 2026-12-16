@@ -4,6 +4,10 @@ import { useRoute, RouterLink } from "vue-router";
 import { ApiError, isDemo } from "../api";
 import { auth, errorText } from "../session";
 
+import { ArrowLeft } from "@lucide/vue";
+import BrandMark from "../components/BrandMark.vue";
+import ParticleField from "../components/ParticleField.vue";
+
 const route = useRoute();
 const syncReturn = computed(() => route.query.next === "/sync" ? "?next=/sync" : "");
 const reset = computed(() => route.path === "/reset-password");
@@ -68,8 +72,12 @@ onMounted(refreshImage);
 
 <template>
   <main class="access-page">
+    <div class="workspace-atmosphere access-atmosphere" aria-hidden="true"><ParticleField ambient /></div>
     <section class="access-card" :aria-label="reset ? '重置密码' : '注册账号'">
-      <RouterLink :to="'/login' + syncReturn" class="back-link">返回登录</RouterLink>
+      <header class="access-top">
+        <BrandMark />
+        <RouterLink :to="'/login' + syncReturn" class="back-link"><ArrowLeft :size="15" />返回登录</RouterLink>
+      </header>
       <h1>{{ reset ? "重置密码" : "注册归账账号" }}</h1>
       <p>{{ reset ? "填写账号和绑定手机号，验证后设置新密码。" : "创建自己的账本，账号支持字母、数字和下划线。" }}</p>
       <div v-if="success" role="status" class="access-success">
@@ -117,7 +125,10 @@ onMounted(refreshImage);
 
 <style scoped>
 .access-page { min-height:100vh; padding:40px 20px; background:#f3f7fc; display:grid; place-items:center; }
-.access-card { width:min(100%,480px); padding:30px; border:1px solid #dce5f1; border-radius:20px; background:white; box-shadow:0 16px 40px #1836500a; }
+.access-atmosphere { inset: 0; height: 100%; }
+.access-top,.back-link { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.back-link { min-height: 44px; color: #315f96; }
+.access-card { position: relative; width:min(100%,480px); padding:30px; border:1px solid #dce5f1; border-radius:20px; background:white; box-shadow:0 16px 40px #1836500a; }
 h1 { margin:18px 0 8px; font-size:28px; }
 p { color:#52677e; line-height:1.6; }
 fieldset { padding:0; margin:0; border:0; min-width:0; }

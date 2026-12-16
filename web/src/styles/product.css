@@ -40,6 +40,9 @@ button, a, input, select, textarea { -webkit-tap-highlight-color: transparent; }
 .panel-heading p, .section-heading p { color: var(--text-secondary); line-height: 1.6; }
 .content-panel, .upload-main, .upload-aside, .rule-explainer { position: relative; isolation: isolate; transition: border-color .22s ease, box-shadow .3s ease; }
 .content-panel::after, .upload-main::after, .upload-aside::after, .rule-explainer::after { content: ''; position: absolute; z-index: -1; inset: 0; border-radius: inherit; pointer-events: none; opacity: 0; background: radial-gradient(380px circle at var(--pointer-x, 50%) var(--pointer-y, 0%), #9bc6ff21, transparent 80%); transition: opacity .3s ease; }
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  :is(.content-panel, .upload-main, .upload-aside, .rule-explainer):hover::after { opacity: 1; }
+}
 .pointer-within::after { opacity: 1; }
 .content-panel.pointer-within, .upload-main.pointer-within { border-color: #bed4ef; box-shadow: 0 18px 42px #235c9e0c; }
 .sidebar-note { display: flex; align-items: flex-start; gap: 10px; padding: 16px 8px 26px; color: #5780b3; }

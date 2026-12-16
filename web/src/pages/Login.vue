@@ -117,7 +117,7 @@ async function submit() {
       <div class="login-form">
         <div class="login-welcome">
           <h1 id="folio-login-title">登录归账</h1>
-          <p>打开你的个人账本。</p>
+          <p>登录后，继续整理你的收支记录。</p>
         </div>
         <form :aria-busy="busy" @submit.prevent="submit">
           <div class="folio-field">
@@ -245,11 +245,13 @@ async function submit() {
   align-items: start;
   gap: clamp(26px, 5vh, 56px);
   background:
-    radial-gradient(ellipse at 18% 10%, #f5f9ff 8%, transparent 68%), #e6effb;
+    radial-gradient(ellipse at 18% 10%, #f9fcff 8%, transparent 68%),
+    linear-gradient(160deg, #dbeeff, #c8e0ff 57%, #f2f8ff);
 }
 .folio-login .login-foot {
   margin: 0;
   padding-top: 0;
+  color: #415f83;
 }
 .folio-login .login-brand {
   position: relative;
@@ -309,12 +311,14 @@ async function submit() {
   margin: 0;
   padding-left: 43px;
   border-color: #d3dfed;
-  background: #f8fbff;
+  background: #f5f9ff;
   font-size: 16px;
 }
+.folio-input input::placeholder { color: #5f7288; }
 .folio-login .login-form .folio-input input:focus {
   background: #fff;
   border-color: #5286c8;
+  box-shadow: 0 0 0 4px #3174c91a;
 }
 .folio-input-icon {
   position: absolute;
@@ -338,7 +342,15 @@ async function submit() {
 }
 .folio-login .login-form .login-submit {
   margin-top: 23px;
+  background: linear-gradient(110deg, #296ed3, #184da5, #276bd0);
+  background-size: 190% 100%;
+  transition: background-position .55s var(--ease-arrive), box-shadow .25s ease;
+  font-size: 15px;
+  min-height: 52px;
 }
+.folio-login .login-submit:is(:hover,:focus-visible) { background-position: right; }
+.folio-login .folio-action-arrow { transition: transform .32s var(--ease-arrive); }
+.folio-login button:is(:hover,:focus-visible) .folio-action-arrow { transform: translateX(3px); }
 .folio-login .login-form .form-error {
   margin: 13px 0 0;
 }
@@ -347,10 +359,13 @@ async function submit() {
 }
 .folio-login .login-security {
   margin-top: 21px;
+  border-top: 1px solid #e1ebf8;
+  padding-top: 20px;
+  color: #536b86;
 }
 @media (prefers-reduced-motion: no-preference) {
   .folio-brand-name {
-    animation: folio-brand-name-in 0.75s 0.15s var(--folio-opening-ease) both;
+    animation: folio-brand-name-in 0.5s 0.08s var(--folio-opening-ease) backwards;
   }
   .folio-login
     :is(
@@ -361,26 +376,26 @@ async function submit() {
       .demo-help,
       .login-security
     ) {
-    animation: folio-form-arrive 0.96s var(--folio-form-delay, 0.2s)
+    animation: folio-form-arrive 0.52s var(--folio-form-delay, 0.08s)
       var(--folio-opening-ease) backwards;
   }
   .folio-login .folio-field {
-    --folio-form-delay: 0.34s;
+    --folio-form-delay: 0.14s;
   }
   .folio-login .folio-field + .folio-field {
-    --folio-form-delay: 0.47s;
+    --folio-form-delay: 0.2s;
   }
   .folio-login .login-submit {
-    --folio-form-delay: 0.61s;
+    --folio-form-delay: 0.26s;
   }
   .folio-login :is(.local-demo-entry, .demo-help) {
-    --folio-form-delay: 0.74s;
+    --folio-form-delay: 0.32s;
   }
   .folio-login .login-security {
-    --folio-form-delay: 0.86s;
+    --folio-form-delay: 0.38s;
   }
   .folio-login .login-foot {
-    animation: folio-brand-name-in 0.78s 0.8s var(--folio-opening-ease) both;
+    animation: folio-brand-name-in 0.5s 0.4s var(--folio-opening-ease) backwards;
   }
   .folio-login .login-welcome::after {
     animation: folio-header-rule 1.1s 0.68s var(--folio-opening-ease) both;

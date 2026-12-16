@@ -1,5 +1,15 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none">
-  <rect width="48" height="48" rx="13" fill="#2865B8"/>
-  <path d="M10.5 11.5h7.25A6.25 6.25 0 0 1 24 17.75V36l-3.3-2.35a9 9 0 0 0-5.22-1.65H10.5V11.5Z" fill="#BEDBFF"/>
-  <path d="M26.5 17.75a6.25 6.25 0 0 1 6.25-6.25h4.75V32h-2.73a9 9 0 0 0-5.22 1.65L26.5 36V17.75Z" fill="white"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+  <defs>
+      <linearGradient id="ink" x1=".1" y1="0" x2=".67" y2="1">
+        <stop stop-color="#479fff" />
+        <stop offset=".54" stop-color="#236ae2" />
+        <stop offset="1" stop-color="#1046b3" />
+      </linearGradient>
+  </defs>
+  <rect width="48" height="48" rx="13" fill="url(#ink)" />
+  <g class="brand-glyph">
+    <path class="left-page" fill="#85e5ff" d="M9 12Q17 11 23 16V27L9 21Z"/>
+    <path class="right-page" fill="#d0f0ff" d="M26 16Q32 11 39 9L26 25Z"/>
+    <path class="check" fill="#fff" d="M8 24L22 31L40 13V29Q40 31 38 31.5Q30 33 23 39Q16 34 9 32Q8 31.6 8 30Z"/>
+  </g>
 </svg>

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref } from "vue";
+import LedgerLake from "./LedgerLake.vue";
 import PlatformLogo from "./PlatformLogo.vue";
 
 const issueDate = new Date();
@@ -21,11 +22,14 @@ const currentStep = ref(0);
 <template>
   <div class="account-cover">
     <div class="cover-paper">
+      <LedgerLake class="cover-lake" />
       <div class="cover-content">
         <div class="cover-issue">
           <span>月度账本</span><span>{{ issueYear }}</span>
         </div>
-        <p class="cover-month">{{ issueMonth }}</p>
+        <div class="cover-title">
+          <p class="cover-month">{{ issueMonth }}</p>
+        </div>
         <p class="cover-intro">把两份流水，归成一本账。</p>
         <div class="cover-sources">
           <span><PlatformLogo source="wechat" :size="25" />微信支付</span>
@@ -65,15 +69,17 @@ const currentStep = ref(0);
   position: absolute;
   z-index: -1;
   inset: 0 0 9px 8px;
-  background: linear-gradient(125deg, #b2cceb, #d2e4f8 58%, #b9d2ef);
-  border: 1px solid #aac4e1;
+  background: linear-gradient(125deg, #2967bf, #82bcff 58%, #2459ab);
+  border: 1px solid #3975bf;
   border-radius: 5px 17px 14px 4px;
   transform: rotate(1.4deg);
 }
 .cover-paper {
   position: relative;
-  color: #213e61;
-  padding: clamp(24px, 3vw, 48px) clamp(24px, 3.1vw, 53px);
+  --gutter: clamp(26px, 3.1vw, 53px);
+  overflow: hidden;
+  color: #142f52;
+  padding: var(--gutter) var(--gutter) 0;
   border: 1px solid #d1dfed;
   border-radius: 4px 13px 13px 4px;
   background: linear-gradient(
@@ -83,11 +89,29 @@ const currentStep = ref(0);
     #fff 6%,
     #f8fbff 100%
   );
-  box-shadow: 0 15px 26px -20px #38597a70;
+  box-shadow: 0 26px 55px -18px #284d813d, 0 5px 9px #234d8412;
   transition:
     transform 0.34s var(--ease-arrive),
     box-shadow 0.34s var(--ease-arrive);
 }
+.cover-lake {
+  position: absolute;
+  inset: 0 0 auto auto;
+  width: 90%;
+  height: calc(100% - 108px);
+  mask-image: linear-gradient(100deg, transparent 21%, #0002 40%, #000 70%);
+}
+.cover-paper::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 9%;
+  width: 26px;
+  height: 56px;
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 80%, 0 100%);
+  background: linear-gradient(90deg, #144199, #2c69c1 70%, #2157a9);
+}
+.cover-content { position: relative; }
 .cover-issue,
 .cover-steps,
 .cover-sources,
@@ -98,14 +122,15 @@ const currentStep = ref(0);
 .cover-issue {
   position: relative;
   overflow: hidden;
-  justify-content: space-between;
-  border-bottom: 1px solid #c2d4e6;
+  gap: 12px;
+  color: #345579;
   padding-bottom: 12px;
   color: #45617e;
   font-size: 13px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
+.cover-issue span + span { border-left: 1px solid #9bb4d1; padding-left: 12px; }
 .cover-issue::after {
   content: "";
   position: absolute;
@@ -121,8 +146,16 @@ const currentStep = ref(0);
   opacity: 0;
   pointer-events: none;
 }
+.cover-title {
+  margin: clamp(25px, 4vh, 53px) 0 10px;
+  display: grid;
+  align-items: center;
+  grid-template-columns: max-content;
+  gap: 12px;
+}
+
 .cover-month {
-  margin: clamp(25px, 4vh, 53px) 0 8px;
+  margin: 0;
   font-family: "Songti SC", "Noto Serif CJK SC", "SimSun", serif;
   font-size: clamp(51px, 5.8vw, 84px);
   font-weight: 600;
@@ -130,13 +163,17 @@ const currentStep = ref(0);
   letter-spacing: -0.03em;
 }
 .cover-intro {
-  color: #425f7c;
+  color: #244567;
   margin: 0;
   font-size: clamp(15px, 1.35vw, 20px);
 }
 .cover-sources {
-  gap: 22px;
-  margin: 28px 0;
+  gap: 18px;
+  width: fit-content;
+  margin: 28px 0 36px;
+  border-radius: 12px;
+  padding: 6px 12px 6px 6px;
+  background: #ffffffef;
 }
 .cover-sources > span {
   gap: 7px;
@@ -146,25 +183,28 @@ const currentStep = ref(0);
 .cover-guide {
   --cover-step-width: 58px;
   position: relative;
-  border-top: 1px solid #c2d4e6;
+  margin-inline: calc(-1 * var(--gutter));
+  padding: 10px var(--gutter) 24px;
+  background: linear-gradient(90deg,#123a7e,#184d97 45%,#143f85);
+  border-top: 1px solid #ffffff52;
 }
 .cover-guide::before {
   content: "";
   position: absolute;
   z-index: 1;
   top: -1px;
-  left: 0;
-  width: 36px;
+  left: var(--gutter);
+  width: 32px;
   height: 2px;
   border-radius: 2px;
-  background: #3777c4;
+  background: #9eeeff;
   transform: translateX(calc(var(--cover-step) * var(--cover-step-width)));
   transition: transform 0.32s var(--ease-arrive);
   pointer-events: none;
 }
 .cover-steps button {
   background: transparent;
-  color: #536b81;
+  color: #c0dcff;
   border: 0;
   text-align: left;
   flex: 0 0 var(--cover-step-width);
@@ -174,14 +214,14 @@ const currentStep = ref(0);
   padding: 0 2px;
 }
 .cover-steps button:hover {
-  color: #214e84;
+  color: white;
 }
 .cover-steps button[aria-pressed="true"] {
-  color: #215da6;
+  color: white;
   font-weight: 700;
 }
 .cover-detail {
-  color: #526b83;
+  color: #edf6ff;
   font-size: 13px;
   min-height: 2.8em;
   margin: 3px 0 0;
@@ -189,14 +229,14 @@ const currentStep = ref(0);
 }
 @media (prefers-reduced-motion: no-preference) {
   .account-cover::before {
-    animation: folio-backing var(--folio-sheet-time) var(--folio-opening-ease) both;
+    animation: folio-backing var(--folio-sheet-time) var(--folio-opening-ease) backwards;
   }
   .cover-paper {
-    animation: folio-front var(--folio-sheet-time) var(--folio-opening-ease) both;
+    animation: folio-front var(--folio-sheet-time) var(--folio-opening-ease) backwards;
   }
   .cover-content {
     animation: folio-content-in 0.22s var(--folio-sheet-time)
-      var(--folio-opening-ease) both;
+      var(--folio-opening-ease) backwards;
   }
   .cover-issue::after {
     animation: folio-rule-glint 0.95s calc(var(--folio-sheet-time) + 0.12s)
@@ -210,7 +250,7 @@ const currentStep = ref(0);
 @media (hover: hover) and (prefers-reduced-motion: no-preference) {
   .account-cover:is(:hover, :focus-within) .cover-paper {
     transform: translateY(-3px);
-    box-shadow: 0 21px 32px -20px #38597a82;
+    box-shadow: 0 30px 62px -18px #284d814d, 0 6px 12px #234d8412;
   }
 }
 @keyframes folio-front {
@@ -262,11 +302,12 @@ const currentStep = ref(0);
   }
 }
 @media (max-width: 760px) {
-  .cover-paper {
-    padding: 21px 22px;
-  }
+  .cover-paper { --gutter: 22px; }
+  .cover-lake { height: calc(100% - 92px); mask-image: linear-gradient(110deg, transparent 25%, #0002 47%, #000 80%); }
+  .cover-paper::after { width: 20px; height: 40px; }
+  .cover-guide { padding-block: 6px 14px; }
+  .cover-title { margin-top: 17px; }
   .cover-month {
-    margin-top: 17px;
     font-size: 40px;
   }
   .cover-sources {
