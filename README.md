@@ -4,9 +4,9 @@
 
 ## Windows 快速开始：微信、支付宝账单
 
-先确认拿到了**包含本版启动器和同步页的完整代码**（含 `tools/start_portable.py`、`contracts/examples.json`、`web/package-lock.json`）。请克隆或切换到 [`feat/auto-sync`](https://github.com/lorry-create/multi-bill-ledger/tree/feat/auto-sync) 分支；默认分支 `main` 尚未包含本版。
+首次下载可在 GitHub 选择「Code」下载 ZIP，或运行 `git clone https://github.com/lorry-create/multi-bill-ledger.git` 获取默认 `main` 分支。
 
-首次获取可用 `git clone --branch feat/auto-sync https://github.com/lorry-create/multi-bill-ledger.git`。已有该分支的本机副本时，先等当前任务结束，在原启动窗口按 Ctrl+C，再执行 `git pull --ff-only` 并重新启动。启动器每次从源码生成临时站点。启动窗口显示的 12 位代码版本应与本机 `/ready` 返回的 `instance_id` 前缀一致。仅刷新网页仍会连接原服务。
+已有本机副本时，先等当前任务结束，在原启动窗口按 Ctrl+C。执行 `git fetch origin`、`git switch main` 和 `git pull --ff-only`，再重新启动。启动窗口显示的 12 位代码版本应与本机 `/ready` 返回的 `instance_id` 前缀一致。
 
 1. 在可写的本地目录解压或克隆。安装 **64 位 Python 3.13.7 或以上的 3.13 系列**（含 pip、venv 和 Python 启动器或加入 PATH）、**Node.js 22 或以上**（含 npm），首次安装需要联网。
 2. 双击根目录 **`start_all.bat`**，或在 PowerShell 执行 `.\start_all.bat`。脚本会建独立虚拟环境，按 `backend/requirements.txt`、`web/package-lock.json` 安装依赖（前端用 `npm ci`），构建网页、迁移 SQLite，在本机服务就绪后打开 [同步页](http://127.0.0.1:8765/sync)。保持窗口开启，按 Ctrl+C 停止。
