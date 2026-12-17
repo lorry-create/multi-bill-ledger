@@ -45,7 +45,12 @@ def export_transactions(
     date_to: date | None = Query(None, description="包含该上海自然日，按下一日零点开区间计算"),
     category: Category | None = Query(None),
     source: Source | None = Query(None),
+    account_id: str | None = Query(None, description="可选：按个人银行账户 ID 筛选"),
     flow_type: FlowType | None = Query(None),
+    exclude_reconciled: bool = Query(
+        False,
+        description="可选：是否按统计口径剔除已确认对账中的重复扣款或内部转账记录",
+    ),
     auth: AuthContext = Depends(require_session),
     db: Session = Depends(get_db),
 ) -> Response:
@@ -58,7 +63,9 @@ def export_transactions(
         date_to=date_to,
         category=category,
         source=source,
+        account_id=account_id,
         flow_type=flow_type,
+        exclude_reconciled=exclude_reconciled,
         max_rows=settings.export_max_rows,
     )
     return Response(

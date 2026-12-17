@@ -6,7 +6,7 @@
     python -m app.seed_demo ...    # 可选：导入合成演示数据
     python -m uvicorn app.main:app --reload --port 8000
 
-已实现接口：契约 17 个操作全部落地（auth 4、imports 5、transactions 2、rules 2、
+已实现接口：契约 18 个操作全部落地（auth 4、imports 6、transactions 2、rules 2、
 reports 1、budgets 1、exports 2）。
 其余接口由 T05/T08 按契约补齐。后端自己导出的 /openapi.json 反映"已实现部分"，
 不是权威契约；权威仍是 contracts/openapi.json，两边不一致时必须先改文档再改代码。
@@ -17,16 +17,32 @@ from __future__ import annotations
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
-from .config import Settings, load_settings
+from .config import REPO_ROOT, Settings, load_settings
 from .contracts import CONTRACT_VERSION
 from .db import build_engine, build_session_factory
 from .errors import register_error_handlers
 from .intelligence.factory import build_intelligence
-from .middleware import ContractVersionMiddleware
-from .routers import auth, budgets, exports, health, reports, rules, transactions
+from .middleware import ContractVersionMiddleware, OpsMetrics
+from .routers import (
+    accounts,
+    api_sync,
+    auth,
+    budgets,
+    exports,
+    health,
+    mail_sync,
+    reconciliation,
+    reminders,
+    reports,
+    rules,
+    sync,
+    transactions,
+)
 from .routers import imports as imports_api
 from .services.worker import ImportWorker
 
@@ -126,31 +142,84 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lifespan=lifespan,
     )
 
+    ops_metrics = OpsMetrics()
     app.state.settings = settings
     app.state.engine = engine
     app.state.session_factory = session_factory
     app.state.intelligence_provider = None
+    app.state.ops_metrics = ops_metrics
 
     register_error_handlers(app)
-    app.add_middleware(ContractVersionMiddleware, version=CONTRACT_VERSION)
+    app.add_middleware(
+        ContractVersionMiddleware,
+        version=CONTRACT_VERSION,
+        instance_id=settings.instance_id,
+        metrics=ops_metrics,
+    )
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(settings.cors_origins),
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Content-Type", "X-CSRF-Token"],
+        allow_headers=["Content-Type", "X-CSRF-Token", "Authorization", "Idempotency-Key"],
         # 不给 expose，浏览器里的 JS 读不到这个响应头
-        expose_headers=["X-Contract-Version", "Location", "Retry-After"],
+        expose_headers=["X-Contract-Version", "X-Instance-Id", "Location", "Retry-After"],
     )
 
     app.include_router(health.router)
     app.include_router(auth.router)
+    from .routers import account_access
+    app.include_router(account_access.router, include_in_schema=False)
     app.include_router(imports_api.router)
     app.include_router(transactions.router)
     app.include_router(reports.router)
     app.include_router(budgets.router)
     app.include_router(rules.router)
     app.include_router(exports.router)
+    # 以下为 v2.0 扩展能力（T01–T05/T07），独立于 v0.2.0 赛题核心 OpenAPI 契约（contracts/openapi.json）
+    app.include_router(sync.router, include_in_schema=False)
+    app.include_router(mail_sync.router, include_in_schema=False)
+    app.include_router(api_sync.router, include_in_schema=False)
+    app.include_router(accounts.router, include_in_schema=False)
+    app.include_router(reconciliation.router, include_in_schema=False)
+    app.include_router(reminders.router, include_in_schema=False)
+
+    # 可选单端口前端静态托管（SERVE_WEB_DIST=1 且 web/dist 已构建时启用，用于轻量公网/PaaS 预览）
+    dist_dir = (REPO_ROOT / "web" / "dist").resolve()
+    index_html = dist_dir / "index.html"
+    if settings.serve_web_dist and index_html.is_file():
+        assets_dir = dist_dir / "assets"
+        if assets_dir.is_dir():
+            app.mount(
+                "/assets",
+                StaticFiles(directory=str(assets_dir)),
+                name="web-assets",
+            )
+
+        @app.get("/{full_path:path}", include_in_schema=False)
+        def serve_spa(full_path: str):
+            clean = (full_path or "").lstrip("/")
+            if clean == "api" or clean.startswith("api/") or clean in {
+                "health",
+                "ready",
+                "openapi.json",
+                "docs",
+                "redoc",
+            } or clean.startswith("ops/"):
+                raise HTTPException(status_code=404, detail="Not Found")
+            if clean:
+                candidate = (dist_dir / clean).resolve()
+                try:
+                    candidate.relative_to(dist_dir)
+                except ValueError:
+                    raise HTTPException(status_code=404, detail="Not Found")
+                if candidate.is_file():
+                    # Windows 的 .svg 注册表关联可能覆盖 Python 内置的标准类型。
+                    media_type = "image/svg+xml" if candidate.suffix.lower() == ".svg" else None
+                    return FileResponse(str(candidate), media_type=media_type)
+                if clean.startswith("brands/"):
+                    raise HTTPException(status_code=404, detail="Not Found")
+            return FileResponse(str(index_html))
 
     # 后端的 /openapi.json 是"已实现部分"的自描述，得和权威契约对得上
     _original_openapi = app.openapi

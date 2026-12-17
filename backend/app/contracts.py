@@ -35,8 +35,13 @@ __all__ = [
     "ParseResult",
     "ClassificationResult",
     "Transaction",
+    "DuplicateBatchMatch",
     "Progress",
     "Batch",
+    "DuplicateCheckRowInput",
+    "CheckDuplicatesInput",
+    "DuplicateRowMatch",
+    "DuplicateCheckResult",
     "ConfirmRow",
     "ConfirmInput",
     "ConfirmResult",
@@ -48,6 +53,7 @@ __all__ = [
     "ClassificationRule",
     "RuleList",
     "RulePatch",
+    "RuleInput",
     "BudgetInput",
     "Budget",
     "BudgetStatus",
@@ -62,6 +68,7 @@ class Source(str, Enum):
 
     alipay = "alipay"
     wechat = "wechat"
+    bank = "bank"
 
 class IngestionMethod(str, Enum):
     """共享模型 IngestionMethod；HTTP请求与响应均遵守本定义。"""
@@ -201,6 +208,7 @@ class TransactionDraft(BaseModel):
     classification_reason: str = Field(..., description="供用户查看的简短分类依据，不是准确率或概率。")
     duplicate_status: Literal["unique", "duplicate", "suspected"] = Field(..., description="unique可正常选中，duplicate明确重复会跳过，suspected需要人工判断。")
     issues: list[Issue] = Field(..., description="解析、识别或分类的字段问题；空数组表示暂无问题。")
+    time_precision: Optional[Literal["datetime", "date"]] = Field(default=None, description="可选：原始账单时间精度（datetime 精确到分秒，date 仅有记账日期）。")
 
 class ParseResult(BaseModel):
     """共享模型 ParseResult；HTTP请求与响应均遵守本定义。"""
@@ -239,6 +247,23 @@ class Transaction(BaseModel):
     classification_source: ClassificationSource = Field(..., description="实际分类来源，不得将规则或测试替身标成deepseek。")
     classification_reason: str = Field(..., description="供用户查看的简短分类依据，不是准确率或概率。")
     status: Literal["confirmed"] = Field(..., description="BatchStatus为批次状态；交易status为confirmed，草稿不进入报表。")
+    account_id: Optional[str] = Field(default=None, description="可选：归属个人银行账户 ID，旧记录与非银行记录为 null。")
+    time_precision: Optional[Literal["datetime", "date"]] = Field(default=None, description="可选：原始账单时间精度（datetime 精确到分秒，date 仅有记账日期）。")
+    reconciliation_status: Optional[str] = Field(default=None, description="可选：已确认跨来源对账状态码（r1_primary/r1_excluded/r3_excluded/r4_primary/r4_excluded）")
+    reconciliation_relation_type: Optional[str] = Field(default=None, description="可选：已确认对账场景（r1_same_expense/r3_internal_transfer/r4_refund_dedupe）")
+    reconciliation_link_id: Optional[str] = Field(default=None, description="可选：已确认对账链接 ID")
+    excluded_from_stats: Optional[bool] = Field(default=None, description="可选：是否在月报与预算统计中排除")
+
+class DuplicateBatchMatch(BaseModel):
+    """共享模型 DuplicateBatchMatch；HTTP请求与响应均遵守本定义。"""
+    model_config = ConfigDict(extra="forbid")
+
+    batch_id: str = Field(..., description="匹配到的历史导入批次ID。")
+    file_name: str = Field(..., description="历史批次原始文件名。")
+    created_at: _datetime = Field(..., description="历史批次上传时间，带时区ISO 8601。")
+    status: BatchStatus = Field(..., description="历史批次当前状态。")
+    created_count: int = Field(..., ge=0, description="历史批次已确认入账的交易笔数；尚未确认时为0。")
+    match_type: Literal["exact_file", "similar_image"] = Field(..., description="exact_file表示文件内容完全一致，similar_image表示截图画面高度相似。")
 
 class Progress(BaseModel):
     """共享模型 Progress；HTTP请求与响应均遵守本定义。"""
@@ -262,6 +287,45 @@ class Batch(BaseModel):
     file_name: str = Field(..., description="经过鉴权后展示的原文件名，不能当作服务器磁盘路径。")
     created_at: _datetime = Field(..., description="资源创建时间，带时区ISO 8601。")
     updated_at: _datetime = Field(..., description="最后状态更新时间，带时区ISO 8601。")
+    duplicate_match: Optional[DuplicateBatchMatch] = Field(default=None, description="命中相同文件或高度相似历史截图时返回来源批次摘要，未命中时省略。")
+    account_id: Optional[str] = Field(default=None, description="可选：本次导入关联的个人银行账户 ID。")
+
+class DuplicateCheckRowInput(BaseModel):
+    """共享模型 DuplicateCheckRowInput；HTTP请求与响应均遵守本定义。"""
+    model_config = ConfigDict(extra="forbid")
+
+    row_id: str = Field(..., description="本批次内稳定的草稿行标识。")
+    source_transaction_id: Optional[str] = Field(..., description="可靠的源交易或退款事件标识。")
+    occurred_at: Optional[_datetime] = Field(..., description="用户编辑后的交易时间；尚未填写完整时为null。")
+    amount_fen: Optional[StrictInt] = Field(..., ge=1, description="CNY整数分；尚未填写完整时为null。")
+    flow_type: Optional[FlowType] = Field(..., description="收支方向；尚未选择时为null。")
+    merchant: str = Field(..., max_length=500, description="用户编辑后的商户展示名称。")
+    description: str = Field(..., max_length=2000, description="用户编辑后的交易摘要/备注。")
+
+class CheckDuplicatesInput(BaseModel):
+    """共享模型 CheckDuplicatesInput；HTTP请求与响应均遵守本定义。"""
+    model_config = ConfigDict(extra="forbid")
+
+    expected_version: int = Field(..., ge=1, description="提交预检前最后读取的批次版本，冲突返回409。")
+    rows: list[DuplicateCheckRowInput] = Field(..., min_length=1, description="待实时判重的草稿行列表。")
+
+class DuplicateRowMatch(BaseModel):
+    """共享模型 DuplicateRowMatch；HTTP请求与响应均遵守本定义。"""
+    model_config = ConfigDict(extra="forbid")
+
+    row_id: str = Field(..., description="草稿行标识。")
+    duplicate_status: Literal["unique", "duplicate", "suspected"] = Field(..., description="实时判重结果：unique未重复，duplicate已明确存在，suspected疑似已录入。")
+    reason: str = Field(..., description="判重依据说明，未命中时为空字符串。")
+    matched_summary: str = Field(..., description="命中的已入账交易摘要（时间、商户、金额），未命中时为空字符串。")
+
+class DuplicateCheckResult(BaseModel):
+    """共享模型 DuplicateCheckResult；HTTP请求与响应均遵守本定义。"""
+    model_config = ConfigDict(extra="forbid")
+
+    batch_id: str = Field(..., description="被预检的导入批次ID。")
+    version: int = Field(..., ge=1, description="当前批次版本号（只读预检，不自增版本）。")
+    file_match: Optional[DuplicateBatchMatch] = Field(default=None, description="若当前批次命中相同文件或高度相似历史截图则返回来源摘要，未命中时省略。")
+    rows: list[DuplicateRowMatch] = Field(..., description="与输入对应的逐行实时判重结果。")
 
 class ConfirmRow(BaseModel):
     """共享模型 ConfirmRow；HTTP请求与响应均遵守本定义。"""
@@ -371,6 +435,15 @@ class RulePatch(BaseModel):
     enabled: Optional[bool] = Field(default=None, description="个人规则是否启用，停用仅影响后续自动分类。")
     category: Optional[ResolvedCategory] = Field(default=None, description="明确的类别代码，不接受pending。")
 
+class RuleInput(BaseModel):
+    """共享模型 RuleInput；HTTP请求与响应均遵守本定义。"""
+    model_config = ConfigDict(extra="forbid")
+
+    source: Source = Field(..., description="账单所属支付平台，与采集方式分开。")
+    merchant: str = Field(..., min_length=1, description="商户名称，保存前按本项目规则做标准化归一化匹配。")
+    category: ResolvedCategory = Field(..., description="明确的类别代码，不接受pending。")
+    enabled: Optional[bool] = Field(default=None, description="个人规则是否启用，不传时默认启用；停用仅影响后续自动分类。")
+
 class BudgetInput(BaseModel):
     """共享模型 BudgetInput；HTTP请求与响应均遵守本定义。"""
     model_config = ConfigDict(extra="forbid")
@@ -448,8 +521,13 @@ _MODELS = (
     ParseResult,
     ClassificationResult,
     Transaction,
+    DuplicateBatchMatch,
     Progress,
     Batch,
+    DuplicateCheckRowInput,
+    CheckDuplicatesInput,
+    DuplicateRowMatch,
+    DuplicateCheckResult,
     ConfirmRow,
     ConfirmInput,
     ConfirmResult,
@@ -461,6 +539,7 @@ _MODELS = (
     ClassificationRule,
     RuleList,
     RulePatch,
+    RuleInput,
     BudgetInput,
     Budget,
     BudgetStatus,

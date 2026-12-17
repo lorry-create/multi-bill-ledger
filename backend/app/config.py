@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import socket
 import stat
 from dataclasses import dataclass
 from pathlib import Path
@@ -117,10 +118,27 @@ class Settings:
     batch_draft_ttl_hours: int
     import_worker_enabled: bool
     import_worker_poll_seconds: float
+    # 高可用与独立 Worker 配置（T07 H1/H2）
+    instance_id: str
+    worker_id: str
+    worker_lease_seconds: int
+    worker_heartbeat_seconds: float
     # 导出（T08/T09）：CSV 行数上限防止一次解密几十万条把内存打满；
     # PDF 字体路径留空表示按内置候选列表自动搜索（见 app/services/exporting.py）
     export_max_rows: int
     pdf_font_path: str
+    # 官方账单 JSON API 直连（Phase 2：支付宝开放平台 / Plaid Open Banking / Stripe REST）
+    alipay_openapi_app_id: str = ""
+    alipay_openapi_private_key: str = ""
+    alipay_openapi_gateway: str = "https://openapi-sandbox.dl.alipaydev.com/gateway.do"
+    plaid_client_id: str = ""
+    plaid_secret: str = ""
+    plaid_env: str = "sandbox"
+    stripe_secret_key: str = ""
+    stripe_api_base: str = "https://api.stripe.com"
+    fx_usd_to_cny: float = 7.20
+    # 单进程公网托管前端静态资源（SERVE_WEB_DIST=1 时由 FastAPI 托管 web/dist）
+    serve_web_dist: bool = False
 
     @property
     def is_production(self) -> bool:
@@ -133,7 +151,7 @@ class Settings:
 
 def _load_dotenv_if_local() -> None:
     """开发期自动加载 REPO_ROOT/.env 或 BACKEND_DIR/.env，不覆盖已显式设置的环境变量。"""
-    if (os.environ.get("APP_ENV") or "").strip().lower() == "test":
+    if (os.environ.get("APP_ENV") or "").strip().lower() in {"test", "portable"}:
         return
     for candidate in (BACKEND_DIR / ".env", REPO_ROOT / ".env"):
         if not candidate.is_file():
@@ -180,6 +198,9 @@ def load_settings() -> Settings:
 
     raw_origins = _env("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")
     cors_origins = tuple(item.strip() for item in raw_origins.split(",") if item.strip())
+    default_host = socket.gethostname() or f"pid-{os.getpid()}"
+    instance_id = _env("INSTANCE_ID", f"api-{default_host}")
+    worker_id = _env("WORKER_ID", f"worker-{default_host}-{os.getpid()}")
 
     return Settings(
         app_env=app_env,
@@ -192,9 +213,11 @@ def load_settings() -> Settings:
         login_lock_seconds=_env_int("LOGIN_LOCK_SECONDS", 60),
         allow_test_doubles=_env_bool("ALLOW_TEST_DOUBLES", False),
         cors_origins=cors_origins,
-        # 默认纯规则实现；D 的实现按 包.模块:类名 填入。故意不支持"自动降级"，
-        # 否则分类来源会撒谎（见 app/intelligence/factory.py 顶部说明）
-        intelligence_provider=_env("INTELLIGENCE_PROVIDER", "fallback-rules"),
+        # 默认使用离线 OCR + 规则分类；配置 DeepSeek Key 后才启用模型分类。
+        # 需要禁用 OCR 时仍可显式选择 fallback-rules。
+        intelligence_provider=_env(
+            "INTELLIGENCE_PROVIDER", "app.intelligence.deepseek:DeepSeekIntelligence"
+        ),
         deepseek_base_url=_env("DEEPSEEK_BASE_URL", "https://api.deepseek.com"),
         deepseek_api_key=_env("DEEPSEEK_API_KEY", ""),
         deepseek_model=_env("DEEPSEEK_MODEL", "deepseek-chat"),
@@ -207,9 +230,26 @@ def load_settings() -> Settings:
         batch_draft_ttl_hours=_env_int("BATCH_DRAFT_TTL_HOURS", 24),
         import_worker_enabled=_env_bool("IMPORT_WORKER_ENABLED", True),
         import_worker_poll_seconds=_env_float("IMPORT_WORKER_POLL_SECONDS", 0.5),
+        instance_id=instance_id,
+        worker_id=worker_id,
+        worker_lease_seconds=max(5, _env_int("WORKER_LEASE_SECONDS", 60)),
+        worker_heartbeat_seconds=max(1.0, _env_float("WORKER_HEARTBEAT_SECONDS", 15.0)),
         # 单次导出 5 万行封顶：个人账单一月几千行量级，这个上限只用来防异常调用
         export_max_rows=_env_int("EXPORT_MAX_ROWS", 50000),
         # 留空则由 exporting._find_cjk_font() 按候选列表找；容器里显式指到
         # /usr/share/fonts/truetype/wqy/wqy-zenhei.ttc（TrueType 轮廓，reportlab 能嵌入）
         pdf_font_path=_env("PDF_FONT_PATH", ""),
+        alipay_openapi_app_id=_env("ALIPAY_OPENAPI_APP_ID", ""),
+        alipay_openapi_private_key=_env("ALIPAY_OPENAPI_PRIVATE_KEY", ""),
+        alipay_openapi_gateway=_env(
+            "ALIPAY_OPENAPI_GATEWAY",
+            "https://openapi-sandbox.dl.alipaydev.com/gateway.do",
+        ),
+        plaid_client_id=_env("PLAID_CLIENT_ID", ""),
+        plaid_secret=_env("PLAID_SECRET", ""),
+        plaid_env=_env("PLAID_ENV", "sandbox").lower() or "sandbox",
+        stripe_secret_key=_env("STRIPE_SECRET_KEY", ""),
+        stripe_api_base=_env("STRIPE_API_BASE", "https://api.stripe.com"),
+        fx_usd_to_cny=max(0.01, _env_float("FX_USD_TO_CNY", 7.20)),
+        serve_web_dist=_env_bool("SERVE_WEB_DIST", False),
     )

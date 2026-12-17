@@ -1,0 +1,7 @@
+# 仅网页直采（不启用定时任务、自动监听、托盘或系统密钥环）。
+# Pillow、RapidOCR、pyzipper 等由 backend/requirements.txt 安装。
+httpx>=0.27,<0.29
+openpyxl>=3.1,<4
+playwright>=1.48,<2
+uiautomation>=2.0.20,<3; sys_platform == "win32"
+comtypes>=1.4.10,<2; sys_platform == "win32"

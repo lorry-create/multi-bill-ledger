@@ -30,6 +30,7 @@ from ..contracts import (
     Totals,
 )
 from ..crypto import CryptoError, decrypt_json
+from . import reconciliation as reconciliation_service
 
 
 def compute_totals(rows: list[dict]) -> Totals:
@@ -69,8 +70,12 @@ def build_monthly_report(db: Session, user_id: str, month: str, key: str) -> Mon
         )
     ).all()
 
+    excluded_ids = reconciliation_service.excluded_txn_ids_for_user(db, user_id)
+
     rows: list[dict] = []
     for record in stored:
+        if record.id in excluded_ids:
+            continue
         try:
             rows.append(decrypt_json(key, record.encrypted_payload))
         except CryptoError:

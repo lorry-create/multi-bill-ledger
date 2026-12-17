@@ -14,14 +14,18 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
 
-from fastapi import APIRouter, Depends, File, Form, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
+from fastapi.responses import JSONResponse, Response
 from sqlalchemy.orm import Session
 
 from ..contracts import (
     Batch,
+    CheckDuplicatesInput,
     ConfirmInput,
     ConfirmResult,
+    DuplicateCheckResult,
     Error,
     ErrorDetails,
     IngestionMethod,
@@ -33,7 +37,9 @@ from ..crypto import CryptoError, decrypt_bytes
 from ..deps import AuthContext, get_db, require_csrf, require_session
 from ..errors import ApiError
 from ..intelligence import build_intelligence
+from ..intelligence.bank_parser import decrypt_pdf_in_memory
 from ..http_utils import content_disposition
+from ..services import accounts as accounts_service
 from ..services import imports
 
 router = APIRouter(prefix="/api/imports", tags=["imports"])
@@ -44,6 +50,20 @@ _ERR = {"model": Error, "description": "统一错误结构"}
 _IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg")
 
 
+def _omit_optional_none(
+    model: Batch | DuplicateCheckResult,
+    key_name: str,
+    *,
+    status_code: int = 200,
+    headers: Mapping[str, str] | None = None,
+) -> JSONResponse:
+    """仅当根级可选字段为 None 时省略它，保留行内 occurred_at/total 等必填 null。"""
+    data = model.model_dump(mode="json")
+    if data.get(key_name) is None:
+        data.pop(key_name, None)
+    return JSONResponse(status_code=status_code, content=data, headers=dict(headers or {}))
+
+
 @router.post(
     "",
     status_code=202,
@@ -52,13 +72,14 @@ _IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg")
 )
 def create_import(
     request: Request,
-    response: Response,
     source: Source = Form(...),
     ingestion_method: IngestionMethod = Form(...),
     file: UploadFile = File(...),
+    account_id: str | None = Form(default=None),
+    file_password: str | None = Form(default=None),
     auth: AuthContext = Depends(require_csrf),
     db: Session = Depends(get_db),
-) -> Batch:
+) -> JSONResponse:
     """只创建批次并返回 202，绝不在请求内解析。
 
     解析放请求里会有两个坏结果：大文件把响应拖到超时（用户以为失败，其实成功了），
@@ -66,10 +87,26 @@ def create_import(
     """
     settings = request.app.state.settings
 
+    clean_account_id = (account_id or "").strip() or None
+    if clean_account_id is not None:
+        accounts_service.load_owned_account(db, auth.user.id, clean_account_id)
+
     # 先定类型再读内容：上限取决于类型（文件 10MiB / 图片 5MiB）
-    target = imports.resolve_target(ingestion_method, file.filename, settings)
+    target = imports.resolve_target(
+        ingestion_method, file.filename, settings, source=source
+    )
     data = imports.read_limited(file.file, target)
     imports.check_content(target, data)
+
+    # 微信/支付宝/银行加密 ZIP 在内存中一次性解压（绝不落库保存用户密码）
+    if target.media_type == "application/zip":
+        target, data = imports.unpack_zip_in_memory(
+            data, file_password, source=source, settings=settings
+        )
+
+    # 银行加密 PDF 仅在内存中一次性解密为明文 PDF 字节（再由 AES-GCM 加密落库），绝不保存用户密码
+    if target.media_type == "application/pdf":
+        data = decrypt_pdf_in_memory(data, file_password)
 
     batch = imports.create_batch(
         db,
@@ -79,12 +116,20 @@ def create_import(
         target=target,
         data=data,
         settings=settings,
+        account_id=clean_account_id,
     )
 
-    response.headers["Location"] = f"/api/imports/{batch.id}"
-    # 契约规定这个头；前端首轮轮询按它 1 秒后再来
-    response.headers["Retry-After"] = "1"
-    return imports.to_contract(batch, settings.data_encryption_key)
+    model = imports.to_contract(batch, settings.data_encryption_key, db=db)
+    return _omit_optional_none(
+        model,
+        "duplicate_match",
+        status_code=202,
+        headers={
+            "Location": f"/api/imports/{batch.id}",
+            # 契约规定这个头；前端首轮轮询按它 1 秒后再来
+            "Retry-After": "1",
+        },
+    )
 
 
 @router.get("/{id}", response_model=Batch, responses={401: _ERR, 404: _ERR})
@@ -93,9 +138,12 @@ def get_import(
     request: Request,
     auth: AuthContext = Depends(require_session),
     db: Session = Depends(get_db),
-) -> Batch:
+) -> JSONResponse:
     batch = imports.load_owned(db, auth.user.id, id)
-    return imports.to_contract(batch, request.app.state.settings.data_encryption_key)
+    model = imports.to_contract(
+        batch, request.app.state.settings.data_encryption_key, db=db
+    )
+    return _omit_optional_none(model, "duplicate_match")
 
 
 @router.get(
@@ -131,6 +179,10 @@ def get_import_original(
     batch = imports.load_owned(db, auth.user.id, id)
 
     if not batch.encrypted_original:
+        parent = imports.read_filename_meta(batch, settings.data_encryption_key)["_raw"].get("original_batch_id")
+        if isinstance(parent, str):
+            batch = imports.load_owned(db, auth.user.id, parent)
+    if not batch.encrypted_original:
         raise ApiError("RESOURCE_NOT_FOUND", 404, "资源不存在")
     try:
         data = decrypt_bytes(settings.data_encryption_key, batch.encrypted_original)
@@ -161,10 +213,9 @@ def retry_import(
     id: str,
     payload: RetryInput,
     request: Request,
-    response: Response,
     auth: AuthContext = Depends(require_csrf),
     db: Session = Depends(get_db),
-) -> Batch:
+) -> JSONResponse:
     """只重跑失败批次，且版本必须相符。
 
     已完成批次不允许重跑：确认入账是不可逆的，重跑只会产生一批"看起来新"的
@@ -183,9 +234,16 @@ def retry_import(
         )
 
     imports.reset_for_retry(db, batch)
-    response.headers["Location"] = f"/api/imports/{batch.id}"
-    response.headers["Retry-After"] = "1"
-    return imports.to_contract(batch, settings.data_encryption_key)
+    model = imports.to_contract(batch, settings.data_encryption_key, db=db)
+    return _omit_optional_none(
+        model,
+        "duplicate_match",
+        status_code=202,
+        headers={
+            "Location": f"/api/imports/{batch.id}",
+            "Retry-After": "1",
+        },
+    )
 
 
 @router.post(
@@ -216,14 +274,33 @@ def resolve_import_missing(
     request: Request,
     auth: AuthContext = Depends(require_csrf),
     db: Session = Depends(get_db),
-) -> Batch:
+) -> JSONResponse:
     settings = request.app.state.settings
     provider = getattr(request.app.state, "intelligence_provider", None)
     if provider is None:
         provider = build_intelligence(settings.intelligence_provider)
         request.app.state.intelligence_provider = provider
     batch = imports.load_owned(db, auth.user.id, id)
-    return imports.resolve_missing_batch(db, batch, payload, settings, provider)
+    model = imports.resolve_missing_batch(db, batch, payload, settings, provider)
+    return _omit_optional_none(model, "duplicate_match")
+
+
+@router.post(
+    "/{id}/check-duplicates",
+    response_model=DuplicateCheckResult,
+    responses={401: _ERR, 403: _ERR, 404: _ERR, 409: _ERR, 422: _ERR},
+)
+def check_import_duplicates(
+    id: str,
+    payload: CheckDuplicatesInput,
+    request: Request,
+    auth: AuthContext = Depends(require_csrf),
+    db: Session = Depends(get_db),
+) -> JSONResponse:
+    settings = request.app.state.settings
+    batch = imports.load_owned(db, auth.user.id, id)
+    result = imports.check_import_duplicates(db, batch, payload, settings)
+    return _omit_optional_none(result, "file_match")
 
 
 # ---------------------------------------------------------------- 内部工具

@@ -1,4 +1,9 @@
-import type { Category, FlowType, Source } from "./api/client.generated";
+import type {
+  Category,
+  ClassificationSource,
+  FlowType,
+  Source,
+} from "./api/client.generated";
 
 export const categories: Record<Category, string> = {
   dining: "餐饮",
@@ -12,6 +17,13 @@ export const categories: Record<Category, string> = {
   other: "其他",
   pending: "待确认",
 };
+export const classificationSources: Record<ClassificationSource, string> = {
+  user_rule: "个人规则",
+  general_rule: "通用规则",
+  deepseek: "DeepSeek 分类",
+  manual: "手动选择",
+  pending: "待选类别",
+};
 export const flows: Record<FlowType, string> = {
   income: "收入",
   expense: "支出",
@@ -22,11 +34,10 @@ export const flows: Record<FlowType, string> = {
 export const sources: Record<Source, string> = {
   alipay: "支付宝",
   wechat: "微信支付",
+  bank: "银行卡",
 };
-export const yuan = (fen: number) =>
-  new Intl.NumberFormat("zh-CN", { style: "currency", currency: "CNY" }).format(
-    fen / 100,
-  );
+const currencyFormatter = new Intl.NumberFormat("zh-CN", { style: "currency", currency: "CNY" });
+export const yuan = (fen: number) => currencyFormatter.format(fen / 100);
 export const dateTime = (date: string) =>
   new Intl.DateTimeFormat("zh-CN", {
     timeZone: "Asia/Shanghai",
@@ -55,6 +66,8 @@ export function download(blob: Blob, filename: string) {
   const a = document.createElement("a");
   a.href = url;
   a.download = filename;
+  document.body.append(a);
   a.click();
+  a.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }

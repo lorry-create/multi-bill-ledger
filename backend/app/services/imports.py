@@ -27,10 +27,10 @@ import hashlib
 import json
 import os
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import NamedTuple
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -39,9 +39,13 @@ from ..config import Settings
 from ..contracts import (
     Batch,
     BatchStatus,
+    CheckDuplicatesInput,
     ClassificationRule,
     ClassificationSource,
     ConfirmResult,
+    DuplicateBatchMatch,
+    DuplicateCheckResult,
+    DuplicateRowMatch,
     ErrorDetails,
     FieldError,
     FlowType,
@@ -54,7 +58,14 @@ from ..contracts import (
     TransactionDraft,
     TransactionInput,
 )
-from ..crypto import CryptoError, decrypt_bytes, decrypt_json, encrypt_bytes, encrypt_json
+from ..crypto import (
+    CryptoError,
+    decrypt_bytes,
+    decrypt_json,
+    encrypt_bytes,
+    encrypt_json,
+    file_digest,
+)
 from ..db import as_utc, utcnow
 from ..errors import ApiError
 from ..intelligence import resolve_missing_deterministic
@@ -68,6 +79,17 @@ from ..intelligence.base import (
     assert_one_result_per_row,
 )
 from .dedupe import flow_value, month_index, row_digest
+from .duplicate_detector import (
+    DAY_ZONE,
+    ISSUE_DUPLICATE_FILE,
+    ISSUE_SIMILAR_IMAGE,
+    DuplicateRowProbe,
+    compute_image_fingerprint,
+    evaluate_rows_duplicates,
+    find_matching_prior_batch,
+    read_filename_meta,
+    refresh_duplicate_match,
+)
 
 STATUS_UPLOADED = BatchStatus.uploaded.value
 STATUS_PROCESSING = BatchStatus.processing.value
@@ -80,11 +102,20 @@ BATCH_TIMEOUT = "BATCH_TIMEOUT"
 BATCH_INTERRUPTED = "BATCH_INTERRUPTED"
 BATCH_EXPIRED = "BATCH_EXPIRED"
 CRYPTO_FAILED = "CRYPTO_FAILED"
+BATCH_TOO_MANY_ROWS = "TOO_MANY_ROWS"
 
-# 只有这四种文件进得来（docs/11 createImport）
+# 契约 docs/02 与 ConfirmInput.rows 约定单文件最多 500 个候选行
+MAX_DRAFT_ROWS = 500
+
+# 只有这几类文件进得来：平台 CSV/XLSX/ZIP（含加密压缩包），银行卡额外支持 PDF 电子流水
 _FILE_TYPES = {
     ".csv": "text/csv",
     ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".zip": "application/zip",
+}
+_BANK_FILE_TYPES = {
+    **_FILE_TYPES,
+    ".pdf": "application/pdf",
 }
 _IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
 
@@ -133,7 +164,11 @@ def sanitize_filename(raw: str | None) -> str:
 
 
 def resolve_target(
-    method: IngestionMethod, filename: str | None, settings: Settings
+    method: IngestionMethod,
+    filename: str | None,
+    settings: Settings,
+    *,
+    source: Source | None = None,
 ) -> UploadTarget:
     """先定类型再读文件：读之前就要知道字节上限，否则 11MiB 会先被读进内存。"""
     name = sanitize_filename(filename)
@@ -147,11 +182,15 @@ def resolve_target(
             )
         return UploadTarget(name, media_type, settings.upload_max_image_bytes)
 
-    media_type = _FILE_TYPES.get(suffix)
+    allowed_types = _BANK_FILE_TYPES if source is Source.bank else _FILE_TYPES
+    media_type = allowed_types.get(suffix)
     if media_type is None:
-        raise ApiError(
-            "UNSUPPORTED_MEDIA_TYPE", 415, "只接受支付平台导出的 CSV 或 XLSX 文件"
+        msg = (
+            "银行卡账单接受 CSV、XLSX、ZIP 或 PDF 电子流水文件"
+            if source is Source.bank
+            else "只接受支付平台导出的 CSV、XLSX 或 ZIP 压缩包文件"
         )
+        raise ApiError("UNSUPPORTED_MEDIA_TYPE", 415, msg)
     return UploadTarget(name, media_type, settings.upload_max_file_bytes)
 
 
@@ -181,9 +220,11 @@ def check_content(target: UploadTarget, data: bytes) -> None:
         ok = data[:8] == b"\x89PNG\r\n\x1a\n"
     elif suffix in (".jpg", ".jpeg"):
         ok = data[:3] == b"\xff\xd8\xff"
-    elif suffix == ".xlsx":
-        # xlsx 是 zip 容器，魔数 PK\x03\x04
+    elif suffix in (".xlsx", ".zip"):
+        # xlsx / zip 均为 zip 容器，魔数 PK
         ok = data[:2] == b"PK"
+    elif suffix == ".pdf":
+        ok = data[:5] == b"%PDF-"
     else:  # csv
         ok = b"\x00" not in data[:8192] and _decodable(data)
     if not ok:
@@ -197,6 +238,107 @@ def check_content(target: UploadTarget, data: bytes) -> None:
 def _too_large(target: UploadTarget) -> ApiError:
     mib = max(1, target.max_bytes // (1024 * 1024))
     return ApiError("UPLOAD_TOO_LARGE", 413, f"文件超过 {mib}MiB")
+
+
+def _decode_zip_member_name(raw_name: str) -> str:
+    """修复 Windows 中文 ZIP 常见的 CP437 -> GBK/UTF-8 文件名乱码。"""
+    try:
+        return raw_name.encode("cp437").decode("gbk")
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        return raw_name
+
+
+def unpack_zip_in_memory(
+    data: bytes,
+    password: str | None,
+    *,
+    source: Source,
+    settings: Settings,
+) -> tuple[UploadTarget, bytes]:
+    """在内存中一次性解压微信/支付宝/银行账单 ZIP（支持加密压缩包），绝不保存用户密码。"""
+    import io
+    import zipfile
+    import zlib
+
+    allowed_inner = {".csv", ".xlsx", ".pdf"} if source is Source.bank else {".csv", ".xlsx"}
+    pwd_bytes = password.strip().encode("utf-8") if password and password.strip() else None
+
+    openers = [zipfile.ZipFile]
+    try:
+        import pyzipper  # noqa: PLC0415
+
+        openers = [pyzipper.AESZipFile, zipfile.ZipFile]
+    except ImportError:
+        pass
+
+    last_bad_pwd: Exception | None = None
+    for opener in openers:
+        try:
+            with opener(io.BytesIO(data), "r") as zf:
+                candidates = []
+                for info in zf.infolist():
+                    if info.is_dir():
+                        continue
+                    decoded = _decode_zip_member_name(info.filename).replace("\\", "/")
+                    if "__MACOSX/" in decoded or decoded.startswith("."):
+                        continue
+                    basename = decoded.rsplit("/", 1)[-1]
+                    suffix = os.path.splitext(basename)[1].lower()
+                    if suffix in allowed_inner:
+                        candidates.append((info, basename, suffix))
+
+                if not candidates:
+                    raise _unprocessable(
+                        "file",
+                        "ZIP_NO_BILL_FILE",
+                        "压缩包内未找到可识别的账单文件（CSV / XLSX）",
+                    )
+
+                # 优先选择体积最大的账单明细文件（避开支付宝汇总说明小文件）
+                candidates.sort(key=lambda item: item[0].file_size, reverse=True)
+                chosen_info, chosen_name, _suffix = candidates[0]
+
+                if chosen_info.file_size > settings.upload_max_file_bytes:
+                    raise _too_large(
+                        UploadTarget(chosen_name, "application/octet-stream", settings.upload_max_file_bytes)
+                    )
+
+                is_encrypted = bool(chosen_info.flag_bits & 0x1)
+                if is_encrypted and not pwd_bytes:
+                    raise _unprocessable(
+                        "file_password",
+                        "ZIP_PASSWORD_REQUIRED",
+                        "该账单压缩包已加密，请输入微信/支付宝提供的 6 位解压密码（仅内存中解密，不落库）",
+                    )
+
+                try:
+                    extracted = zf.read(chosen_info, pwd=pwd_bytes)
+                except (RuntimeError, zipfile.BadZipFile, zlib.error) as exc:
+                    last_bad_pwd = exc
+                    if is_encrypted:
+                        continue
+                    raise _unprocessable(
+                        "file", "ZIP_CORRUPTED", "账单压缩包已损坏或格式不受支持"
+                    ) from exc
+
+                inner_target = resolve_target(
+                    IngestionMethod.file, chosen_name, settings, source=source
+                )
+                check_content(inner_target, extracted)
+                return inner_target, extracted
+        except ApiError:
+            raise
+        except zipfile.BadZipFile as exc:
+            last_bad_pwd = exc
+            continue
+
+    if last_bad_pwd is not None:
+        raise _unprocessable(
+            "file_password",
+            "ZIP_PASSWORD_INVALID",
+            "压缩包解压密码不正确，请核对微信服务号或短信中的 6 位解压码后重试",
+        )
+    raise _unprocessable("file", "ZIP_CORRUPTED", "无法读取该 ZIP 压缩包")
 
 
 def read_limited(stream, target: UploadTarget) -> bytes:
@@ -221,6 +363,20 @@ def read_limited(stream, target: UploadTarget) -> bytes:
 # ---------------------------------------------------------------- 批次读写
 
 
+def _batch_duplicate_issue(match: DuplicateBatchMatch) -> Issue:
+    code = ISSUE_DUPLICATE_FILE if match.match_type == "exact_file" else ISSUE_SIMILAR_IMAGE
+    status_hint = (
+        f"已有 {match.created_count} 笔入账"
+        if match.status == BatchStatus.completed
+        else "历史批次正在等待确认或处理中"
+    )
+    if match.match_type == "exact_file":
+        msg = f"检测到此前已上传过完全相同的账单「{match.file_name}」（{status_hint}），请注意核对避免重复记账"
+    else:
+        msg = f"检测到与历史截图「{match.file_name}」画面高度相似（{status_hint}），请核对是否已录入过该账单"
+    return Issue(row_id=None, field=None, code=code, message=msg)
+
+
 def create_batch(
     db: Session,
     *,
@@ -230,12 +386,43 @@ def create_batch(
     target: UploadTarget,
     data: bytes,
     settings: Settings,
+    account_id: str | None = None,
+    commit: bool = True,
 ) -> models.ImportBatch:
     now = utcnow()
     key = settings.data_encryption_key
+    fdigest = file_digest(key, data)
+    visual_fp = (
+        compute_image_fingerprint(data)
+        if method is IngestionMethod.screenshot
+        else None
+    )
+    prior_match = find_matching_prior_batch(
+        db,
+        user_id=user_id,
+        method=method,
+        fdigest=fdigest,
+        visual_fp=visual_fp,
+        key=key,
+    )
+    meta_payload: dict[str, object] = {
+        "name": target.file_name,
+        "media_type": target.media_type,
+        "file_digest": fdigest,
+        "visual_fp": visual_fp,
+        "duplicate_match": (
+            prior_match.model_dump(mode="json") if prior_match is not None else None
+        ),
+    }
+    initial_issues = (
+        [_batch_duplicate_issue(prior_match).model_dump(mode="json")]
+        if prior_match is not None
+        else None
+    )
     batch = models.ImportBatch(
         id=str(uuid.uuid4()),
         user_id=user_id,
+        account_id=account_id,
         source=source.value,
         ingestion_method=method.value,
         status=STATUS_UPLOADED,
@@ -245,24 +432,23 @@ def create_batch(
         created_at=now,
         updated_at=now,
         expires_at=now + timedelta(hours=settings.batch_draft_ttl_hours),
-        encrypted_filename=encrypt_json(
-            key, {"name": target.file_name, "media_type": target.media_type}
-        ),
+        encrypted_filename=encrypt_json(key, meta_payload),
         encrypted_original=encrypt_bytes(key, data),
+        encrypted_issues=(
+            encrypt_json(key, initial_issues) if initial_issues is not None else None
+        ),
     )
     db.add(batch)
-    db.commit()
+    if commit:
+        db.commit()
     return batch
 
 
 def file_meta(batch: models.ImportBatch, key: str) -> dict[str, str]:
-    try:
-        payload = decrypt_json(key, batch.encrypted_filename or "")
-    except CryptoError:
-        payload = {}
+    meta = read_filename_meta(batch, key)
     return {
-        "name": str(payload.get("name") or "未知文件"),
-        "media_type": str(payload.get("media_type") or "application/octet-stream"),
+        "name": str(meta["name"]),
+        "media_type": str(meta["media_type"]),
     }
 
 
@@ -348,9 +534,34 @@ def load_rules(db: Session, user_id: str, source: str, key: str) -> list[Classif
     return items
 
 
-def to_contract(batch: models.ImportBatch, key: str) -> Batch:
+def _extract_duplicate_match(
+    meta: dict[str, object], key: str, db: Session | None = None
+) -> DuplicateBatchMatch | None:
+    raw = meta.get("duplicate_match")
+    if not isinstance(raw, dict):
+        return None
+    try:
+        parsed = DuplicateBatchMatch.model_validate(raw)
+    except Exception:
+        return None
+    if db is not None:
+        return refresh_duplicate_match(db, parsed, key)
+    return parsed
+
+
+def to_contract(
+    batch: models.ImportBatch, key: str, db: Session | None = None
+) -> Batch:
     rows, issues = load_drafts(batch, key)
-    meta = file_meta(batch, key)
+    meta = read_filename_meta(batch, key)
+    dup_match = _extract_duplicate_match(meta, key, db=db)
+    filtered_issues = [
+        issue
+        for issue in issues
+        if issue.code not in {ISSUE_DUPLICATE_FILE, ISSUE_SIMILAR_IMAGE}
+    ]
+    if dup_match is not None:
+        filtered_issues = [_batch_duplicate_issue(dup_match), *filtered_issues]
     return Batch(
         id=batch.id,
         version=batch.version,
@@ -358,14 +569,16 @@ def to_contract(batch: models.ImportBatch, key: str) -> Batch:
         ingestion_method=IngestionMethod(batch.ingestion_method),
         status=BatchStatus(batch.status),
         rows=rows,
-        issues=issues,
+        issues=filtered_issues,
         progress=Progress(
             current=batch.progress_current,
             total=batch.progress_total or None,
         ),
-        file_name=meta["name"],
+        file_name=str(meta["name"]),
         created_at=as_utc(batch.created_at),
         updated_at=as_utc(batch.updated_at),
+        duplicate_match=dup_match,
+        account_id=batch.account_id,
     )
 
 
@@ -393,20 +606,51 @@ def mark_failed(
     key: str,
     *,
     commit: bool = True,
-) -> None:
-    """给批次一个终态。任何失败路径都必须走这里，否则批次会永远停在 processing。"""
+    expected_claim_version: int | None = None,
+) -> bool:
+    """给批次一个终态。支持按 claim_version 校验防止旧 Worker 覆盖新持有者。"""
     now = utcnow()
+    encrypted_issues = encrypt_json(
+        key,
+        {"issues": [Issue(row_id=None, field=None, code=code, message=message).model_dump(mode="json")]},
+    )
+    if expected_claim_version is not None:
+        updated = db.execute(
+            update(models.ImportBatch)
+            .where(
+                models.ImportBatch.id == batch.id,
+                models.ImportBatch.claim_version == expected_claim_version,
+                models.ImportBatch.status == STATUS_PROCESSING,
+            )
+            .values(
+                status=STATUS_FAILED,
+                version=models.ImportBatch.version + 1,
+                updated_at=now,
+                encrypted_rows=None,
+                progress_current=0,
+                encrypted_issues=encrypted_issues,
+                lease_owner=None,
+                lease_expires_at=None,
+            )
+        ).rowcount
+        if commit:
+            db.commit()
+        if updated != 1:
+            return False
+        db.refresh(batch)
+        return True
+
     batch.status = STATUS_FAILED
     batch.version += 1
     batch.updated_at = now
     batch.encrypted_rows = None
     batch.progress_current = 0
-    batch.encrypted_issues = encrypt_json(
-        key,
-        {"issues": [Issue(row_id=None, field=None, code=code, message=message).model_dump(mode="json")]},
-    )
+    batch.encrypted_issues = encrypted_issues
+    batch.lease_owner = None
+    batch.lease_expires_at = None
     if commit:
         db.commit()
+    return True
 
 
 # ---------------------------------------------------------------- 处理管线
@@ -434,45 +678,74 @@ def mark_duplicates(
     key: str,
     issues: list[Issue],
 ) -> list[TransactionDraft]:
-    """拿每行的摘要去比对已入账交易，撞上的标 duplicate。
+    """拿每行的精确与容错摘要去比对已入账交易，分别标 duplicate 或 suspected。
 
-    没有这一步，用户重传同一份文件会看到一屏"可入账"的草稿，点确认才被
-    静默跳过——那种体验比直接标出来差得多。
+    没有这一步，用户重传同一份文件或另一张等价截图会看到一屏"可入账"的草稿，
+    点确认才被静默跳过或误重复入账。
     """
-    marked: list[TransactionDraft] = []
-    for draft in drafts:
-        if draft.occurred_at is None or draft.amount_fen is None:
-            marked.append(draft)
-            continue
-        digest = row_digest(
-            key,
-            source=source,
-            flow_type=draft.flow_type or FlowType.expense,
+    probes = [
+        DuplicateRowProbe(
+            row_id=draft.row_id,
             source_transaction_id=draft.source_transaction_id,
             occurred_at=draft.occurred_at,
             amount_fen=draft.amount_fen,
+            flow_type=draft.flow_type or FlowType.expense,
             merchant=draft.merchant,
             description=draft.description,
         )
-        hit = db.scalar(
-            select(models.Transaction.id).where(
-                models.Transaction.user_id == user_id,
-                models.Transaction.dedupe_digest == digest,
-            )
+        for draft in drafts
+        if draft.occurred_at is not None and draft.amount_fen is not None
+    ]
+    evals = (
+        evaluate_rows_duplicates(
+            db, user_id=user_id, source=source, rows=probes, key=key
         )
-        if hit is None:
+        if probes
+        else {}
+    )
+    marked: list[TransactionDraft] = []
+    for draft in drafts:
+        ev = evals.get(draft.row_id)
+        if ev is None or ev.duplicate_status == "unique":
             marked.append(draft)
             continue
+        if ev.duplicate_status == "duplicate":
+            msg = (
+                f"该交易此前已入账，确认时会自动跳过（命中：{ev.matched_summary}）"
+                if ev.matched_summary
+                else "该交易此前已入账，确认时会自动跳过"
+            )
+            issue = Issue(
+                row_id=draft.row_id,
+                field="source_transaction_id",
+                code=ISSUE_DUPLICATE_EXISTING,
+                message=msg,
+            )
+            marked.append(
+                draft.model_copy(
+                    update={
+                        "duplicate_status": "duplicate",
+                        "issues": list(draft.issues) + [issue],
+                    }
+                )
+            )
+            issues.append(issue)
+            continue
+
+        # suspected 容错命中：若原本是 intra-batch suspected，同样补挂已入账参考摘要
         issue = Issue(
             row_id=draft.row_id,
-            field="source_transaction_id",
-            code=ISSUE_DUPLICATE_EXISTING,
-            message="该交易此前已入账，确认时会自动跳过",
+            field="occurred_at",
+            code=ISSUE_DUPLICATE_SUSPECTED,
+            message=ev.reason,
+        )
+        next_status = (
+            "duplicate" if draft.duplicate_status == "duplicate" else "suspected"
         )
         marked.append(
             draft.model_copy(
                 update={
-                    "duplicate_status": "duplicate",
+                    "duplicate_status": next_status,
                     "issues": list(draft.issues) + [issue],
                 }
             )
@@ -481,27 +754,120 @@ def mark_duplicates(
     return marked
 
 
+def _review_parts(
+    db: Session, batch: models.ImportBatch, drafts: list[TransactionDraft], issues: list[Issue],
+) -> tuple[models.SyncRun | None, list[tuple[list[TransactionDraft], list[Issue]]]]:
+    """仅支付宝桌面同步可分批。普通上传和每次确认仍受 500 行限制。"""
+    if len(drafts) <= MAX_DRAFT_ROWS:
+        return None, [(drafts, issues)]
+    if batch.source != Source.alipay.value or batch.ingestion_method != IngestionMethod.file.value:
+        return None, []
+    run = db.scalar(select(models.SyncRun).where(
+        models.SyncRun.user_id == batch.user_id,
+        models.SyncRun.import_batch_id == batch.id,
+        models.SyncRun.source == batch.source,
+        models.SyncRun.trigger_type == "manual",
+        models.SyncRun.token_id.is_not(None),
+        models.SyncRun.idempotency_key.is_not(None),
+    ))
+    if run is None:
+        return None, []
+    # 解析器已在整份文件上标记重复交易。按原顺序切分，保留稳定行号与逐行提示。
+    by_row: dict[str | None, list[Issue]] = {}
+    for issue in issues:
+        by_row.setdefault(issue.row_id, []).append(issue)
+    parts = []
+    count = (len(drafts) + MAX_DRAFT_ROWS - 1) // MAX_DRAFT_ROWS
+    for start in range(0, len(drafts), MAX_DRAFT_ROWS):
+        rows = drafts[start:start + MAX_DRAFT_ROWS]
+        notices = [Issue(
+            code="BATCH_SPLIT", field=None, row_id=None,
+            message=f"支付宝账单共 {len(drafts)} 笔，分为 {count} 批。当前为第 {len(parts) + 1} 批，共 {len(rows)} 笔。",
+        )]
+        if not start:
+            notices.extend(by_row.get(None, []))
+        for row_id in dict.fromkeys(row.row_id for row in rows):
+            notices.extend(by_row.get(row_id, []))
+        parts.append((rows, notices))
+    return run, parts
+
+
+def _save_review_parts(
+    db: Session, batch: models.ImportBatch, run: models.SyncRun,
+    parts: list[tuple[int, str]], key: str, now: datetime,
+) -> None:
+    """在原批次的租约校验成功后，同一事务内写入其余待核对批次和同步历史。"""
+    run.auto_confirm = False
+    run.status = "needs_review"
+    run.fetched_count = run.needs_review_count = parts[0][0]
+    run.finished_at = now
+    run.encrypted_detail = None
+    meta = read_filename_meta(batch, key)
+    # 原件只保存一份。子批次查看原件时需再次核验原批次的归属。
+    child_meta = encrypt_json(key, {
+        "name": meta["name"], "media_type": meta["media_type"],
+        "duplicate_match": meta.get("duplicate_match"), "original_batch_id": batch.id,
+    })
+    for size, encrypted in parts[1:]:
+        child = models.ImportBatch(
+            id=str(uuid.uuid4()), user_id=batch.user_id, account_id=batch.account_id,
+            source=batch.source, ingestion_method=batch.ingestion_method,
+            status=STATUS_PENDING_REVIEW, progress_current=size, progress_total=size,
+            created_at=now, updated_at=now, started_at=batch.started_at, expires_at=batch.expires_at,
+            encrypted_filename=child_meta, encrypted_rows=encrypted,
+        )
+        db.add(child)
+        db.flush()
+        db.add(models.SyncRun(
+            id=str(uuid.uuid4()), user_id=batch.user_id, token_id=run.token_id,
+            source=batch.source, trigger_type=run.trigger_type, target_month=run.target_month,
+            status="needs_review", auto_confirm=False, import_batch_id=child.id,
+            # A null key denotes a replay and suppresses the confirmed count in sync history.
+            idempotency_key=f"split:{child.id}",
+            fetched_count=size, needs_review_count=size,
+            created_at=now, started_at=run.started_at, finished_at=now,
+        ))
+
+
 def process_batch(
     db: Session,
     batch: models.ImportBatch,
     provider: IntelligenceProvider,
     settings: Settings,
-) -> None:
-    """uploaded/processing 批次的完整处理。worker 认领后调用，内部负责提交。"""
+    *,
+    expected_claim_version: int | None = None,
+) -> bool:
+    """uploaded/processing 批次的完整处理。worker 认领后调用，内部负责提交。
+
+    返回 True 表示本 Worker 成功写回终态；返回 False 表示期间租约已易主（claim_version 变化），
+    旧持有者已主动放弃写回，避免覆盖新 Worker 的草稿。
+    """
     key = settings.data_encryption_key
-    deadline_at = as_utc(batch.created_at) + timedelta(
+    deadline_at = as_utc(batch.started_at or batch.created_at) + timedelta(
         seconds=settings.batch_deadline_seconds
     )
     if utcnow() > deadline_at:
-        mark_failed(db, batch, BATCH_TIMEOUT, "批次处理超时，请点击重试", key)
-        return
+        return mark_failed(
+            db,
+            batch,
+            BATCH_TIMEOUT,
+            "批次处理超时，请点击重试",
+            key,
+            expected_claim_version=expected_claim_version,
+        )
 
     try:
         data = decrypt_bytes(key, batch.encrypted_original or "")
     except CryptoError:
         # 密钥换过或密文损坏。绝不回传内容细节，只说"解不开"
-        mark_failed(db, batch, CRYPTO_FAILED, "服务端无法解开该批次的原文件，请重新上传", key)
-        return
+        return mark_failed(
+            db,
+            batch,
+            CRYPTO_FAILED,
+            "服务端无法解开该批次的原文件，请重新上传",
+            key,
+            expected_claim_version=expected_claim_version,
+        )
 
     meta = file_meta(batch, key)
     try:
@@ -511,12 +877,74 @@ def process_batch(
             parsed = provider.parse_bill_file(data, meta["name"], batch.source)
     except IntelligenceFailure as exc:
         # 整体不可解析才失败；单行坏由 Issue 表达，不能让一条坏行拖垮整份账单
-        mark_failed(db, batch, exc.code, exc.message, key)
-        return
+        return mark_failed(
+            db,
+            batch,
+            exc.code,
+            exc.message,
+            key,
+            expected_claim_version=expected_claim_version,
+        )
 
     issues: list[Issue] = list(parsed.issues)
     drafts: list[TransactionDraft] = list(parsed.rows)
 
+    split_run, parts = _review_parts(db, batch, drafts, issues)
+    if not parts:
+        return mark_failed(
+            db,
+            batch,
+            BATCH_TOO_MANY_ROWS,
+            f"单次最多导入 {MAX_DRAFT_ROWS} 笔交易（当前解析出 {len(drafts)} 笔），请拆分日期范围后重新上传",
+            key,
+            expected_claim_version=expected_claim_version,
+        )
+
+    prepared = []
+    for rows, notices in parts:
+        encrypted = _prepare_review(db, batch, provider, settings, rows, notices)
+        prepared.append((len(rows), encrypted))
+        if utcnow() > deadline_at:
+            return mark_failed(
+                db, batch, BATCH_TIMEOUT, "批次处理超时，请点击重试", key,
+                expected_claim_version=expected_claim_version,
+            )
+    size, encrypted_rows = prepared[0]
+    now = utcnow()
+    values = dict(
+        encrypted_rows=encrypted_rows, encrypted_issues=None, status=STATUS_PENDING_REVIEW,
+        progress_current=size, progress_total=size, updated_at=now,
+        lease_owner=None, lease_expires_at=None,
+    )
+    if expected_claim_version is not None:
+        updated = db.execute(
+            update(models.ImportBatch)
+            .where(
+                models.ImportBatch.id == batch.id,
+                models.ImportBatch.claim_version == expected_claim_version,
+                models.ImportBatch.status == STATUS_PROCESSING,
+            )
+            .values(**values, version=models.ImportBatch.version + 1)
+        ).rowcount
+        if updated != 1:
+            db.rollback()
+            return False
+    else:
+        for field, value in values.items():
+            setattr(batch, field, value)
+        batch.version += 1
+    if split_run is not None:
+        _save_review_parts(db, batch, split_run, prepared, key, now)
+    db.commit()
+    db.refresh(batch)
+    return True
+
+
+def _prepare_review(
+    db: Session, batch: models.ImportBatch, provider: IntelligenceProvider, settings: Settings,
+    drafts: list[TransactionDraft], issues: list[Issue],
+) -> str:
+    key = settings.data_encryption_key
     if drafts:
         rules = load_rules(db, batch.user_id, batch.source, key)
         try:
@@ -558,24 +986,13 @@ def process_batch(
             )
         )
 
-    if utcnow() > deadline_at:
-        mark_failed(db, batch, BATCH_TIMEOUT, "批次处理超时，请点击重试", key)
-        return
-
-    batch.encrypted_rows = encrypt_json(
+    return encrypt_json(
         key,
         {
             "rows": [draft.model_dump(mode="json") for draft in drafts],
             "issues": [issue.model_dump(mode="json") for issue in issues],
         },
     )
-    batch.encrypted_issues = None
-    batch.status = STATUS_PENDING_REVIEW
-    batch.progress_current = len(drafts)
-    batch.progress_total = len(drafts)
-    batch.version += 1
-    batch.updated_at = utcnow()
-    db.commit()
 
 
 # ---------------------------------------------------------------- 确认入账
@@ -654,7 +1071,14 @@ def confirm_batch(
     by_row = {draft.row_id: draft for draft in drafts}
 
     # 4) 逐行重校验。任何一行不合法就整体 422，绝不部分入账
-    errors = _validate_rows(payload, by_row)
+    errors = _validate_rows(
+        payload,
+        by_row,
+        db=db,
+        user_id=batch.user_id,
+        source=batch.source,
+        key=key,
+    )
     if errors:
         raise ApiError(
             "VALIDATION_ERROR",
@@ -694,6 +1118,8 @@ def confirm_batch(
         draft = by_row.get(item.row_id)
         stored = txn.model_dump(mode="json")
         stored["ingestion_method"] = batch.ingestion_method
+        if draft is not None and draft.time_precision is not None:
+            stored["time_precision"] = draft.time_precision
         if draft is None:
             stored["classification_source"] = ClassificationSource.pending.value
             stored["classification_reason"] = ""
@@ -708,6 +1134,7 @@ def confirm_batch(
             id=str(uuid.uuid4()),
             user_id=batch.user_id,
             import_batch_id=batch.id,
+            account_id=batch.account_id,
             version=1,
             month_index=month_index(txn.occurred_at),
             source=batch.source,
@@ -743,6 +1170,9 @@ def confirm_batch(
     batch.confirmation_request_id = payload.request_id
     batch.request_body_digest = digest
     batch.encrypted_confirm_result = encrypt_json(key, result.model_dump(mode="json"))
+    from .sync import record_browser_confirmation
+
+    record_browser_confirmation(db, batch, result)
     db.commit()
     return result
 
@@ -763,8 +1193,39 @@ def _replay_result(batch: models.ImportBatch, key: str) -> ConfirmResult:
     return ConfirmResult.model_validate(payload)
 
 
-def _validate_rows(payload, drafts: dict[str, TransactionDraft]) -> list[FieldError]:
+def _validate_rows(
+    payload,
+    drafts: dict[str, TransactionDraft],
+    *,
+    db: Session | None = None,
+    user_id: str | None = None,
+    source: str | None = None,
+    key: str | None = None,
+) -> list[FieldError]:
     errors: list[FieldError] = []
+    tolerant_evals = {}
+    if db is not None and user_id is not None and source is not None and key is not None:
+        probes = [
+            DuplicateRowProbe(
+                row_id=item.row_id,
+                source_transaction_id=item.transaction.source_transaction_id,
+                occurred_at=item.transaction.occurred_at,
+                amount_fen=item.transaction.amount_fen,
+                flow_type=item.transaction.flow_type,
+                merchant=item.transaction.merchant,
+                description=item.transaction.description,
+            )
+            for item in payload.rows
+            if item.row_id in drafts
+            and item.transaction.occurred_at.tzinfo is not None
+            and (item.transaction.merchant or "").strip()
+            and not item.allow_suspected_duplicate
+        ]
+        if probes:
+            tolerant_evals = evaluate_rows_duplicates(
+                db, user_id=user_id, source=source, rows=probes, key=key
+            )
+
     for index, item in enumerate(payload.rows):
         prefix = f"rows[{index}]"
         draft = drafts.get(item.row_id)
@@ -798,6 +1259,7 @@ def _validate_rows(payload, drafts: dict[str, TransactionDraft]) -> list[FieldEr
                     message="商户不能为空",
                 )
             )
+        tol = tolerant_evals.get(item.row_id)
         if draft.duplicate_status == "suspected" and not item.allow_suspected_duplicate:
             # 疑似重复必须用户显式选择。静默跳过会让用户以为记上了，静默入账
             # 则会凭空多一笔，两种都比"让用户点一下"差
@@ -807,6 +1269,19 @@ def _validate_rows(payload, drafts: dict[str, TransactionDraft]) -> list[FieldEr
                     row_id=item.row_id,
                     code="SUSPECTED_DUPLICATE_NOT_ALLOWED",
                     message="该行疑似重复，请确认是否仍作为新交易入账",
+                )
+            )
+        elif (
+            tol is not None
+            and tol.duplicate_status == "suspected"
+            and not item.allow_suspected_duplicate
+        ):
+            errors.append(
+                FieldError(
+                    field=f"{prefix}.allow_suspected_duplicate",
+                    row_id=item.row_id,
+                    code="SUSPECTED_DUPLICATE_NOT_ALLOWED",
+                    message=tol.reason,
                 )
             )
     return errors
@@ -951,7 +1426,130 @@ def resolve_missing_batch(
     batch.version += 1
     batch.updated_at = utcnow()
     db.commit()
-    return to_contract(batch, key)
+    return to_contract(batch, key, db=db)
+
+
+def check_import_duplicates(
+    db: Session,
+    batch: models.ImportBatch,
+    payload: CheckDuplicatesInput,
+    settings: Settings,
+) -> DuplicateCheckResult:
+    """只读实时判重预检：对用户编辑中的草稿执行完整精确 + 容错判重，不改变批次版本。"""
+    if batch.status != STATUS_PENDING_REVIEW:
+        raise ApiError(
+            "BATCH_STATE_CONFLICT",
+            409,
+            "只有待确认的批次可以执行实时判重",
+            details=ErrorDetails(current_version=batch.version),
+        )
+    if is_expired(batch):
+        raise ApiError(
+            "BATCH_STATE_CONFLICT",
+            409,
+            "批次草稿已过期，请重新上传该账单",
+            details=ErrorDetails(current_version=batch.version),
+        )
+    if payload.expected_version != batch.version:
+        raise ApiError(
+            "VERSION_CONFLICT",
+            409,
+            "批次已被修改，请刷新后重试",
+            details=ErrorDetails(current_version=batch.version),
+        )
+
+    key = settings.data_encryption_key
+    drafts, _issues = load_drafts(batch, key)
+    by_row = {draft.row_id: draft for draft in drafts}
+
+    unknown_errors: list[FieldError] = []
+    probes: list[DuplicateRowProbe] = []
+    for index, item in enumerate(payload.rows):
+        if item.row_id not in by_row:
+            unknown_errors.append(
+                FieldError(
+                    field=f"rows[{index}].row_id",
+                    row_id=item.row_id,
+                    code="UNKNOWN_ROW",
+                    message="该行不属于当前批次，请刷新后重试",
+                )
+            )
+            continue
+        occ = item.occurred_at
+        if occ is not None and occ.tzinfo is None:
+            occ = occ.replace(tzinfo=DAY_ZONE)
+        probes.append(
+            DuplicateRowProbe(
+                row_id=item.row_id,
+                source_transaction_id=item.source_transaction_id,
+                occurred_at=occ,
+                amount_fen=item.amount_fen,
+                flow_type=item.flow_type,
+                merchant=item.merchant,
+                description=item.description,
+            )
+        )
+
+    if unknown_errors:
+        raise ApiError(
+            "VALIDATION_ERROR",
+            422,
+            "请修正无效的草稿行后重试",
+            details=ErrorDetails(fields=unknown_errors),
+        )
+
+    evals = evaluate_rows_duplicates(
+        db,
+        user_id=batch.user_id,
+        source=batch.source,
+        rows=probes,
+        key=key,
+    )
+
+    out_rows: list[DuplicateRowMatch] = []
+    for item in payload.rows:
+        ev = evals.get(item.row_id)
+        draft = by_row[item.row_id]
+        if ev is not None and ev.duplicate_status != "unique":
+            out_rows.append(
+                DuplicateRowMatch(
+                    row_id=item.row_id,
+                    duplicate_status=ev.duplicate_status,  # type: ignore[arg-type]
+                    reason=ev.reason,
+                    matched_summary=ev.matched_summary,
+                )
+            )
+        elif draft.duplicate_status == "suspected":
+            intra_msg = next(
+                (i.message for i in draft.issues if i.code == ISSUE_DUPLICATE_SUSPECTED),
+                "该行疑似同批次重复，请确认是否仍作为新交易入账",
+            )
+            out_rows.append(
+                DuplicateRowMatch(
+                    row_id=item.row_id,
+                    duplicate_status="suspected",
+                    reason=intra_msg,
+                    matched_summary="",
+                )
+            )
+        else:
+            out_rows.append(
+                DuplicateRowMatch(
+                    row_id=item.row_id,
+                    duplicate_status="unique",
+                    reason="",
+                    matched_summary="",
+                )
+            )
+
+    meta = read_filename_meta(batch, key)
+    file_match = _extract_duplicate_match(meta, key, db=db)
+    return DuplicateCheckResult(
+        batch_id=batch.id,
+        version=batch.version,
+        file_match=file_match,
+        rows=out_rows,
+    )
 
 
 def ensure_pending_state(batch: models.ImportBatch) -> None:
@@ -997,6 +1595,7 @@ __all__ = [
     "STATUS_UPLOADED",
     "UploadTarget",
     "check_content",
+    "check_import_duplicates",
     "confirm_batch",
     "create_batch",
     "ensure_pending_state",

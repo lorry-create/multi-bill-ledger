@@ -17,7 +17,7 @@ import argparse
 import hashlib
 import sys
 
-from sqlalchemy import inspect, select
+from sqlalchemy import inspect, select, text
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.schema import CreateIndex, CreateTable
 
@@ -25,15 +25,54 @@ from . import models  # noqa: F401  导入以注册全部表
 from .config import load_settings
 from .db import Base, build_engine, build_session_factory, session_scope
 
-VERSION = "001"
-NAME = "init"
+VERSION = "010"
+NAME = "official_api_bill_connections"
+
+
+def _ensure_incremental_columns(engine) -> None:  # noqa: ANN001
+    """为已存在的旧库平滑补齐新增可选列，避免保留历史数据时被迫 --drop。"""
+    inspector = inspect(engine)
+    tables = set(inspector.get_table_names())
+    alters: list[str] = []
+    if "sync_tokens" in tables:
+        cols = {col["name"] for col in inspector.get_columns("sync_tokens")}
+        if "expires_at" not in cols:
+            alters.append("ALTER TABLE sync_tokens ADD COLUMN expires_at TIMESTAMP")
+    if "import_batches" in tables:
+        cols = {col["name"] for col in inspector.get_columns("import_batches")}
+        if "account_id" not in cols:
+            alters.append("ALTER TABLE import_batches ADD COLUMN account_id VARCHAR(36)")
+        if "lease_owner" not in cols:
+            alters.append("ALTER TABLE import_batches ADD COLUMN lease_owner VARCHAR(64)")
+        if "lease_expires_at" not in cols:
+            alters.append("ALTER TABLE import_batches ADD COLUMN lease_expires_at TIMESTAMP")
+        if "heartbeat_at" not in cols:
+            alters.append("ALTER TABLE import_batches ADD COLUMN heartbeat_at TIMESTAMP")
+        if "claim_version" not in cols:
+            alters.append(
+                "ALTER TABLE import_batches ADD COLUMN claim_version INTEGER NOT NULL DEFAULT 0"
+            )
+    if "transactions" in tables:
+        cols = {col["name"] for col in inspector.get_columns("transactions")}
+        if "account_id" not in cols:
+            alters.append("ALTER TABLE transactions ADD COLUMN account_id VARCHAR(36)")
+    if "sync_runs" in tables:
+        cols = {col["name"] for col in inspector.get_columns("sync_runs")}
+        if "auto_confirm" not in cols:
+            alters.append(
+                "ALTER TABLE sync_runs ADD COLUMN auto_confirm BOOLEAN NOT NULL DEFAULT 1"
+            )
+    if alters:
+        with engine.begin() as conn:
+            for stmt in alters:
+                conn.execute(text(stmt))
 
 
 def ddl_statements(dialect) -> list[str]:  # noqa: ANN001
     statements: list[str] = []
     for table in Base.metadata.sorted_tables:
         statements.append(str(CreateTable(table).compile(dialect=dialect)).strip())
-        for index in sorted(table.indexes, key=lambda item: item.name or ""):
+        for index in sorted(table.indexes, key=lambda  item: item.name or ""):
             statements.append(str(CreateIndex(index).compile(dialect=dialect)).strip())
     return statements
 
@@ -100,6 +139,7 @@ def main(argv: list[str] | None = None) -> int:
         print("[OK] 已删除全部表")
 
     Base.metadata.create_all(engine)
+    _ensure_incremental_columns(engine)
 
     # checksum 用当前库的方言计算：不同方言的 DDL 文本不同，跨方言比较无意义
     current_dialect = engine.dialect

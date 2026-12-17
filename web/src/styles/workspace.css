@@ -1,0 +1,563 @@
+::selection { background: #cee5ff; color: #122f55; }
+:where(input, textarea) { caret-color: #1c62c5; }
+:where(.horizontal-shell, .folio-login) :where(input, textarea)::placeholder { color: #5e738c; opacity: 1; }
+
+/* Blue light follows the collection flow; working text stays on stable surfaces. */
+.horizontal-shell {
+  position: relative;
+  isolation: isolate;
+}
+.horizontal-shell > .main {
+  position: relative;
+  z-index: auto;
+}
+.workspace-atmosphere {
+  position: fixed;
+  inset: 78px 0 auto;
+  height: min(48vh, 440px);
+  overflow: hidden;
+  pointer-events: none;
+  z-index: -1;
+  mask-image: linear-gradient(#000 20%, transparent);
+}
+.workspace-atmosphere::before {
+  content: "";
+  position: absolute;
+  inset: -6%;
+  background:
+    radial-gradient(ellipse at 25% 30%, #b9d8ff70, transparent 55%),
+    radial-gradient(ellipse at 75% 45%, #dfedff90, transparent 52%);
+  animation: workspace-light 16s ease-in-out infinite alternate;
+  animation-play-state: paused;
+}
+.workspace-atmosphere[data-flow-visible]::before {
+  animation-play-state: running;
+}
+.workspace-atmosphere .particle-field {
+  opacity: 0.65;
+}
+.horizontal-shell .workspace-header {
+  background: #fbfdffeb;
+  backdrop-filter: saturate(135%) blur(18px);
+  box-shadow: 0 4px 22px #244d7905;
+}
+.horizontal-shell .primary-btn {
+  background-image: linear-gradient(125deg, #3473c5, #326fca 52%, #285fae);
+  border-color: #2f68b9;
+  box-shadow:
+    0 5px 12px #24599e18,
+    inset 0 1px 0 #ffffff30;
+}
+.horizontal-shell .primary-btn:hover:not(:disabled) {
+  box-shadow:
+    0 7px 18px #24599e25,
+    inset 0 1px 0 #ffffff40;
+}
+.horizontal-shell :is(.sync-center, .account-page, .reconcile-page, .rule-index) {
+  width: 100%;
+  max-width: none;
+  margin-inline: auto;
+}
+.horizontal-shell :is(.page-head, .ledger-heading, .statement-title) h1 {
+  font-size: clamp(28px, 2.8vw, 38px);
+  color: #193d68;
+  line-height: 1.25;
+  margin: 0;
+  letter-spacing: -.035em;
+}
+.horizontal-shell :is(.page-head, .ledger-heading) p {
+  color: #526e8b;
+  line-height: 1.7;
+  font-size: 14px;
+  max-width: 70ch;
+  margin-top: 8px;
+}
+.horizontal-shell :is(button, a, summary, input, select):focus-visible {
+  outline: 2px solid #3777c9;
+  outline-offset: 3px;
+}
+
+/* Light moves behind the controls, clipped to each material surface. */
+.horizontal-shell :is(.connector-card, .account-card) {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  padding: 25px;
+  border: 1px solid #cddff2;
+  border-radius: 22px;
+  background: #fbfdff;
+  box-shadow:
+    0 8px 24px #254c7910,
+    inset 0 1px 0 #fff;
+  transition:
+    border-color 0.22s ease,
+    box-shadow 0.22s ease;
+}
+.horizontal-shell :is(.connector-card, .account-card)::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: -8%;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse at 25% 25%, #d6e8ffb0, transparent 48%),
+    radial-gradient(ellipse at 80% 65%, #edf5ff, transparent 50%);
+  animation: surface-light 12s ease-in-out infinite alternate;
+  animation-play-state: paused;
+}
+.horizontal-shell
+  :is(.connector-card, .account-card)[data-flow-visible]::before {
+  animation-play-state: running;
+}
+.horizontal-shell :is(.connector-card, .account-card).disabled::before {
+  animation-play-state: paused;
+  opacity: 0.3;
+}
+.horizontal-shell :is(.connector-card, .account-card):hover {
+  border-color: #96b9e5;
+  box-shadow:
+    0 12px 30px #254c7918,
+    inset 0 1px 0 #fff;
+}
+.horizontal-shell .connector-title {
+  align-items: flex-start;
+}
+.horizontal-shell .connector-title > .platform-logo {
+  width: 46px !important;
+  height: 46px !important;
+  border: 1px solid #ffffffc0;
+  box-shadow: 0 4px 10px #244e7c0d;
+}
+.horizontal-shell .connector-title small {
+  max-width: 30ch;
+  line-height: 1.7;
+  color: #536f8d;
+}
+.horizontal-shell .connector-meta {
+  background: #ffffffb8;
+  border-color: #d7e5f4;
+  border-radius: 14px;
+  padding: 16px;
+}
+.horizontal-shell .connector-controls {
+  gap: 14px;
+}
+.horizontal-shell .connector-controls input {
+  background: #fff;
+  border-color: #c9daef;
+  min-height: 44px;
+}
+.horizontal-shell .connector-switches {
+  gap: 15px;
+  padding-top: 17px;
+}
+.horizontal-shell .toggle-row small {
+  line-height: 1.65;
+  margin-top: 3px;
+  color: #55708d;
+}
+.horizontal-shell .status-chip.online,
+.horizontal-shell .agent-pill.online {
+  background: #e8f2ff;
+  border-color: #b8d4f5;
+  color: #285e9d;
+}
+.horizontal-shell .history-section {
+  border-top-color: #ccdef1;
+  padding-top: 25px;
+}
+.horizontal-shell .run-row {
+  border-bottom-color: #dce7f4;
+  padding-block: 19px;
+  transition: background-color 0.18s ease;
+}
+.horizontal-shell .run-row:hover {
+  background: #eaf3ff70;
+}
+
+/* The empty account illustration uses no invented account or balance. */
+.horizontal-shell .account-empty {
+  padding: 35px 24px 45px;
+  border: 1px solid #d3e2f2;
+  border-radius: 24px;
+  background: #ffffffb8;
+}
+.account-empty-art {
+  position: relative;
+  width: 240px;
+  height: 155px;
+  margin: 5px auto 15px;
+}
+.account-preview-back,
+.account-preview-front {
+  position: absolute;
+  display: block;
+  width: 190px;
+  height: 117px;
+  border-radius: 17px;
+}
+.account-preview-back {
+  left: 39px;
+  top: 4px;
+  transform: rotate(8deg);
+  border: 1px solid #c1d8f4;
+  background: linear-gradient(130deg, #e0edff, #b9d1ef);
+}
+.account-preview-front {
+  left: 11px;
+  top: 26px;
+  padding: 18px;
+  overflow: hidden;
+  color: #e9f4ff;
+  transform: rotate(-5deg);
+  background: linear-gradient(125deg, #518fdd, #2f68b8 60%, #244e8e);
+  box-shadow:
+    0 14px 22px #28599128,
+    inset 0 1px 0 #ffffff70;
+}
+.account-preview-front::after {
+  content: "";
+  position: absolute;
+  inset: -60%;
+  background: linear-gradient(
+    110deg,
+    transparent 43%,
+    #ffffff24 50%,
+    transparent 57%
+  );
+  animation: card-reflection 7s ease-in-out infinite;
+  animation-play-state: paused;
+}
+.account-empty-art[data-flow-visible] .account-preview-front::after {
+  animation-play-state: running;
+}
+.preview-card-chip {
+  position: absolute;
+  right: 20px;
+  top: 22px;
+  width: 27px;
+  height: 22px;
+  border-radius: 5px;
+  border: 1px solid #e4f0ffb0;
+  background: linear-gradient(135deg, #bcd6f3, #eff7ff90);
+}
+.preview-card-lines {
+  display: flex;
+  gap: 8px;
+  margin-top: 28px;
+}
+.preview-card-lines i {
+  width: 27px;
+  height: 4px;
+  border-radius: 4px;
+  background: #ffffff80;
+}
+.horizontal-shell .account-empty > strong {
+  font-size: 19px;
+  color: #23486f;
+}
+.horizontal-shell .account-empty > span {
+  max-width: 54ch;
+  line-height: 1.8;
+  color: #536e8b;
+}
+.horizontal-shell .empty-actions {
+  margin-top: 14px;
+}
+.horizontal-shell .card-tail-row {
+  position: relative;
+  overflow: hidden;
+  padding: 23px 19px;
+  min-height: 112px;
+  color: white;
+  background: radial-gradient(ellipse at 82% -36%, #6dcaff 0%, transparent 55%),
+    linear-gradient(115deg, #123e90, #2566cb 65%, #12489d);
+  border: 1px solid #ffffff90;
+  border-radius: 16px;
+  box-shadow: inset 0 1px 0 #ffffff50;
+}
+.horizontal-shell .card-tail-row::before {
+  content: "";
+  pointer-events: none;
+  position: absolute;
+  inset: -80% -20%;
+  background: radial-gradient(ellipse at 25% 25%, #ffffff20, transparent 60%);
+  animation: surface-light 10s ease-in-out infinite alternate;
+  animation-play-state: paused;
+}
+.horizontal-shell .account-card[data-flow-visible] .card-tail-row::before {
+  animation-play-state: running;
+}
+.horizontal-shell .card-mask {
+  color: #fff;
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+.horizontal-shell .card-state-tag {
+  color: #ecf5ff;
+  background: #ffffff20;
+  border: 1px solid #ffffff35;
+}
+.horizontal-shell .card-state-tag.active {
+  color: #fff;
+  background: #0c398bc9;
+}
+
+/* Matching retains two distinct records and makes their relationship visible. */
+.horizontal-shell .reconcile-head {
+  display: flex;
+  align-items: center;
+  margin-bottom: 0;
+}
+.horizontal-shell .reconcile-tabs {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0;
+  padding: 4px;
+  background: #e7effa;
+  border: 1px solid #d7e3f2;
+  border-radius: 14px;
+}
+.horizontal-shell .reconcile-tabs::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  top: 4px;
+  bottom: 4px;
+  left: 4px;
+  width: calc((100% - 8px) / 4);
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 2px 6px #2b527c14;
+  transform: translateX(calc(var(--tab-index, 0) * 100%));
+  transition: transform 0.25s var(--ease-arrive);
+}
+.horizontal-shell .reconcile-tabs button {
+  min-height: 42px;
+  justify-content: center;
+  padding-inline: 12px;
+  background: transparent;
+  color: #536d89;
+  font-size: 13px;
+}
+.horizontal-shell .reconcile-tabs button.active {
+  background: transparent;
+  color: #275fa9;
+  box-shadow: none;
+}
+.horizontal-shell .reconcile-toolbar {
+  gap: 16px;
+}
+.horizontal-shell .reconcile-card {
+  border-radius: 21px;
+  border-color: #d0e0f2;
+  background: #ffffffed;
+  padding: 23px;
+  box-shadow: 0 6px 20px #234f7c0a;
+}
+.horizontal-shell .txn-box {
+  padding: 19px;
+  border-radius: 15px;
+  background: linear-gradient(135deg, #f5faff, #fff);
+  border-color: #d5e3f3;
+}
+.horizontal-shell .reason-panel {
+  border-radius: 13px;
+  border-color: #d8e5f3;
+  background: #f4f8fe;
+}
+.horizontal-shell .empty-card {
+  background: #ffffffbd;
+  border-color: #d3e2f2;
+  border-radius: 24px;
+  padding-block: 38px;
+}
+.horizontal-shell .empty-card p {
+  max-width: 65ch;
+  line-height: 1.8;
+  color: #536e8b;
+}
+.reconcile-empty-art {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 3px 0 13px;
+}
+.source-sheet {
+  width: 74px;
+  height: 94px;
+  padding: 13px 12px;
+  border: 1px solid #c5daf2;
+  border-radius: 13px;
+  background: linear-gradient(145deg, #fff, #ecf4ff);
+  box-shadow: 0 8px 14px #2d599014;
+  transform: rotate(-7deg);
+}
+.source-sheet:last-child {
+  transform: rotate(7deg);
+}
+.source-sheet > i {
+  display: block;
+  height: 3px;
+  border-radius: 3px;
+  background: #c8dbf0;
+  margin-top: 8px;
+}
+.source-sheet > i:last-child {
+  width: 65%;
+}
+.match-path {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 62px;
+  height: 46px;
+  color: #326fca;
+}
+.match-path i {
+  position: absolute;
+  bottom: 0;
+  width: 3px;
+  height: 3px;
+  background: #68a3e9;
+  border-radius: 50%;
+  animation: match-stream 2.6s linear infinite;
+  animation-play-state: paused;
+}
+.match-path i:nth-of-type(2) {
+  animation-delay: -0.86s;
+}
+.match-path i:nth-of-type(3) {
+  animation-delay: -1.72s;
+}
+.reconcile-empty-art[data-flow-visible] .match-path i {
+  animation-play-state: running;
+}
+.horizontal-shell .pair-connector {
+  position: relative;
+  color: #4e85c4;
+}
+.horizontal-shell .pair-connector::after {
+  content: "";
+  position: absolute;
+  top: calc(50% + 18px);
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: #6dacef;
+  animation: pair-stream 2.4s linear infinite;
+  animation-play-state: paused;
+}
+.horizontal-shell .reconcile-card[data-flow-visible] .pair-connector::after {
+  animation-play-state: running;
+}
+
+@keyframes workspace-light {
+  from {
+    transform: translate3d(-5%, -2%, 0);
+  }
+  to {
+    transform: translate3d(6%, 5%, 0);
+  }
+}
+@keyframes surface-light {
+  from {
+    transform: translate3d(-5%, -3%, 0);
+  }
+  to {
+    transform: translate3d(9%, 6%, 0);
+  }
+}
+@keyframes card-reflection {
+  0%,
+  20% {
+    transform: translateX(-30%);
+    opacity: 0;
+  }
+  35%,
+  55% {
+    opacity: 1;
+  }
+  75%,
+  100% {
+    transform: translateX(30%);
+    opacity: 0;
+  }
+}
+@keyframes match-stream {
+  from {
+    transform: translateX(-26px);
+    opacity: 0.15;
+  }
+  50% {
+    opacity: 0.9;
+  }
+  to {
+    transform: translateX(26px);
+    opacity: 0.15;
+  }
+}
+@keyframes pair-stream {
+  from {
+    transform: translateX(-12px);
+    opacity: 0.15;
+  }
+  50% {
+    opacity: 0.9;
+  }
+  to {
+    transform: translateX(12px);
+    opacity: 0.15;
+  }
+}
+.document-hidden .workspace-atmosphere::before,
+.document-hidden :is(.connector-card, .account-card)::before,
+.document-hidden .card-tail-row::before,
+.document-hidden .account-preview-front::after,
+.document-hidden .pair-connector::after {
+  animation-play-state: paused !important;
+}
+@media (max-width: 600px) {
+  .workspace-atmosphere {
+    top: 68px;
+    height: 300px;
+  }
+  .horizontal-shell :is(.connector-card, .account-card, .reconcile-card) {
+    padding: 19px;
+    border-radius: 19px;
+  }
+  .horizontal-shell .reconcile-tabs {
+    width: 100%;
+  }
+  .horizontal-shell .reconcile-tabs button {
+    gap: 5px;
+    padding-inline: 5px;
+    font-size: 12px;
+  }
+  .horizontal-shell .card-tail-row {
+    gap: 10px;
+    padding-inline: 15px;
+  }
+  .horizontal-shell .card-mask {
+    font-size: 13px;
+    letter-spacing: 0.025em;
+  }
+  .horizontal-shell .account-empty {
+    padding-inline: 20px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .workspace-atmosphere::before,
+  .horizontal-shell :is(.connector-card, .account-card)::before,
+  .horizontal-shell .card-tail-row::before,
+  .account-preview-front::after,
+  .match-path i,
+  .horizontal-shell .pair-connector::after {
+    animation: none !important;
+  }
+  .horizontal-shell .reconcile-tabs::before {
+    transition: none;
+  }
+}

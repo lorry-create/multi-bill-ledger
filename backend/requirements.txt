@@ -14,6 +14,15 @@ openpyxl>=3.1,<4
 reportlab>=4.0,<5
 # 仅 PostgreSQL 部署需要；本地 SQLite 开发不加载该驱动
 psycopg[binary]>=3.2,<4
+
+# 文件批次去重依赖 numpy；Windows 通常不提供 IANA 时区数据库。
+numpy>=2.1,<3
+tzdata>=2024.1
 # 离线截图 OCR（T06）与图像处理
 Pillow>=10,<13
 rapidocr-onnxruntime>=1.2,<2
+# 银行卡加密 PDF 流水内存解密与表格解析（T03）
+pypdf>=4,<7
+pdfplumber>=0.11,<1
+# 微信/支付宝 AES 加密账单 ZIP 内存解压
+pyzipper>=0.3.6,<1

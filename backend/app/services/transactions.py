@@ -40,7 +40,8 @@ from ..contracts import (
 from ..crypto import CryptoError, decrypt_json, encrypt_json
 from ..db import utcnow
 from ..errors import ApiError
-from ..intelligence.normalize import normalize_merchant
+from . import reconciliation as reconciliation_service
+from . import rules as rule_service
 from .dedupe import day_key, flow_value, month_index
 
 logger = logging.getLogger("app.services.transactions")
@@ -97,6 +98,7 @@ def to_contract(
     payload: dict,
     *,
     ingestion_method: str,
+    reconciliation_info: dict | None = None,
 ) -> Transaction:
     """库行 + 解密载荷 → 契约 Transaction。
 
@@ -104,6 +106,7 @@ def to_contract(
     真缺了就说明这条记录坏了，应当跳过而不是造一个时间出来。
     """
     source_raw = payload.get("classification_source") or ClassificationSource.pending.value
+    rec_info = reconciliation_info or {}
     return Transaction.model_validate(
         {
             "source_transaction_id": payload.get("source_transaction_id"),
@@ -125,6 +128,14 @@ def to_contract(
             "classification_reason": payload.get("classification_reason")
             or (_MISSING_SOURCE_REASON if source_raw == ClassificationSource.pending.value else ""),
             "status": STATUS_CONFIRMED,
+            "account_id": record.account_id,
+            "time_precision": payload.get("time_precision"),
+            "reconciliation_status": rec_info.get("status_code"),
+            "reconciliation_relation_type": rec_info.get("relation_type"),
+            "reconciliation_link_id": rec_info.get("link_id"),
+            "excluded_from_stats": rec_info.get("excluded_from_stats")
+            if rec_info
+            else None,
         }
     )
 
@@ -136,6 +147,7 @@ def _decoded_rows(
     *,
     category: object,
     source: object,
+    account_id: str | None = None,
     flow_type: object,
 ) -> list[tuple[models.Transaction, dict]]:
     """取本人已确认交易并解密。索引列能在 SQL 过滤，日期与排序只能在内存做。"""
@@ -147,6 +159,8 @@ def _decoded_rows(
         stmt = stmt.where(models.Transaction.category == str(getattr(category, "value", category)))
     if source is not None:
         stmt = stmt.where(models.Transaction.source == str(getattr(source, "value", source)))
+    if account_id is not None and account_id.strip():
+        stmt = stmt.where(models.Transaction.account_id == account_id.strip())
     if flow_type is not None:
         stmt = stmt.where(
             models.Transaction.flow_type == str(getattr(flow_type, "value", flow_type))
@@ -176,7 +190,9 @@ def filtered_rows(
     date_to: date | None = None,
     category: object = None,
     source: object = None,
+    account_id: str | None = None,
     flow_type: object = None,
+    exclude_reconciled: bool = False,
 ) -> list[tuple[models.Transaction, dict, datetime]]:
     """筛选 + 解密 + 倒序。**列表页与 CSV 导出共用这一份实现。**
 
@@ -188,13 +204,26 @@ def filtered_rows(
         raise _unprocessable("date_from", "DATE_RANGE_REVERSED", "date_from 不能晚于 date_to")
 
     decoded = _decoded_rows(
-        db, user_id, key, category=category, source=source, flow_type=flow_type
+        db,
+        user_id,
+        key,
+        category=category,
+        source=source,
+        account_id=account_id,
+        flow_type=flow_type,
+    )
+    excluded_ids = (
+        reconciliation_service.excluded_txn_ids_for_user(db, user_id)
+        if exclude_reconciled
+        else set()
     )
 
     lower = date_from.isoformat() if date_from else None
     upper = date_to.isoformat() if date_to else None
     kept: list[tuple[models.Transaction, dict, datetime]] = []
     for record, payload in decoded:
+        if excluded_ids and record.id in excluded_ids:
+            continue
         occurred = _parse_occurred_at(payload.get("occurred_at"))
         assert occurred is not None  # _decoded_rows 已保证
         local_day = day_key(occurred)
@@ -218,7 +247,9 @@ def list_transactions(
     date_to: date | None = None,
     category: object = None,
     source: object = None,
+    account_id: str | None = None,
     flow_type: object = None,
+    exclude_reconciled: bool = False,
     page: int = 1,
     page_size: int = 50,
 ) -> TransactionPage:
@@ -231,7 +262,9 @@ def list_transactions(
         date_to=date_to,
         category=category,
         source=source,
+        account_id=account_id,
         flow_type=flow_type,
+        exclude_reconciled=exclude_reconciled,
     )
 
     total = len(kept)
@@ -239,12 +272,14 @@ def list_transactions(
     window = kept[start : start + page_size]
 
     methods = _batch_methods(db, {r.import_batch_id for r, _, _ in window if r.import_batch_id})
+    rec_index = reconciliation_service.confirmed_reconciliation_index(db, user_id)
     items = [
         to_contract(
             record,
             payload,
             ingestion_method=payload.get("ingestion_method")
             or methods.get(record.import_batch_id or "", "file"),
+            reconciliation_info=rec_index.get(record.id),
         )
         for record, payload, _ in window
     ]
@@ -285,58 +320,17 @@ def _upsert_rule(
     merchant: str,
     category: str,
 ) -> str | None:
-    """按（本人 + 平台 + 标准化商户）建立或更新个人规则，返回规则 ID。
-
-    规则表没有明文商户列（匹配条件本身是敏感信息，见 docs/13），所以只能
-    先取本人该平台的全部规则再解密比对。个人规则通常几十条，可以接受。
-    """
-    normalized = normalize_merchant(merchant)
-    if not normalized:
-        return None
-
-    existing: models.ClassificationRule | None = None
-    for rule in db.scalars(
-        select(models.ClassificationRule).where(
-            models.ClassificationRule.user_id == user_id,
-            models.ClassificationRule.source == source,
-        )
-    ).all():
-        try:
-            rule_payload = decrypt_json(key, rule.encrypted_payload)
-        except CryptoError:
-            continue
-        if rule_payload.get("merchant_normalized") == normalized:
-            existing = rule
-            break
-
-    if existing is not None:
-        existing.encrypted_payload = encrypt_json(
-            key,
-            {
-                "merchant_normalized": normalized,
-                "category": category,
-                # 停用的规则被用户重新"记住"时应当重新生效
-                "enabled": True,
-            },
-        )
-        existing.enabled = True
-        existing.version += 1
-        existing.updated_at = utcnow()
-        return existing.id
-
-    rule = models.ClassificationRule(
-        id=str(uuid.uuid4()),
+    """按（本人 + 平台 + 标准化商户）建立或更新个人规则，返回规则 ID。"""
+    record = rule_service.upsert_rule(
+        db,
+        key,
         user_id=user_id,
         source=source,
-        version=1,
+        merchant=merchant,
+        category=category,
         enabled=True,
-        encrypted_payload=encrypt_json(
-            key,
-            {"merchant_normalized": normalized, "category": category, "enabled": True},
-        ),
     )
-    db.add(rule)
-    return rule.id
+    return record.id if record is not None else None
 
 
 def patch_transaction(
@@ -423,10 +417,12 @@ def patch_transaction(
     if not before and rule_id is None:
         # 提交内容与原值完全相同，也没有要新建的规则：不动版本。
         # 改了又改回原值不该让前端手里的 expected_version 失效。
+        rec_idx = reconciliation_service.confirmed_reconciliation_index(db, user_id)
         return to_contract(
             record,
             payload,
             ingestion_method=payload.get("ingestion_method") or "file",
+            reconciliation_info=rec_idx.get(record.id),
         )
 
     db.add(
@@ -448,11 +444,13 @@ def patch_transaction(
     )
     db.commit()
     db.refresh(record)
+    rec_idx = reconciliation_service.confirmed_reconciliation_index(db, user_id)
 
     return to_contract(
         record,
         merged,
         ingestion_method=merged.get("ingestion_method") or "file",
+        reconciliation_info=rec_idx.get(record.id),
     )
 
 

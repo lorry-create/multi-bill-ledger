@@ -26,14 +26,16 @@
 | API08 | `POST /api/imports/{id}/retry` | `retryImport` | 导入失败页：点击重试 | T02/T07 |
 | API09 | `POST /api/imports/{id}/confirm` | `confirmImport` | 导入确认页：点击确认入账 | T02/T03/T07 |
 | API10 | `POST /api/imports/{id}/resolve-missing` | `resolveImportMissing` | 导入确认页：通过弹窗补充缺失年份或自然语言说明 | T02/T05/T07 |
-| API11 | `GET /api/transactions` | `listTransactions` | 账单页：列表初始化和筛选翻页 | T02/T03 |
-| API12 | `PATCH /api/transactions/{id}` | `patchTransaction` | 账单编辑弹窗：保存修改或记住分类 | T05/T07 |
-| API13 | `GET /api/classification-rules` | `listRules` | 个人规则页：读取本人规则 | T05/T07 |
-| API14 | `PATCH /api/classification-rules/{id}` | `patchRule` | 个人规则页：修改类别或停用 | T05/T07 |
-| API15 | `GET /api/reports/monthly` | `getMonthlyReport` | 月报页：选月份、修改后刷新 | T08/T09 |
-| API16 | `PUT /api/budgets` | `putBudget` | 预算弹窗：保存分类月预算 | T08/T09 |
-| API17 | `GET /api/exports/transactions.csv` | `exportTransactions` | 账单页：导出当前筛选结果 | T08/T09 |
-| API18 | `GET /api/exports/monthly.pdf` | `exportMonthlyPdf` | 月报页：导出当前月报 | T08/T09 |
+| API11 | `POST /api/imports/{id}/check-duplicates` | `checkImportDuplicates` | 导入确认页：编辑草稿后实时预检或点击确认入账前二次判重 | T02/T03 |
+| API12 | `GET /api/transactions` | `listTransactions` | 账单页：列表初始化和筛选翻页 | T02/T03 |
+| API13 | `PATCH /api/transactions/{id}` | `patchTransaction` | 账单编辑弹窗：保存修改或记住分类 | T05/T07 |
+| API14 | `GET /api/classification-rules` | `listRules` | 个人规则页：读取本人规则 | T05/T07 |
+| API15 | `POST /api/classification-rules` | `createRule` | 个人规则页：新增或更新规则 | T05/T07 |
+| API16 | `PATCH /api/classification-rules/{id}` | `patchRule` | 个人规则页：修改类别或停用 | T05/T07 |
+| API17 | `GET /api/reports/monthly` | `getMonthlyReport` | 月报页：选月份、修改后刷新 | T08/T09 |
+| API18 | `PUT /api/budgets` | `putBudget` | 预算弹窗：保存分类月预算 | T08/T09 |
+| API19 | `GET /api/exports/transactions.csv` | `exportTransactions` | 账单页：导出当前筛选结果 | T08/T09 |
+| API20 | `GET /api/exports/monthly.pdf` | `exportMonthlyPdf` | 月报页：导出当前月报 | T08/T09 |
 
 ## API01 必要依赖健康检查
 
@@ -287,6 +289,8 @@ multipart上传source、ingestion_method、file，返回202和批次。请求仅
 | `source` | `Source` | 是 | 见共享模型定义。 |
 | `ingestion_method` | `IngestionMethod` | 是 | 见共享模型定义。 |
 | `file` | `string` | 是 | format=binary。见共享模型定义。 |
+| `account_id` | `string` | 否 | 可选：归属银行账户 ID（仅银行卡账单关联账户时传入）。 |
+| `file_password` | `string` | 否 | 可选：加密 PDF 银行流水打开密码，仅在服务端内存解密，不落库。 |
 
 ### 请求示例
 
@@ -598,6 +602,7 @@ Retry-After: 2
 | 403 | CSRF_INVALID | 刷新会话/CSRF或提示拒绝，不自动重放修改。 |
 | 404 | RESOURCE_NOT_FOUND | 提示资源不可用，不泄露别的用户资源。 |
 | 409 | VERSION_CONFLICT, BATCH_STATE_CONFLICT | 按error.code区分版本、幂等或状态冲突；重新读取后由用户确认。 |
+| 422 | VALIDATION_ERROR | 映射details.fields至对应字段，修正后提交。 |
 
 错误示例：HTTP 409
 
@@ -607,6 +612,27 @@ Retry-After: 2
     "code": "BATCH_STATE_CONFLICT",
     "message": "只有失败批次能够重试",
     "details": {}
+  }
+}
+```
+
+错误示例：HTTP 422
+
+```json
+{
+  "error": {
+    "code": "VALIDATION_ERROR",
+    "message": "请求内容不合法",
+    "details": {
+      "fields": [
+        {
+          "field": "expected_version",
+          "row_id": null,
+          "code": "missing",
+          "message": "Field required"
+        }
+      ]
+    }
   }
 }
 ```
@@ -853,7 +879,105 @@ Content-Type: application/json
 | 422 | VALIDATION_ERROR | 映射details.fields至对应字段，修正后提交。 |
 | 503 | SERVICE_UNAVAILABLE | 保留用户输入并提示稍后手动重试。 |
 
-## API11 筛选并分页读取本人已确认交易
+## API11 对用户编辑中的草稿行执行只读实时判重预检
+
+`POST /api/imports/{id}/check-duplicates`
+
+仅pending_review且未过期、版本相符的批次可用。按用户当前在确认页编辑后的交易字段执行只读判重（精确指纹 + 跨形式容错匹配），不修改批次版本号或草稿持久化内容，供确认入账前向用户弹窗预警。
+
+前端导出函数：`checkImportDuplicates`。后端负责人H；智能处理由D模块提供，前端负责人F。对应任务：T02/T03。
+
+认证：本人会话Cookie。写请求必须CSRF。
+
+### 路径和查询参数
+
+| 参数 | 位置 | 类型 | 必填 | 含义 |
+| --- | --- | --- | --- | --- |
+| `id` | path | `string` | 是 | 从列表或创建结果取得的资源ID。 |
+
+### 请求体
+
+媒体类型：`application/json`。
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `expected_version` | `integer` | 是 | minimum=1。提交预检前最后读取的批次版本，冲突返回409。 |
+| `rows` | `array[DuplicateCheckRowInput]` | 是 | minItems=1。待实时判重的草稿行列表。 |
+
+### 请求示例
+
+```http
+POST /api/imports/batch_demo_01/check-duplicates HTTP/1.1
+Host: 127.0.0.1:8000
+Cookie: bill_session=<浏览器自动携带的会话>
+X-CSRF-Token: synthetic-csrf-token
+Content-Type: application/json
+```
+
+JSON请求正文：
+
+```json
+{
+  "expected_version": 2,
+  "rows": [
+    {
+      "row_id": "row_demo_01",
+      "source_transaction_id": "SYN-HTTP-001",
+      "occurred_at": "2026-11-08T12:00:00+08:00",
+      "amount_fen": 2300,
+      "flow_type": "expense",
+      "merchant": "示例餐馆",
+      "description": "合成午餐账单"
+    }
+  ]
+}
+```
+
+### 成功响应
+
+HTTP状态：`200`。
+
+```http
+X-Contract-Version: 0.2.0
+Content-Type: application/json
+```
+
+```json
+{
+  "batch_id": "batch_demo_01",
+  "version": 2,
+  "file_match": {
+    "batch_id": "batch_prev_01",
+    "file_name": "wechat_nov.png",
+    "created_at": "2026-11-08T10:00:00+08:00",
+    "status": "completed",
+    "created_count": 2,
+    "match_type": "exact_file"
+  },
+  "rows": [
+    {
+      "row_id": "row_demo_01",
+      "duplicate_status": "duplicate",
+      "reason": "与已入账记录精确匹配（同平台同日期同金额同交易单号）",
+      "matched_summary": "2026-11-08 12:00 示例餐馆 ¥23.00"
+    }
+  ]
+}
+```
+
+响应模型：`DuplicateCheckResult`。逐字段见文末共享模型。
+
+### 失败和前端处理
+
+| HTTP | 错误代码或含义 | 前端动作 |
+| --- | --- | --- |
+| 401 | AUTH_REQUIRED | 回登录或展示登录失败，不循环重试。 |
+| 403 | CSRF_INVALID | 刷新会话/CSRF或提示拒绝，不自动重放修改。 |
+| 404 | RESOURCE_NOT_FOUND | 提示资源不可用，不泄露别的用户资源。 |
+| 409 | VERSION_CONFLICT, BATCH_STATE_CONFLICT | 按error.code区分版本、幂等或状态冲突；重新读取后由用户确认。 |
+| 422 | VALIDATION_ERROR | 映射details.fields至对应字段，修正后提交。 |
+
+## API12 筛选并分页读取本人已确认交易
 
 `GET /api/transactions`
 
@@ -871,9 +995,11 @@ Content-Type: application/json
 | `date_to` | query | `string` | 否 | 包含该上海自然日，服务端按下一日零点开区间计算。 |
 | `category` | query | `Category` | 否 | 可选类别代码。 |
 | `source` | query | `Source` | 否 | 可选平台代码。 |
+| `account_id` | query | `string` | 否 | 可选：按个人银行账户 ID 筛选。 |
 | `flow_type` | query | `FlowType` | 否 | 可选资金事件性质。 |
 | `page` | query | `integer` | 否 | 默认1。 |
 | `page_size` | query | `integer` | 否 | 默认50，最大100。 |
+| `exclude_reconciled` | query | `boolean` | 否 | 可选：是否按统计口径剔除已确认对账中的重复扣款或内部转账记录 |
 
 请求体：无。
 
@@ -931,7 +1057,7 @@ Content-Type: application/json
 | 401 | AUTH_REQUIRED | 回登录或展示登录失败，不循环重试。 |
 | 422 | VALIDATION_ERROR | 映射details.fields至对应字段，修正后提交。 |
 
-## API12 修改交易并可选择建立个人商户规则
+## API13 修改交易并可选择建立个人商户规则
 
 `PATCH /api/transactions/{id}`
 
@@ -1035,7 +1161,7 @@ Content-Type: application/json
 }
 ```
 
-## API13 读取本人规则
+## API14 读取本人规则
 
 `GET /api/classification-rules`
 
@@ -1087,7 +1213,79 @@ Content-Type: application/json
 | --- | --- | --- |
 | 401 | AUTH_REQUIRED | 回登录或展示登录失败，不循环重试。 |
 
-## API14 修改或停用规则，不改写历史账单
+## API15 新增或更新个人分类规则
+
+`POST /api/classification-rules`
+
+按平台与标准化商户新增或更新个人分类规则；同平台同标准化商户已存在时更新类别与启停状态并递增版本。不影响历史已入账交易。
+
+前端导出函数：`createRule`。后端负责人H；智能处理由D模块提供，前端负责人F。对应任务：T05/T07。
+
+认证：本人会话Cookie。写请求必须CSRF。
+
+### 请求体
+
+媒体类型：`application/json`。
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `source` | `Source` | 是 | 账单所属支付平台，与采集方式分开。 |
+| `merchant` | `string` | 是 | minLength=1。商户名称，保存前按本项目规则做标准化归一化匹配。 |
+| `category` | `ResolvedCategory` | 是 | 明确的类别代码，不接受pending。 |
+| `enabled` | `boolean` | 否 | 个人规则是否启用，不传时默认启用；停用仅影响后续自动分类。 |
+
+### 请求示例
+
+```http
+POST /api/classification-rules HTTP/1.1
+Host: 127.0.0.1:8000
+Cookie: bill_session=<浏览器自动携带的会话>
+X-CSRF-Token: synthetic-csrf-token
+Content-Type: application/json
+```
+
+JSON请求正文：
+
+```json
+{
+  "source": "wechat",
+  "merchant": "示例餐馆",
+  "category": "dining",
+  "enabled": true
+}
+```
+
+### 成功响应
+
+HTTP状态：`200`。
+
+```http
+X-Contract-Version: 0.2.0
+Content-Type: application/json
+```
+
+```json
+{
+  "id": "rule_demo_01",
+  "version": 1,
+  "source": "wechat",
+  "merchant_normalized": "示例餐馆",
+  "category": "dining",
+  "enabled": true
+}
+```
+
+响应模型：`ClassificationRule`。逐字段见文末共享模型。
+
+### 失败和前端处理
+
+| HTTP | 错误代码或含义 | 前端动作 |
+| --- | --- | --- |
+| 401 | AUTH_REQUIRED | 回登录或展示登录失败，不循环重试。 |
+| 403 | CSRF_INVALID | 刷新会话/CSRF或提示拒绝，不自动重放修改。 |
+| 422 | VALIDATION_ERROR | 映射details.fields至对应字段，修正后提交。 |
+
+## API16 修改或停用规则，不改写历史账单
 
 `PATCH /api/classification-rules/{id}`
 
@@ -1164,7 +1362,7 @@ Content-Type: application/json
 | 409 | VERSION_CONFLICT | 按error.code区分版本、幂等或状态冲突；重新读取后由用户确认。 |
 | 422 | VALIDATION_ERROR | 映射details.fields至对应字段，修正后提交。 |
 
-## API15 按上海时区汇总月份并返回预算情况
+## API17 按上海时区汇总月份并返回预算情况
 
 `GET /api/reports/monthly`
 
@@ -1459,7 +1657,7 @@ Content-Type: application/json
 | 401 | AUTH_REQUIRED | 回登录或展示登录失败，不循环重试。 |
 | 422 | VALIDATION_ERROR | 映射details.fields至对应字段，修正后提交。 |
 
-## API16 按本人月份类别设置或更新预算
+## API18 按本人月份类别设置或更新预算
 
 `PUT /api/budgets`
 
@@ -1527,7 +1725,7 @@ Content-Type: application/json
 | 403 | CSRF_INVALID | 刷新会话/CSRF或提示拒绝，不自动重放修改。 |
 | 422 | VALIDATION_ERROR | 映射details.fields至对应字段，修正后提交。 |
 
-## API17 导出与筛选范围一致的本人账单CSV
+## API19 导出与筛选范围一致的本人账单CSV
 
 `GET /api/exports/transactions.csv`
 
@@ -1545,7 +1743,9 @@ Content-Type: application/json
 | `date_to` | query | `string` | 否 | 包含该上海自然日，服务端按下一日零点开区间计算。 |
 | `category` | query | `Category` | 否 | 可选类别代码。 |
 | `source` | query | `Source` | 否 | 可选平台代码。 |
+| `account_id` | query | `string` | 否 | 可选：按个人银行账户 ID 筛选。 |
 | `flow_type` | query | `FlowType` | 否 | 可选资金事件性质。 |
+| `exclude_reconciled` | query | `boolean` | 否 | 可选：是否按统计口径剔除已确认对账中的重复扣款或内部转账记录 |
 
 请求体：无。
 
@@ -1584,7 +1784,7 @@ wechat,2300,expense,dining
 | 422 | VALIDATION_ERROR | 映射details.fields至对应字段，修正后提交。 |
 | 503 | SERVICE_UNAVAILABLE | 保留用户输入并提示稍后手动重试。 |
 
-## API18 导出与月报同口径的中文PDF
+## API20 导出与月报同口径的中文PDF
 
 `GET /api/exports/monthly.pdf`
 
@@ -1655,7 +1855,7 @@ Content-Disposition: attachment; filename="ledger-2026-11.pdf"
 
 共享模型 Source；HTTP请求与响应均遵守本定义。
 
-类型：`alipay / wechat`。
+类型：`alipay / wechat / bank`。
 
 
 ### IngestionMethod
@@ -1779,6 +1979,7 @@ Content-Disposition: attachment; filename="ledger-2026-11.pdf"
 | `classification_reason` | `string` | 是 | 供用户查看的简短分类依据，不是准确率或概率。 |
 | `duplicate_status` | `unique / duplicate / suspected` | 是 | unique可正常选中，duplicate明确重复会跳过，suspected需要人工判断。 |
 | `issues` | `array[Issue]` | 是 | 解析、识别或分类的字段问题；空数组表示暂无问题。 |
+| `time_precision` | `datetime / date / None` | 否 | 可选：原始账单时间精度（datetime 精确到分秒，date 仅有记账日期）。 |
 
 
 ### ParseResult
@@ -1826,6 +2027,12 @@ Content-Disposition: attachment; filename="ledger-2026-11.pdf"
 | `classification_source` | `ClassificationSource` | 是 | 实际分类来源，不得将规则或测试替身标成deepseek。 |
 | `classification_reason` | `string` | 是 | 供用户查看的简短分类依据，不是准确率或概率。 |
 | `status` | `"confirmed"` | 是 | BatchStatus为批次状态；交易status为confirmed，草稿不进入报表。 |
+| `account_id` | `string / null` | 否 | 可选：归属个人银行账户 ID，旧记录与非银行记录为 null。 |
+| `time_precision` | `datetime / date / None` | 否 | 可选：原始账单时间精度（datetime 精确到分秒，date 仅有记账日期）。 |
+| `reconciliation_status` | `string / null` | 否 | 可选：已确认跨来源对账状态码（r1_primary/r1_excluded/r3_excluded/r4_primary/r4_excluded） |
+| `reconciliation_relation_type` | `string / null` | 否 | 可选：已确认对账场景（r1_same_expense/r3_internal_transfer/r4_refund_dedupe） |
+| `reconciliation_link_id` | `string / null` | 否 | 可选：已确认对账链接 ID |
+| `excluded_from_stats` | `boolean / null` | 否 | 可选：是否在月报与预算统计中排除 |
 
 
 ### Batch
@@ -1845,6 +2052,71 @@ Content-Disposition: attachment; filename="ledger-2026-11.pdf"
 | `file_name` | `string` | 是 | 经过鉴权后展示的原文件名，不能当作服务器磁盘路径。 |
 | `created_at` | `string` | 是 | format=date-time。资源创建时间，带时区ISO 8601。 |
 | `updated_at` | `string` | 是 | format=date-time。最后状态更新时间，带时区ISO 8601。 |
+| `duplicate_match` | `DuplicateBatchMatch` | 否 | 命中相同文件或高度相似历史截图时返回来源批次摘要，未命中时省略。 |
+| `account_id` | `string / null` | 否 | 可选：本次导入关联的个人银行账户 ID。 |
+
+
+### DuplicateBatchMatch
+
+共享模型 DuplicateBatchMatch；HTTP请求与响应均遵守本定义。
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `batch_id` | `string` | 是 | 匹配到的历史导入批次ID。 |
+| `file_name` | `string` | 是 | 历史批次原始文件名。 |
+| `created_at` | `string` | 是 | format=date-time。历史批次上传时间，带时区ISO 8601。 |
+| `status` | `BatchStatus` | 是 | 历史批次当前状态。 |
+| `created_count` | `integer` | 是 | minimum=0。历史批次已确认入账的交易笔数；尚未确认时为0。 |
+| `match_type` | `exact_file / similar_image` | 是 | exact_file表示文件内容完全一致，similar_image表示截图画面高度相似。 |
+
+
+### DuplicateCheckRowInput
+
+共享模型 DuplicateCheckRowInput；HTTP请求与响应均遵守本定义。
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `row_id` | `string` | 是 | 本批次内稳定的草稿行标识。 |
+| `source_transaction_id` | `string / null` | 是 | 可靠的源交易或退款事件标识。 |
+| `occurred_at` | `string / null` | 是 | format=date-time。用户编辑后的交易时间；尚未填写完整时为null。 |
+| `amount_fen` | `integer / null` | 是 | minimum=1。CNY整数分；尚未填写完整时为null。 |
+| `flow_type` | `income / expense / refund / transfer / repayment / None` | 是 | 收支方向；尚未选择时为null。 |
+| `merchant` | `string` | 是 | maxLength=500。用户编辑后的商户展示名称。 |
+| `description` | `string` | 是 | maxLength=2000。用户编辑后的交易摘要/备注。 |
+
+
+### CheckDuplicatesInput
+
+共享模型 CheckDuplicatesInput；HTTP请求与响应均遵守本定义。
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `expected_version` | `integer` | 是 | minimum=1。提交预检前最后读取的批次版本，冲突返回409。 |
+| `rows` | `array[DuplicateCheckRowInput]` | 是 | minItems=1。待实时判重的草稿行列表。 |
+
+
+### DuplicateRowMatch
+
+共享模型 DuplicateRowMatch；HTTP请求与响应均遵守本定义。
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `row_id` | `string` | 是 | 草稿行标识。 |
+| `duplicate_status` | `unique / duplicate / suspected` | 是 | 实时判重结果：unique未重复，duplicate已明确存在，suspected疑似已录入。 |
+| `reason` | `string` | 是 | 判重依据说明，未命中时为空字符串。 |
+| `matched_summary` | `string` | 是 | 命中的已入账交易摘要（时间、商户、金额），未命中时为空字符串。 |
+
+
+### DuplicateCheckResult
+
+共享模型 DuplicateCheckResult；HTTP请求与响应均遵守本定义。
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `batch_id` | `string` | 是 | 被预检的导入批次ID。 |
+| `version` | `integer` | 是 | minimum=1。当前批次版本号（只读预检，不自增版本）。 |
+| `file_match` | `DuplicateBatchMatch` | 否 | 若当前批次命中相同文件或高度相似历史截图则返回来源摘要，未命中时省略。 |
+| `rows` | `array[DuplicateRowMatch]` | 是 | 与输入对应的逐行实时判重结果。 |
 
 
 ### ConfirmRow
@@ -1957,6 +2229,18 @@ Content-Disposition: attachment; filename="ledger-2026-11.pdf"
 | `expected_version` | `integer` | 是 | minimum=1。提交编辑前最后读取的资源版本，冲突返回409和最新版本。 |
 | `enabled` | `boolean` | 否 | 个人规则是否启用，停用仅影响后续自动分类。 |
 | `category` | `ResolvedCategory` | 否 | 明确的类别代码，不接受pending。 |
+
+
+### RuleInput
+
+共享模型 RuleInput；HTTP请求与响应均遵守本定义。
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `source` | `Source` | 是 | 账单所属支付平台，与采集方式分开。 |
+| `merchant` | `string` | 是 | minLength=1。商户名称，保存前按本项目规则做标准化归一化匹配。 |
+| `category` | `ResolvedCategory` | 是 | 明确的类别代码，不接受pending。 |
+| `enabled` | `boolean` | 否 | 个人规则是否启用，不传时默认启用；停用仅影响后续自动分类。 |
 
 
 ### BudgetInput

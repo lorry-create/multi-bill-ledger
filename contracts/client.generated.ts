@@ -2,7 +2,7 @@
 // Browser API bindings only; no UI or backend implementation.
 export const CONTRACT_VERSION = "0.2.0" as const;
 
-export type Source = "alipay" | "wechat";
+export type Source = "alipay" | "wechat" | "bank";
 export type IngestionMethod = "file" | "screenshot";
 export type Category = "dining" | "transport" | "shopping" | "salary" | "housing" | "entertainment" | "health" | "education" | "other" | "pending";
 export type FlowType = "income" | "expense" | "refund" | "transfer" | "repayment";
@@ -14,11 +14,16 @@ export type LoginInput = { "username": string; "password": string };
 export type Session = { "user": User; "csrf_token": string };
 export type Issue = { "row_id": string | null; "field": string | null; "code": string; "message": string };
 export type TransactionInput = { "source_transaction_id": string | null; "occurred_at": string; "amount_fen": number; "currency": "CNY"; "flow_type": FlowType; "merchant": string; "description": string; "category": Category };
-export type TransactionDraft = { "source_transaction_id": string | null; "occurred_at": string | null; "amount_fen": number | null; "currency": "CNY"; "flow_type": "income" | "expense" | "refund" | "transfer" | "repayment" | null; "merchant": string; "description": string; "category": Category; "row_id": string; "classification_source": ClassificationSource; "classification_reason": string; "duplicate_status": "unique" | "duplicate" | "suspected"; "issues": Array<Issue> };
+export type TransactionDraft = { "source_transaction_id": string | null; "occurred_at": string | null; "amount_fen": number | null; "currency": "CNY"; "flow_type": "income" | "expense" | "refund" | "transfer" | "repayment" | null; "merchant": string; "description": string; "category": Category; "row_id": string; "classification_source": ClassificationSource; "classification_reason": string; "duplicate_status": "unique" | "duplicate" | "suspected"; "issues": Array<Issue>; "time_precision"?: "datetime" | "date" | null };
 export type ParseResult = { "rows": Array<TransactionDraft>; "issues": Array<Issue> };
 export type ClassificationResult = { "row_id": string; "category": Category; "classification_source": ClassificationSource; "classification_reason": string; "issues": Array<Issue> };
-export type Transaction = { "source_transaction_id": string | null; "occurred_at": string; "amount_fen": number; "currency": "CNY"; "flow_type": FlowType; "merchant": string; "description": string; "category": Category; "id": string; "version": number; "source": Source; "ingestion_method": IngestionMethod; "import_batch_id": string; "classification_source": ClassificationSource; "classification_reason": string; "status": "confirmed" };
-export type Batch = { "id": string; "version": number; "source": Source; "ingestion_method": IngestionMethod; "status": BatchStatus; "rows": Array<TransactionDraft>; "issues": Array<Issue>; "progress": Progress; "file_name": string; "created_at": string; "updated_at": string };
+export type Transaction = { "source_transaction_id": string | null; "occurred_at": string; "amount_fen": number; "currency": "CNY"; "flow_type": FlowType; "merchant": string; "description": string; "category": Category; "id": string; "version": number; "source": Source; "ingestion_method": IngestionMethod; "import_batch_id": string; "classification_source": ClassificationSource; "classification_reason": string; "status": "confirmed"; "account_id"?: string | null; "time_precision"?: "datetime" | "date" | null; "reconciliation_status"?: string | null; "reconciliation_relation_type"?: string | null; "reconciliation_link_id"?: string | null; "excluded_from_stats"?: boolean | null };
+export type Batch = { "id": string; "version": number; "source": Source; "ingestion_method": IngestionMethod; "status": BatchStatus; "rows": Array<TransactionDraft>; "issues": Array<Issue>; "progress": Progress; "file_name": string; "created_at": string; "updated_at": string; "duplicate_match"?: DuplicateBatchMatch; "account_id"?: string | null };
+export type DuplicateBatchMatch = { "batch_id": string; "file_name": string; "created_at": string; "status": BatchStatus; "created_count": number; "match_type": "exact_file" | "similar_image" };
+export type DuplicateCheckRowInput = { "row_id": string; "source_transaction_id": string | null; "occurred_at": string | null; "amount_fen": number | null; "flow_type": "income" | "expense" | "refund" | "transfer" | "repayment" | null; "merchant": string; "description": string };
+export type CheckDuplicatesInput = { "expected_version": number; "rows": Array<DuplicateCheckRowInput> };
+export type DuplicateRowMatch = { "row_id": string; "duplicate_status": "unique" | "duplicate" | "suspected"; "reason": string; "matched_summary": string };
+export type DuplicateCheckResult = { "batch_id": string; "version": number; "file_match"?: DuplicateBatchMatch; "rows": Array<DuplicateRowMatch> };
 export type ConfirmRow = { "row_id": string; "transaction": TransactionInput; "allow_suspected_duplicate": boolean };
 export type ConfirmInput = { "request_id": string; "expected_version": number; "rows": Array<ConfirmRow> };
 export type ConfirmResult = { "batch_id": string; "created_count": number; "duplicate_count": number; "ignored_count": number; "transaction_ids": Array<string> };
@@ -29,6 +34,7 @@ export type TransactionPage = { "items": Array<Transaction>; "total": number; "p
 export type ClassificationRule = { "id": string; "version": number; "source": Source; "merchant_normalized": string; "category": ResolvedCategory; "enabled": boolean };
 export type RuleList = { "items": Array<ClassificationRule> };
 export type RulePatch = { "expected_version": number; "enabled"?: boolean; "category"?: ResolvedCategory };
+export type RuleInput = { "source": Source; "merchant": string; "category": ResolvedCategory; "enabled"?: boolean };
 export type BudgetInput = { "month": string; "category": ResolvedCategory; "amount_fen": number };
 export type Budget = { "id": string; "month": string; "category": ResolvedCategory; "amount_fen": number };
 export type BudgetStatus = { "category": ResolvedCategory; "budget_fen": number; "spent_fen": number; "remaining_fen": number; "over_fen": number };
@@ -44,19 +50,21 @@ export type OperationArgs = {
 "login": { body: LoginInput };
 "getSession": {  };
 "logout": {  };
-"createImport": { body: { "source": Source; "ingestion_method": IngestionMethod; "file": Blob } };
+"createImport": { body: { "source": Source; "ingestion_method": IngestionMethod; "file": Blob; "account_id"?: string; "file_password"?: string } };
 "getImport": { path: { "id": string } };
 "getImportOriginal": { path: { "id": string } };
 "retryImport": { path: { "id": string }; body: RetryInput };
 "confirmImport": { path: { "id": string }; body: ConfirmInput };
 "resolveImportMissing": { path: { "id": string }; body: ResolveMissingInput };
-"listTransactions": { query?: { "date_from"?: string; "date_to"?: string; "category"?: Category; "source"?: Source; "flow_type"?: FlowType; "page"?: number; "page_size"?: number } };
+"checkImportDuplicates": { path: { "id": string }; body: CheckDuplicatesInput };
+"listTransactions": { query?: { "date_from"?: string; "date_to"?: string; "category"?: Category; "source"?: Source; "account_id"?: string; "flow_type"?: FlowType; "page"?: number; "page_size"?: number; "exclude_reconciled"?: boolean } };
 "patchTransaction": { path: { "id": string }; body: TransactionPatch };
 "listRules": {  };
+"createRule": { body: RuleInput };
 "patchRule": { path: { "id": string }; body: RulePatch };
 "getMonthlyReport": { query: { "month": string } };
 "putBudget": { body: BudgetInput };
-"exportTransactions": { query?: { "date_from"?: string; "date_to"?: string; "category"?: Category; "source"?: Source; "flow_type"?: FlowType } };
+"exportTransactions": { query?: { "date_from"?: string; "date_to"?: string; "category"?: Category; "source"?: Source; "account_id"?: string; "flow_type"?: FlowType; "exclude_reconciled"?: boolean } };
 "exportMonthlyPdf": { query: { "month": string } };
 };
 export type OperationResults = {
@@ -70,9 +78,11 @@ export type OperationResults = {
 "retryImport": Batch;
 "confirmImport": ConfirmResult;
 "resolveImportMissing": Batch;
+"checkImportDuplicates": DuplicateCheckResult;
 "listTransactions": TransactionPage;
 "patchTransaction": Transaction;
 "listRules": RuleList;
+"createRule": ClassificationRule;
 "patchRule": ClassificationRule;
 "getMonthlyReport": MonthlyReport;
 "putBudget": Budget;
@@ -161,6 +171,14 @@ const OPERATIONS = {
     "binary": false,
     "csrf": true
   },
+  "checkImportDuplicates": {
+    "path": "/api/imports/{id}/check-duplicates",
+    "method": "POST",
+    "media": "application/json",
+    "status": 200,
+    "binary": false,
+    "csrf": true
+  },
   "listTransactions": {
     "path": "/api/transactions",
     "method": "GET",
@@ -184,6 +202,14 @@ const OPERATIONS = {
     "status": 200,
     "binary": false,
     "csrf": false
+  },
+  "createRule": {
+    "path": "/api/classification-rules",
+    "method": "POST",
+    "media": "application/json",
+    "status": 200,
+    "binary": false,
+    "csrf": true
   },
   "patchRule": {
     "path": "/api/classification-rules/{id}",
@@ -273,9 +299,11 @@ export function getImportOriginal(args: OperationArgs["getImportOriginal"], csrf
 export function retryImport(args: OperationArgs["retryImport"], csrfToken?: string): Promise<OperationResults["retryImport"]> { return callApi("retryImport", args, csrfToken); }
 export function confirmImport(args: OperationArgs["confirmImport"], csrfToken?: string): Promise<OperationResults["confirmImport"]> { return callApi("confirmImport", args, csrfToken); }
 export function resolveImportMissing(args: OperationArgs["resolveImportMissing"], csrfToken?: string): Promise<OperationResults["resolveImportMissing"]> { return callApi("resolveImportMissing", args, csrfToken); }
+export function checkImportDuplicates(args: OperationArgs["checkImportDuplicates"], csrfToken?: string): Promise<OperationResults["checkImportDuplicates"]> { return callApi("checkImportDuplicates", args, csrfToken); }
 export function listTransactions(args: OperationArgs["listTransactions"], csrfToken?: string): Promise<OperationResults["listTransactions"]> { return callApi("listTransactions", args, csrfToken); }
 export function patchTransaction(args: OperationArgs["patchTransaction"], csrfToken?: string): Promise<OperationResults["patchTransaction"]> { return callApi("patchTransaction", args, csrfToken); }
 export function listRules(args: OperationArgs["listRules"], csrfToken?: string): Promise<OperationResults["listRules"]> { return callApi("listRules", args, csrfToken); }
+export function createRule(args: OperationArgs["createRule"], csrfToken?: string): Promise<OperationResults["createRule"]> { return callApi("createRule", args, csrfToken); }
 export function patchRule(args: OperationArgs["patchRule"], csrfToken?: string): Promise<OperationResults["patchRule"]> { return callApi("patchRule", args, csrfToken); }
 export function getMonthlyReport(args: OperationArgs["getMonthlyReport"], csrfToken?: string): Promise<OperationResults["getMonthlyReport"]> { return callApi("getMonthlyReport", args, csrfToken); }
 export function putBudget(args: OperationArgs["putBudget"], csrfToken?: string): Promise<OperationResults["putBudget"]> { return callApi("putBudget", args, csrfToken); }

@@ -50,13 +50,15 @@ CST = timezone(timedelta(hours=8))
 _PLATFORM_COLUMNS = {
     "alipay": {
         "required": ("交易号", "交易创建时间"),
-        "time": ("交易创建时间", "付款时间"),
+        "alt_required": ("交易订单号", "交易时间"),
+        "time": ("交易创建时间", "付款时间", "交易时间"),
         "merchant": ("交易对方",),
-        "description": ("商品名称",),
+        "description": ("商品名称", "商品说明"),
         "amount": ("金额(元)", "金额"),
         "flow": ("收/支",),
-        "order_id": ("交易号",),
+        "order_id": ("交易号", "交易订单号"),
         "status": ("交易状态",),
+        "channel": ("收/付款方式", "付款方式", "支付方式"),
     },
     "wechat": {
         "required": ("交易时间", "交易单号"),
@@ -67,6 +69,7 @@ _PLATFORM_COLUMNS = {
         "flow": ("收/支",),
         "order_id": ("交易单号",),
         "status": ("当前状态",),
+        "channel": ("支付方式", "收/付款方式"),
     },
 }
 
@@ -154,6 +157,10 @@ class FallbackIntelligence:
 
     def parse_bill_file(self, data: bytes, filename: str, source: str) -> ParseResult:
         rows = load_table(data, filename)
+        if source == "bank" or filename.lower().endswith(".pdf"):
+            from .bank_parser import parse_bank_rows  # noqa: PLC0415
+
+            return parse_bank_rows(rows)
         table, platform = self._locate_table(rows, source)
         return self._to_drafts(table, platform)
 
@@ -169,16 +176,23 @@ class FallbackIntelligence:
             columns = _PLATFORM_COLUMNS.get(name)
             if columns is None:
                 continue
-            try:
-                return find_header(rows, columns["required"]), name
-            except IntelligenceFailure as exc:
-                last_error = exc
+            for req_cols in (columns["required"], columns.get("alt_required")):
+                if not req_cols:
+                    continue
+                try:
+                    return find_header(rows, req_cols), name
+                except IntelligenceFailure as exc:
+                    last_error = exc
         raise last_error or IntelligenceFailure(UNSUPPORTED_TEMPLATE)
 
     def _to_drafts(self, table: Table, platform: str) -> ParseResult:
         columns = _PLATFORM_COLUMNS[platform]
         header = table.header
-        idx = {key: index_of(header, *value) for key, value in columns.items() if key != "required"}
+        idx = {
+            key: index_of(header, *value)
+            for key, value in columns.items()
+            if key not in {"required", "alt_required"}
+        }
 
         drafts: list[TransactionDraft] = []
         issues: list[Issue] = []
@@ -230,6 +244,13 @@ class FallbackIntelligence:
             flow_type = _flow_from_text(_cell(row, idx["flow"]))
             description = _cell(row, idx["description"]) or ""
             merchant = _cell(row, idx["merchant"]) or ""
+            channel = _cell(row, idx.get("channel")).strip()
+            if channel and channel not in {"/", "-", "--"} and channel not in description:
+                description = (
+                    f"{description} · 支付方式：{channel}"
+                    if description
+                    else f"支付方式：{channel}"
+                )
 
             # 收入方向且说明含「退款」的，按退款计——月报里退款是独立口径，
             # 混进收入会把"工资收入"算高（docs 的 Totals 定义）
