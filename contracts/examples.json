@@ -1470,6 +1470,136 @@
           }
         }
       }
+    },
+    {
+      "case_id": "scanRuleSuggestions_success",
+      "operation_id": "scanRuleSuggestions",
+      "method": "POST",
+      "path_template": "/api/classification-rules/suggestions/scan",
+      "request": {
+        "headers": {
+          "Content-Type": "application/json",
+          "X-CSRF-Token": "synthetic-csrf-token"
+        },
+        "body": {
+          "mode": "local"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "X-Contract-Version": "0.2.0",
+          "Content-Type": "application/json",
+          "Cache-Control": "no-store"
+        },
+        "body": {
+          "mode": "local",
+          "ai_status": "not_requested",
+          "scope": {
+            "status": "confirmed",
+            "limit": 5000,
+            "scanned_count": 58,
+            "truncated": false
+          },
+          "exclusions": {
+            "aggregator_transactions": 22,
+            "aggregator_merchants": 3,
+            "ineligible_transactions": 9,
+            "existing_rule_merchants": 2,
+            "ambiguous_merchants": 1,
+            "unrecognized_merchants": 4,
+            "unreadable_transactions": 0
+          },
+          "candidate_limit_reached": false,
+          "expires_at": "2026-12-20T02:15:00Z",
+          "items": [
+            {
+              "candidate_token": "v1.synthetic-rule-suggestion",
+              "source": "bank",
+              "merchant_normalized": "瑞幸咖啡",
+              "suggested_category": "dining",
+              "match_count": 5,
+              "evidence_count": 5,
+              "reason": "商户名命中「瑞幸」",
+              "origin": "local_dictionary"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "case_id": "applyRuleSuggestions_success",
+      "operation_id": "applyRuleSuggestions",
+      "method": "POST",
+      "path_template": "/api/classification-rules/suggestions/apply",
+      "request": {
+        "headers": {
+          "Content-Type": "application/json",
+          "X-CSRF-Token": "synthetic-csrf-token"
+        },
+        "body": {
+          "items": [
+            {
+              "candidate_token": "v1.synthetic-rule-suggestion",
+              "category": "dining"
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "X-Contract-Version": "0.2.0",
+          "Content-Type": "application/json",
+          "Cache-Control": "no-store"
+        },
+        "body": {
+          "created_count": 1,
+          "already_exists_count": 0,
+          "duplicate_request_count": 0,
+          "items": [
+            {
+              "index": 0,
+              "outcome": "created",
+              "rule_id": "rule_demo_smart_1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "case_id": "applyRuleSuggestions_expired",
+      "operation_id": "applyRuleSuggestions",
+      "method": "POST",
+      "path_template": "/api/classification-rules/suggestions/apply",
+      "request": {
+        "headers": {
+          "Content-Type": "application/json",
+          "X-CSRF-Token": "synthetic-csrf-token"
+        },
+        "body": {
+          "items": [
+            {
+              "candidate_token": "v1.synthetic-rule-suggestion",
+              "category": "dining"
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 409,
+        "headers": {
+          "X-Contract-Version": "0.2.0",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "error": {
+            "code": "RULE_SUGGESTION_EXPIRED",
+            "message": "规则建议已过期，请重新生成",
+            "details": {}
+          }
+        }
+      }
     }
   ]
 }

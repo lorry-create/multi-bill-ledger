@@ -9,11 +9,10 @@
 
 from __future__ import annotations
 
-import calendar
 import logging
 import re
 import time
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Callable
 from urllib.parse import parse_qs, urlsplit
@@ -21,6 +20,8 @@ from urllib.parse import parse_qs, urlsplit
 from ..desktop import browser_desktop_ready, system_browsers
 from ..utils.archive import extract_bill_files
 from .base import CollectResult
+from .statement_calendar import CALENDAR_PANEL
+from .statement_period import CST as _CST, month_bounds
 
 logger = logging.getLogger("bill_sync_agent.alipay_playwright")
 
@@ -32,17 +33,15 @@ _CUSTOM_PERIOD = re.compile(r"^\s*(自\s*定\s*义(?:\s*[时日]\s*[间期](?:�
 
 
 def previous_month(now: datetime | None = None) -> str:
-    ref = now or datetime.now()
+    ref = now or datetime.now(_CST)
     if ref.month == 1:
         return f"{ref.year - 1:04d}-12"
     return f"{ref.year:04d}-{ref.month - 1:02d}"
 
 
-def month_date_range(target_month: str) -> tuple[str, str]:
-    year_str, month_str = target_month.split("-")
-    year, month = int(year_str), int(month_str)
-    last_day = calendar.monthrange(year, month)[1]
-    return f"{year:04d}.{month:02d}.01", f"{year:04d}.{month:02d}.{last_day:02d}"
+def month_date_range(target_month: str, today: date | None = None, *, end_month: str | None = None) -> tuple[str, str]:
+    first, last = month_bounds(target_month, end_month, today)
+    return first.strftime("%Y.%m.%d"), last.strftime("%Y.%m.%d")
 
 
 def _matches_period(href: str | None, start: str, end: str) -> bool:
@@ -86,6 +85,44 @@ def _choose_custom_period(page) -> bool:  # noqa: ANN001
     return True
 
 
+def _select_calendar_date(page, field, day: str) -> bool | None:  # noqa: ANN001
+    from playwright.sync_api import TimeoutError
+
+    target = date.fromisoformat(day.replace(".", "-"))
+    month_index = target.year * 12 + target.month - 1
+    args = {"target": month_index, "day": target.day, "expected": None}
+    field.click(timeout=2500)
+    try:
+        panel = page.wait_for_function(CALENDAR_PANEL, arg=args, timeout=850)
+    except TimeoutError:
+        return None
+
+    deadline = time.monotonic() + 15
+    while True:
+        try:
+            current = panel.evaluate("panel => panel.monthIndex")
+            if not _on_records_page(page) or time.monotonic() >= deadline or abs(current - month_index) > 36:
+                return False
+            control = panel.get_property("control")
+            try:
+                button = control.as_element()
+                if button is None:
+                    return False
+                button.click(timeout=800)
+            finally:
+                control.dispose()
+        finally:
+            panel.dispose()
+        if current == month_index:
+            return True
+        args["expected"] = current + (1 if current < month_index else -1)
+        panel = page.wait_for_function(CALENDAR_PANEL, arg=args, timeout=850)
+
+
+def _normalized_date(value: str) -> str:
+    return value.strip().replace("-", ".").replace("/", ".")
+
+
 def _apply_period(page, start: str, end: str) -> None:  # noqa: ANN001
     if not _on_records_page(page) or _has_verified_period(page, start, end):
         return
@@ -98,18 +135,29 @@ def _apply_period(page, start: str, end: str) -> None:  # noqa: ANN001
 
     if begin.count() != 1 or finish.count() != 1:
         return
-    for field, day in ((begin, start), (finish, end)):
-        if field.get_attribute("type") == "date":
-            day = day.replace(".", "-")
+    fields = ((begin, start), (finish, end))
+    current_end = _normalized_date(finish.input_value(timeout=2000))
+    if current_end and current_end < start:
+        fields = fields[::-1]
+    for field, day in fields:
+        if _normalized_date(field.input_value(timeout=2000)) == day:
+            continue
+        value = day.replace(".", "-") if field.get_attribute("type") == "date" else day
         if field.get_attribute("readonly") is None:
-            field.fill(day, timeout=5000)
+            field.fill(value, timeout=5000)
             field.blur(timeout=2000)
-        else:
-            # 只设置可见日历输入的日期；仍由支付宝原有查询按钮提交并校验。
+        elif (picked := _select_calendar_date(page, field, day)) is None:
+            if not _on_records_page(page):
+                return
+            # Some layouts expose only readonly fields. Use their existing search flow.
             field.evaluate("""(input, value) => {
                 input.value = value;
                 for (const type of ['input','change']) input.dispatchEvent(new Event(type, {bubbles:true}));
-            }""", day)
+            }""", value)
+        elif not picked:
+            return
+    if any(_normalized_date(field.input_value(timeout=2000)) != day for field, day in fields):
+        return
     search = page.locator("#J-set-query-form:visible:not(form)")
     if not search.count():
         search = page.get_by_role("button", name=re.compile(r"^(搜\s*索|查\s*询)$"))
@@ -153,10 +201,15 @@ class AlipayPlaywrightCollector:
         self,
         *,
         target_month: str | None = None,
+        end_month: str | None = None,
         on_waiting_login: Callable[[str], None] | None = None,
     ) -> CollectResult:
         month = target_month or previous_month()
-        start_str, end_str = month_date_range(month)
+        try:
+            start_str, end_str = month_date_range(month, end_month=end_month)
+        except ValueError:
+            return CollectResult(source="alipay", target_month=month, error_code="SYNC_MONTHS_INVALID")
+        period = f"{month} 至 {end_month}" if end_month and end_month != month else month
         if not browser_desktop_ready():
             return CollectResult(
                 source="alipay", target_month=month, error_code="NON_INTERACTIVE_SESSION",
@@ -215,7 +268,7 @@ class AlipayPlaywrightCollector:
 
                     # 若跳转至登录页，等待用户本人扫码登录
                     if self._is_login_url(page.url):
-                        msg = f"请在弹出的浏览器窗口中扫码登录支付宝，登录成功后将自动导出 {month} 账单"
+                        msg = f"请在弹出的浏览器窗口中扫码登录支付宝，登录成功后将自动导出 {period} 账单"
                         logger.info(msg)
                         if on_waiting_login is not None:
                             on_waiting_login(msg)
@@ -274,9 +327,9 @@ class AlipayPlaywrightCollector:
                             download_btn.click(timeout=5000)
                         if on_waiting_login:
                             on_waiting_login(
-                                f"已核对 {month} 账期。若支付宝弹出下载验证二维码，请扫码确认。"
+                                f"已核对 {period} 账期。若支付宝弹出下载验证二维码，请扫码确认。"
                                 if download_ready else
-                                f"已核对 {month} 账期。若页面有 Excel 格式下载入口，请点击它继续。"
+                                f"已核对 {period} 账期。若页面有 Excel 格式下载入口，请点击它继续。"
                             )
                         while not dl_info.is_done():
                             if _click_verified_download(page, start_str, end_str):

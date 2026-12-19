@@ -287,6 +287,8 @@ class SyncRun(Base):
     source: Mapped[str] = mapped_column(String(16), index=True)
     trigger_type: Mapped[str] = mapped_column(String(16), default="manual", nullable=False)
     target_month: Mapped[str | None] = mapped_column(String(7), nullable=True)
+    target_end_month: Mapped[str | None] = mapped_column(String(7), nullable=True)
+    monthly_request_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     account_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("accounts.id", ondelete="SET NULL"), nullable=True
     )
@@ -301,6 +303,7 @@ class SyncRun(Base):
     needs_review_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
     encrypted_detail: Mapped[str | None] = mapped_column(Text, nullable=True)
+    history_deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

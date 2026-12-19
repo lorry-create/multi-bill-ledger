@@ -6,6 +6,7 @@ import os
 from typing import Optional
 
 from fastapi import APIRouter, Depends, File, Form, Header, Query, Request, Response, UploadFile
+from pydantic import UUID4
 from sqlalchemy.orm import Session
 
 from ..contracts import Error, Source
@@ -33,6 +34,9 @@ from ..sync_schemas import (
     SyncConnectorItem,
     SyncConnectorList,
     SyncConnectorPatch,
+    SyncHistoryCleanupResult,
+    SyncMonthlyRunCreateInput,
+    SyncMonthlyRunGroup,
     SyncRunCreateInput,
     SyncRunItem,
     SyncRunList,
@@ -233,6 +237,25 @@ def create_sync_run(
     )
 
 
+@router.post("/monthly-runs", status_code=202, response_model=SyncMonthlyRunGroup,
+             responses={401: _ERR, 403: _ERR, 409: _ERR, 422: _ERR})
+def create_monthly_sync_runs(
+    payload: SyncMonthlyRunCreateInput, request: Request,
+    auth: AuthContext = Depends(require_csrf), db: Session = Depends(get_db),
+) -> SyncMonthlyRunGroup:
+    if payload.source == Source.bank and not _is_local_session(request):
+        raise ApiError("LOCAL_AGENT_DISABLED", 403, "平安银行流水采集须从本机打开归账。")
+    return sync_service.create_monthly_runs(db, auth.user.id, payload, request.app.state.settings.data_encryption_key)
+
+
+@router.get("/monthly-runs/{request_id}", response_model=SyncMonthlyRunGroup, responses={401: _ERR, 404: _ERR})
+def get_monthly_sync_runs(
+    request_id: UUID4, request: Request,
+    auth: AuthContext = Depends(require_session), db: Session = Depends(get_db),
+) -> SyncMonthlyRunGroup:
+    return sync_service.get_monthly_runs(db, auth.user.id, str(request_id), request.app.state.settings.data_encryption_key)
+
+
 @router.get(
     "/runs",
     response_model=SyncRunList,
@@ -254,6 +277,26 @@ def list_sync_runs(
         status=status,
         limit=limit,
     )
+
+
+@router.delete("/runs/failed", response_model=SyncHistoryCleanupResult, responses={401: _ERR, 403: _ERR})
+def clear_failed_sync_history(
+    source: Optional[Source] = Query(default=None),
+    auth: AuthContext = Depends(require_csrf),
+    db: Session = Depends(get_db),
+) -> SyncHistoryCleanupResult:
+    deleted = sync_service.delete_failed_history(db, auth.user.id, source=source)
+    return SyncHistoryCleanupResult(deleted_count=deleted)
+
+
+@router.delete("/runs/{run_id}", status_code=204, responses={401: _ERR, 403: _ERR, 404: _ERR, 409: _ERR})
+def delete_sync_history_run(
+    run_id: str,
+    auth: AuthContext = Depends(require_csrf),
+    db: Session = Depends(get_db),
+) -> Response:
+    sync_service.delete_failed_history(db, auth.user.id, run_id=run_id)
+    return Response(status_code=204)
 
 
 @router.get(
@@ -363,6 +406,7 @@ def agent_ingest_file(
     request: Request,
     source: Source = Form(...),
     target_month: Optional[str] = Form(default=None),
+    target_end_month: Optional[str] = Form(default=None),
     run_id: Optional[str] = Form(default=None),
     auto_confirm: Optional[bool] = Form(default=None),
     account_last4: Optional[str] = Form(default=None, max_length=4),
@@ -378,6 +422,7 @@ def agent_ingest_file(
         auth,
         source=source,
         target_month=target_month,
+        target_end_month=target_end_month,
         account_last4=account_last4,
         run_id=run_id,
         auto_confirm=auto_confirm,

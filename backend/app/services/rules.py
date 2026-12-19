@@ -110,6 +110,45 @@ def load_owned(db: Session, user_id: str, rule_id: str) -> models.Classification
     return record
 
 
+def lock_rule_owner(db: Session, user_id: str) -> None:
+    # 首次建规则时也有账号行可锁。此空更新在 PostgreSQL 持有行锁，在 SQLite 获取写锁。
+    db.execute(
+        update(models.User)
+        .where(models.User.id == user_id)
+        .values(is_active=models.User.is_active)
+        .execution_options(synchronize_session=False)
+    )
+
+
+def _encode_rule(key: str, merchant_normalized: str, category: str, enabled: bool) -> str:
+    return encrypt_json(key, {
+        "merchant_normalized": merchant_normalized, "category": category, "enabled": enabled,
+    })
+
+
+def insert_rule(
+    db: Session,
+    key: str,
+    *,
+    user_id: str,
+    source: str,
+    merchant_normalized: str,
+    category: str,
+    enabled: bool = True,
+) -> models.ClassificationRule:
+    """调用方持有账号锁并已检查精确键唯一性。"""
+    rule = models.ClassificationRule(
+        id=str(uuid.uuid4()),
+        user_id=user_id,
+        source=source,
+        version=1,
+        enabled=enabled,
+        encrypted_payload=_encode_rule(key, merchant_normalized, category, enabled),
+    )
+    db.add(rule)
+    return rule
+
+
 def upsert_rule(
     db: Session,
     key: str,
@@ -129,14 +168,7 @@ def upsert_rule(
     if not normalized:
         return None
 
-    # 锁住一定存在的账号行，再查询规则。首次保存时没有规则行可锁，
-    # 此空更新在 PostgreSQL 持有账号行锁，在 SQLite 获取写锁，直到事务结束。
-    db.execute(
-        update(models.User)
-        .where(models.User.id == user_id)
-        .values(is_active=models.User.is_active)
-        .execution_options(synchronize_session=False)
-    )
+    lock_rule_owner(db, user_id)
 
     existing: models.ClassificationRule | None = None
     for rule in db.scalars(
@@ -153,31 +185,17 @@ def upsert_rule(
             existing = rule
             break
 
-    encoded = encrypt_json(
-        key,
-        {
-            "merchant_normalized": normalized,
-            "category": category,
-            "enabled": enabled,
-        },
-    )
     if existing is not None:
-        existing.encrypted_payload = encoded
+        existing.encrypted_payload = _encode_rule(key, normalized, category, enabled)
         existing.enabled = enabled
         existing.version += 1
         existing.updated_at = utcnow()
         return existing
 
-    rule = models.ClassificationRule(
-        id=str(uuid.uuid4()),
-        user_id=user_id,
-        source=source,
-        version=1,
-        enabled=enabled,
-        encrypted_payload=encoded,
+    return insert_rule(
+        db, key, user_id=user_id, source=source, merchant_normalized=normalized,
+        category=category, enabled=enabled,
     )
-    db.add(rule)
-    return rule
 
 
 def create_rule(
@@ -276,4 +294,4 @@ def patch_rule(
     return item
 
 
-__all__ = ["create_rule", "list_rules", "load_owned", "patch_rule", "upsert_rule"]
+__all__ = ["create_rule", "insert_rule", "list_rules", "load_owned", "lock_rule_owner", "patch_rule", "upsert_rule"]

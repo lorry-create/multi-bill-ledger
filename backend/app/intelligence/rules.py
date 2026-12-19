@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 from ..contracts import Category, FlowType
+from .normalize import normalize_merchant
 
 # 词表按类别分组。同类别内顺序无所谓（按长度择优），但不要放两个互相包含的词
 # 却指望它们给出不同结果。
@@ -77,6 +78,12 @@ _FLOW_LABELS = {
     FlowType.repayment: "还款",
 }
 
+_SUGGESTION_KEYWORDS = {
+    category: {normalize_merchant(word): word for word in words}
+    for category, words in _KEYWORDS.items()
+    if category != Category.salary
+}
+
 
 def _longest_hit(text: str, words: tuple[str, ...]) -> str | None:
     """找出在 text 中出现的最长关键词。同长度取词表序靠前者，保证结果稳定。"""
@@ -86,6 +93,27 @@ def _longest_hit(text: str, words: tuple[str, ...]) -> str | None:
             if best is None or len(word) > len(best):
                 best = word
     return best
+
+
+def rule_suggestion_evidence(
+    merchant_normalized: str, description: str,
+) -> list[tuple[Category, str, bool]]:
+    """返回类别、词典原词和是否来自商户名。保留等长冲突给调用方处理。"""
+    merchant_hits = [
+        (category, match, words[match])
+        for category, words in _SUGGESTION_KEYWORDS.items()
+        if (match := _longest_hit(merchant_normalized, tuple(words))) is not None
+    ]
+    length = max((len(match) for _, match, _ in merchant_hits), default=0)
+    evidence = [(category, word, True) for category, match, word in merchant_hits if len(match) == length]
+    fragments = {normalize_merchant(part) for part in description.split(" · ")}
+    evidence.extend(
+        (category, word, False)
+        for category, words in _SUGGESTION_KEYWORDS.items()
+        for normalized, word in words.items()
+        if normalized in fragments
+    )
+    return evidence
 
 
 def classify_by_keywords(

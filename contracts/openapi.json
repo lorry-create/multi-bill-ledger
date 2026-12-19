@@ -3548,6 +3548,409 @@
           ]
         }
       }
+    },
+    "/api/classification-rules/suggestions/scan": {
+      "post": {
+        "operationId": "scanRuleSuggestions",
+        "summary": "生成分类规则建议",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RuleSuggestionScanResult"
+                },
+                "example": {
+                  "mode": "local",
+                  "ai_status": "not_requested",
+                  "scope": {
+                    "status": "confirmed",
+                    "limit": 5000,
+                    "scanned_count": 58,
+                    "truncated": false
+                  },
+                  "exclusions": {
+                    "aggregator_transactions": 22,
+                    "aggregator_merchants": 3,
+                    "ineligible_transactions": 9,
+                    "existing_rule_merchants": 2,
+                    "ambiguous_merchants": 1,
+                    "unrecognized_merchants": 4,
+                    "unreadable_transactions": 0
+                  },
+                  "candidate_limit_reached": false,
+                  "expires_at": "2026-12-20T02:15:00Z",
+                  "items": [
+                    {
+                      "candidate_token": "v1.synthetic-rule-suggestion",
+                      "source": "bank",
+                      "merchant_normalized": "瑞幸咖啡",
+                      "suggested_category": "dining",
+                      "match_count": 5,
+                      "evidence_count": 5,
+                      "reason": "商户名命中「瑞幸」",
+                      "origin": "local_dictionary"
+                    }
+                  ]
+                }
+              }
+            },
+            "headers": {
+              "X-Contract-Version": {
+                "description": "当前协作契约版本",
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "description": "私有建议与回执不得缓存。",
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "AUTH_REQUIRED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "X-Contract-Version": {
+                "description": "当前协作契约版本",
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "CSRF_INVALID",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "X-Contract-Version": {
+                "description": "当前协作契约版本",
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "VALIDATION_ERROR",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "X-Contract-Version": {
+                "description": "当前协作契约版本",
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "RULE_SUGGESTIONS_RULES_UNAVAILABLE",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "X-Contract-Version": {
+                "description": "当前协作契约版本",
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RuleSuggestionScanInput"
+              },
+              "example": {
+                "mode": "local"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfAuth": []
+          }
+        ],
+        "description": "仅扫描本人最近入账的账单，排除支付渠道与已有规则。本轮仅本地词典识别。",
+        "tags": [
+          "个人规则页"
+        ],
+        "x-page": "个人规则页",
+        "x-task": "T05",
+        "x-action": "生成分类规则建议",
+        "x-frontend-function": "scanRuleSuggestions",
+        "x-business-rules": [
+          "仅扫描本人最近入账的账单，排除支付渠道与已有规则。本轮仅本地词典识别。"
+        ],
+        "x-error-codes": {
+          "401": [
+            "AUTH_REQUIRED"
+          ],
+          "403": [
+            "CSRF_INVALID"
+          ],
+          "422": [
+            "VALIDATION_ERROR"
+          ],
+          "503": [
+            "RULE_SUGGESTIONS_RULES_UNAVAILABLE"
+          ]
+        }
+      }
+    },
+    "/api/classification-rules/suggestions/apply": {
+      "post": {
+        "operationId": "applyRuleSuggestions",
+        "summary": "批量采纳分类规则建议",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RuleSuggestionApplyResult"
+                },
+                "example": {
+                  "created_count": 1,
+                  "already_exists_count": 0,
+                  "duplicate_request_count": 0,
+                  "items": [
+                    {
+                      "index": 0,
+                      "outcome": "created",
+                      "rule_id": "rule_demo_smart_1"
+                    }
+                  ]
+                }
+              }
+            },
+            "headers": {
+              "X-Contract-Version": {
+                "description": "当前协作契约版本",
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "description": "私有建议与回执不得缓存。",
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "AUTH_REQUIRED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "X-Contract-Version": {
+                "description": "当前协作契约版本",
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "CSRF_INVALID",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "X-Contract-Version": {
+                "description": "当前协作契约版本",
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "RULE_SUGGESTION_NOT_FOUND",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "X-Contract-Version": {
+                "description": "当前协作契约版本",
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "RULE_SUGGESTION_EXPIRED / RULE_SUGGESTION_STALE",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "X-Contract-Version": {
+                "description": "当前协作契约版本",
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "VALIDATION_ERROR",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "X-Contract-Version": {
+                "description": "当前协作契约版本",
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "RULE_SUGGESTIONS_RULES_UNAVAILABLE",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "X-Contract-Version": {
+                "description": "当前协作契约版本",
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RuleSuggestionApplyInput"
+              },
+              "example": {
+                "items": [
+                  {
+                    "candidate_token": "v1.synthetic-rule-suggestion",
+                    "category": "dining"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfAuth": []
+          }
+        ],
+        "description": "采纳经人工核对的候选。已有规则保持原样，新规则只用于后续导入。",
+        "tags": [
+          "个人规则页"
+        ],
+        "x-page": "个人规则页",
+        "x-task": "T05",
+        "x-action": "批量采纳分类规则建议",
+        "x-frontend-function": "applyRuleSuggestions",
+        "x-business-rules": [
+          "采纳经人工核对的候选。已有规则保持原样，新规则只用于后续导入。"
+        ],
+        "x-error-codes": {
+          "401": [
+            "AUTH_REQUIRED"
+          ],
+          "403": [
+            "CSRF_INVALID"
+          ],
+          "404": [
+            "RULE_SUGGESTION_NOT_FOUND"
+          ],
+          "409": [
+            "RULE_SUGGESTION_EXPIRED",
+            "RULE_SUGGESTION_STALE"
+          ],
+          "422": [
+            "VALIDATION_ERROR"
+          ],
+          "503": [
+            "RULE_SUGGESTIONS_RULES_UNAVAILABLE"
+          ]
+        }
+      }
     }
   },
   "components": {
@@ -5251,6 +5654,321 @@
         ],
         "additionalProperties": false,
         "description": "纠错请求启用记住商户后返回；不表示后续样本的分类正确率。"
+      },
+      "RuleSuggestionScanInput": {
+        "type": "object",
+        "description": "生成规则建议的请求。",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "description": "缺省为本地。本轮收到 allow_ai 仍只运行本地词典。",
+            "enum": [
+              "local",
+              "allow_ai"
+            ],
+            "default": "local"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "RuleSuggestionScope": {
+        "type": "object",
+        "description": "本次入账记录扫描范围。",
+        "properties": {
+          "status": {
+            "type": "string",
+            "const": "confirmed",
+            "description": "只扫描已入账记录。"
+          },
+          "limit": {
+            "type": "integer",
+            "description": "本次扫描的记录上限。",
+            "minimum": 1
+          },
+          "scanned_count": {
+            "type": "integer",
+            "description": "进入扫描窗口的交易笔数。",
+            "minimum": 0
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "是否有扫描上限之外的历史记录。"
+          }
+        },
+        "required": [
+          "status",
+          "limit",
+          "scanned_count",
+          "truncated"
+        ],
+        "additionalProperties": false
+      },
+      "RuleSuggestionExclusions": {
+        "type": "object",
+        "description": "扫描排除的匿名统计。",
+        "properties": {
+          "aggregator_transactions": {
+            "type": "integer",
+            "description": "按渠道规则排除的交易笔数。",
+            "minimum": 0
+          },
+          "aggregator_merchants": {
+            "type": "integer",
+            "description": "按渠道规则排除的平台商户组合数。",
+            "minimum": 0
+          },
+          "ineligible_transactions": {
+            "type": "integer",
+            "description": "因商户键或流向不适用而排除的交易笔数。",
+            "minimum": 0
+          },
+          "existing_rule_merchants": {
+            "type": "integer",
+            "description": "已有规则的平台商户组合数，含停用规则。",
+            "minimum": 0
+          },
+          "ambiguous_merchants": {
+            "type": "integer",
+            "description": "本地证据冲突的平台商户组合数。",
+            "minimum": 0
+          },
+          "unrecognized_merchants": {
+            "type": "integer",
+            "description": "本地词典无匹配的平台商户组合数。",
+            "minimum": 0
+          },
+          "unreadable_transactions": {
+            "type": "integer",
+            "description": "无法读取的交易笔数。",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "aggregator_transactions",
+          "aggregator_merchants",
+          "ineligible_transactions",
+          "existing_rule_merchants",
+          "ambiguous_merchants",
+          "unrecognized_merchants",
+          "unreadable_transactions"
+        ],
+        "additionalProperties": false
+      },
+      "RuleSuggestionItem": {
+        "type": "object",
+        "description": "待人工核对的一条分类规则建议。",
+        "properties": {
+          "candidate_token": {
+            "type": "string",
+            "description": "短期候选凭据，在核对和采纳之间原样传回。",
+            "minLength": 1,
+            "maxLength": 2048
+          },
+          "source": {
+            "$ref": "#/components/schemas/Source"
+          },
+          "merchant_normalized": {
+            "type": "string",
+            "description": "本人同平台商户的精确匹配键。",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "suggested_category": {
+            "$ref": "#/components/schemas/ResolvedCategory"
+          },
+          "match_count": {
+            "type": "integer",
+            "description": "同平台同商户的已入账支出笔数。",
+            "minimum": 1
+          },
+          "evidence_count": {
+            "type": "integer",
+            "description": "支持建议类别的支出笔数。",
+            "minimum": 1
+          },
+          "reason": {
+            "type": "string",
+            "description": "从本地词典生成的建议依据。"
+          },
+          "origin": {
+            "type": "string",
+            "const": "local_dictionary",
+            "description": "本地词典识别。"
+          }
+        },
+        "required": [
+          "candidate_token",
+          "source",
+          "merchant_normalized",
+          "suggested_category",
+          "match_count",
+          "evidence_count",
+          "reason",
+          "origin"
+        ],
+        "additionalProperties": false
+      },
+      "RuleSuggestionScanResult": {
+        "type": "object",
+        "description": "本地规则建议及匿名扫描统计。",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "const": "local",
+            "description": "本轮实际使用的本地模式。"
+          },
+          "ai_status": {
+            "type": "string",
+            "description": "未请求 AI，或因本轮未开启而使用本地模式。",
+            "enum": [
+              "not_requested",
+              "disabled"
+            ]
+          },
+          "scope": {
+            "$ref": "#/components/schemas/RuleSuggestionScope"
+          },
+          "exclusions": {
+            "$ref": "#/components/schemas/RuleSuggestionExclusions"
+          },
+          "candidate_limit_reached": {
+            "type": "boolean",
+            "description": "是否存在返回上限之外的候选。"
+          },
+          "expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "候选统一失效时间，空结果时为 null。",
+            "format": "date-time"
+          },
+          "items": {
+            "type": "array",
+            "description": "待人工核对的候选。",
+            "maxItems": 100,
+            "items": {
+              "$ref": "#/components/schemas/RuleSuggestionItem"
+            }
+          }
+        },
+        "required": [
+          "mode",
+          "ai_status",
+          "scope",
+          "exclusions",
+          "candidate_limit_reached",
+          "expires_at",
+          "items"
+        ],
+        "additionalProperties": false
+      },
+      "RuleSuggestionSelection": {
+        "type": "object",
+        "description": "用户核对通过的候选和最终类别。",
+        "properties": {
+          "candidate_token": {
+            "type": "string",
+            "description": "短期候选凭据，在核对和采纳之间原样传回。",
+            "minLength": 1,
+            "maxLength": 2048
+          },
+          "category": {
+            "$ref": "#/components/schemas/ResolvedCategory"
+          }
+        },
+        "required": [
+          "candidate_token",
+          "category"
+        ],
+        "additionalProperties": false
+      },
+      "RuleSuggestionApplyInput": {
+        "type": "object",
+        "description": "批量采纳用户选中的规则。",
+        "properties": {
+          "items": {
+            "type": "array",
+            "description": "选中项，最多一百条。",
+            "minItems": 1,
+            "maxItems": 100,
+            "items": {
+              "$ref": "#/components/schemas/RuleSuggestionSelection"
+            }
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "additionalProperties": false
+      },
+      "RuleSuggestionReceipt": {
+        "type": "object",
+        "description": "提交项的处理结果。",
+        "properties": {
+          "index": {
+            "type": "integer",
+            "description": "选中项在提交数组中的零基位置。",
+            "minimum": 0
+          },
+          "outcome": {
+            "type": "string",
+            "description": "新增、已有规则或同请求内重复。",
+            "enum": [
+              "created",
+              "already_exists",
+              "duplicate_request"
+            ]
+          },
+          "rule_id": {
+            "type": "string",
+            "description": "新建或已有的本人规则 ID。"
+          }
+        },
+        "required": [
+          "index",
+          "outcome",
+          "rule_id"
+        ],
+        "additionalProperties": false
+      },
+      "RuleSuggestionApplyResult": {
+        "type": "object",
+        "description": "批量采纳回执。",
+        "properties": {
+          "created_count": {
+            "type": "integer",
+            "description": "本次新增的规则数。",
+            "minimum": 0
+          },
+          "already_exists_count": {
+            "type": "integer",
+            "description": "已有规则而跳过的提交项数。",
+            "minimum": 0
+          },
+          "duplicate_request_count": {
+            "type": "integer",
+            "description": "本次请求内去重的提交项数。",
+            "minimum": 0
+          },
+          "items": {
+            "type": "array",
+            "description": "按提交顺序返回逐项回执。",
+            "minItems": 1,
+            "maxItems": 100,
+            "items": {
+              "$ref": "#/components/schemas/RuleSuggestionReceipt"
+            }
+          }
+        },
+        "required": [
+          "created_count",
+          "already_exists_count",
+          "duplicate_request_count",
+          "items"
+        ],
+        "additionalProperties": false
       }
     }
   }

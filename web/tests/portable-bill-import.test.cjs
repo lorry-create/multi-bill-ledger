@@ -376,6 +376,84 @@ test("Ping An desktop action sends the selected debit account and follows its ow
   assert.equal(remote.submits.length, 0);
 });
 
+test("Alipay and Ping An submit one continuous range and follow one review", async () => {
+  for (const source of ["alipay", "bank"]) {
+    const submitted = [];
+    const accounts = [{ id: "pa-debit", bank_code: "pingan", account_type: "debit", enabled: true,
+      alias: "合成银行卡", card_last4: "8842" }];
+    let run;
+    const ui = desktop({ accounts, api: {
+      async createMonthlySyncRuns(body, token) {
+        assert.equal(token, "test-csrf");
+        submitted.push(body);
+        run = { id: source + "-single", source, monthly_request_id: body.request_id, status: "queued",
+          target_month: body.start_month, target_end_month: body.end_month, account_id: body.account_id };
+        return { request_id: body.request_id, items: [run] };
+      },
+      async getSyncRun(id) {
+        assert.equal(id, run.id);
+        return { ...run, status: "needs_review", import_batch_id: source + "-review" };
+      },
+    } });
+    await tick();
+    ui.state.months[source] = "2024-11";
+    ui.state.endMonths[source] = "2025-01";
+    await ui.state.acquire(source);
+    assert.equal(submitted.length, 1);
+    assert.equal(ui.submits.length, 0);
+    assert.equal(submitted[0].start_month, "2024-11");
+    assert.equal(submitted[0].end_month, "2025-01");
+    assert.equal(submitted[0].target_months, undefined);
+    assert.equal(submitted[0].account_id, source === "bank" ? "pa-debit" : undefined);
+    assert.equal(ui.state.occupied.value, true);
+    await ui.poll();
+    assert.equal(ui.state.occupied.value, false);
+    const html = await ui.render();
+    assert.ok(html.includes("/import/" + source + "-review"));
+    assert.ok(html.includes("2024-11 至 2025-01"));
+    ui.unmount();
+  }
+});
+
+test("WeChat has a single month entry and submits a single-month task", async () => {
+  const ui = desktop();
+  const html = await ui.render();
+  assert.match(html, /aria-label="微信账期"/);
+  assert.doesNotMatch(html, /微信账期开始月份|微信账期结束月份|添加月份/);
+  ui.state.months.wechat = "2024-11";
+  await ui.state.acquire("wechat");
+  assert.deepEqual(ui.submits, [{ source: "wechat", target_month: "2024-11", require_review: true }]);
+  ui.unmount();
+});
+
+test("invalid ranges do not submit and a lost response looks up the exact request", async () => {
+  let submitted;
+  const ui = desktop({ api: {
+    async createMonthlySyncRuns(body) { submitted = body; throw new TypeError("lost response"); },
+    async getMonthlySyncRuns(id) {
+      assert.equal(id, submitted.request_id);
+      return { request_id: id, items: [{ id: "one-run", monthly_request_id: id, source: "alipay",
+        target_month: submitted.start_month, target_end_month: submitted.end_month, status: "running" }] };
+    },
+  } });
+  ui.state.months.alipay = "2024-11";
+  for (const end of ["2024-10", "2025-02", "9999-01"]) {
+    ui.state.endMonths.alipay = end;
+    await ui.state.acquire("alipay");
+    assert.equal(submitted, undefined);
+    assert.match(await ui.render(), /3 个连续月份/);
+  }
+  ui.state.endMonths.alipay = "2025-01";
+  await ui.state.acquire("alipay");
+  assert.match(await ui.render(), /任务可能已提交/);
+  await ui.state.recoverSubmission("alipay");
+  assert.equal(ui.state.occupied.value, true);
+  assert.equal(ui.state.tasks.alipay.id, "one-run");
+  assert.equal(ui.state.tasks.alipay.target_end_month, "2025-01");
+  assert.equal(ui.submits.length, 0);
+  ui.unmount();
+});
+
 test("first Windows WeChat click installs once, binds, waits for heartbeat and tracks only the accepted ID", async () => {
   let checks = 0;
   const ui = desktop({ api: {
@@ -620,6 +698,14 @@ test("Alipay batch failures link to the existing batch and expose only known cod
       assert.match(syncText.syncRunText({ ...failed, browser_upload: true }), /分批导入/);
     }
   }
+});
+
+test("Ping An displays calendar progress and the explicit date-selection fallback", () => {
+  const setting = "正在设置网银起止日期。";
+  const manual = "请在平安网银设置所选账期的起止日期，再点击查询。助手核对后会继续。";
+  assert.equal(syncText.syncRunText({ source: "bank", status: "running", message: setting }), setting);
+  assert.equal(syncText.syncRunText({ source: "bank", status: "waiting_login", message: manual }), manual);
+  assert.equal(syncText.syncRunText({ source: "bank", status: "running", message: "unrecognized text" }), "正在打开平安网银窗口。");
 });
 
 test("WeChat distinguishes a clipped card and month verification from missing files", () => {

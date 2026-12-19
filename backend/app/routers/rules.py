@@ -7,16 +7,22 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, Response
 from sqlalchemy.orm import Session
 
-from ..contracts import ClassificationRule, Error, RuleInput, RuleList, RulePatch
+from ..contracts import (
+    ClassificationRule, Error, ErrorDetails, FieldError, RuleInput, RuleList, RulePatch,
+    RuleSuggestionApplyInput, RuleSuggestionApplyResult, RuleSuggestionScanInput, RuleSuggestionScanResult,
+)
 from ..deps import AuthContext, get_db, require_csrf, require_session
+from ..errors import ApiError
+from ..services import rule_suggestions as suggestion_service
 from ..services import rules as rule_service
 
 router = APIRouter(prefix="/api/classification-rules", tags=["个人规则页"])
 
 _ERR = {"model": Error, "description": "统一错误结构"}
+_NO_STORE = {"headers": {"Cache-Control": {"schema": {"type": "string", "const": "no-store"}}}}
 
 
 @router.get("", response_model=RuleList, responses={401: _ERR})
@@ -46,6 +52,49 @@ def create_rule(
         request.app.state.settings.data_encryption_key,
         user_id=auth.user.id,
         payload=payload,
+    )
+
+
+@router.post(
+    "/suggestions/scan",
+    operation_id="scanRuleSuggestions",
+    response_model=RuleSuggestionScanResult,
+    responses={200: _NO_STORE, 401: _ERR, 403: _ERR, 422: _ERR, 503: _ERR},
+)
+def scan_rule_suggestions(
+    payload: RuleSuggestionScanInput,
+    request: Request,
+    response: Response,
+    auth: AuthContext = Depends(require_csrf),
+    db: Session = Depends(get_db),
+) -> RuleSuggestionScanResult:
+    if payload.mode is None:
+        message = "模式必须为 local 或 allow_ai"
+        raise ApiError("VALIDATION_ERROR", 422, message, ErrorDetails(fields=[FieldError(
+            field="mode", row_id=None, code="RULE_SUGGESTION_MODE_INVALID", message=message,
+        )]))
+    response.headers["Cache-Control"] = "no-store"
+    return suggestion_service.scan_rule_suggestions(
+        db, auth.user.id, request.app.state.settings.data_encryption_key, allow_ai=payload.mode == "allow_ai",
+    )
+
+
+@router.post(
+    "/suggestions/apply",
+    operation_id="applyRuleSuggestions",
+    response_model=RuleSuggestionApplyResult,
+    responses={200: _NO_STORE, 401: _ERR, 403: _ERR, 404: _ERR, 409: _ERR, 422: _ERR, 503: _ERR},
+)
+def apply_rule_suggestions(
+    payload: RuleSuggestionApplyInput,
+    request: Request,
+    response: Response,
+    auth: AuthContext = Depends(require_csrf),
+    db: Session = Depends(get_db),
+) -> RuleSuggestionApplyResult:
+    response.headers["Cache-Control"] = "no-store"
+    return suggestion_service.apply_rule_suggestions(
+        db, auth.user.id, request.app.state.settings.data_encryption_key, payload,
     )
 
 

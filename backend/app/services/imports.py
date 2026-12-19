@@ -869,6 +869,7 @@ def _save_review_parts(
         db.add(models.SyncRun(
             id=str(uuid.uuid4()), user_id=batch.user_id, token_id=run.token_id,
             source=batch.source, trigger_type=run.trigger_type, target_month=run.target_month,
+            target_end_month=run.target_end_month,
             status="needs_review", auto_confirm=False, import_batch_id=child.id,
             # A null key denotes a replay and suppresses the confirmed count in sync history.
             idempotency_key=f"split:{child.id}",

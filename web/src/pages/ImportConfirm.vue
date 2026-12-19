@@ -15,6 +15,7 @@ import type {
   Category,
   ConfirmInput,
   FlowType,
+  Issue,
   Source,
   TransactionDraft,
 } from "../api";
@@ -103,6 +104,29 @@ const batchRuleSources = computed(() => {
   if (!data || data.status !== "pending_review" || !data.rows.length) return null;
   const hits = data.rows.filter((row) => row.classification_source === "user_rule").length;
   return { hits, other: data.rows.length - hits };
+});
+const batchIssueGroups = computed(() => {
+  const numbers = new Map(rows.value.map((item, index) => [item.row.row_id, index + 1]));
+  const groups: { issue: Issue; rowIds: Set<string>; rowNumbers: number[] }[] = [];
+  const hints = new Map<string, (typeof groups)[number]>();
+  for (const issue of batch.value?.issues ?? []) {
+    if (issue.code !== "CATEGORY_UNCERTAIN" || issue.field !== "category" || !issue.row_id) {
+      groups.push({ issue, rowIds: new Set(), rowNumbers: [] });
+      continue;
+    }
+    let group = hints.get(issue.message);
+    if (!group) {
+      group = { issue, rowIds: new Set(), rowNumbers: [] };
+      hints.set(issue.message, group);
+      groups.push(group);
+    }
+    if (group.rowIds.has(issue.row_id)) continue;
+    group.rowIds.add(issue.row_id);
+    const number = numbers.get(issue.row_id);
+    if (number !== undefined) group.rowNumbers.push(number);
+  }
+  for (const group of groups) group.rowNumbers.sort((a, b) => a - b);
+  return groups;
 });
 let active = true;
 let timer: ReturnType<typeof setTimeout> | undefined;
@@ -1020,14 +1044,15 @@ async function submitResolveMissing(quickOnly = false) {
             }}
           </p>
         </div>
-        <div class="issue-list" v-if="batch.issues.length">
+        <div class="issue-list" v-if="batchIssueGroups.length">
           <h3>批次提示</h3>
-          <p
-            v-for="(issue, idx) in batch.issues"
-            :key="issue.code + (issue.row_id ?? '') + idx"
-          >
-            {{ issue.message }}
-          </p>
+          <template v-for="(group, idx) in batchIssueGroups" :key="group.issue.code + idx">
+            <details v-if="group.rowIds.size > 1">
+              <summary>{{ group.issue.message }} 共 {{ group.rowIds.size }} 笔</summary>
+              <p v-if="group.rowNumbers.length">涉及明细第 {{ group.rowNumbers.join('、') }} 笔</p>
+            </details>
+            <p v-else>{{ group.issue.message }}</p>
+          </template>
         </div>
       </aside>
       <section id="review-draft" class="draft-panel">

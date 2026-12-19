@@ -35,6 +35,9 @@ const hints = new Map(Object.entries({
   ALIPAY_BROWSER_LAUNCH_FAILED: "浏览器未能打开。请检查 Edge 或 Chrome 能否正常启动，并保持桌面解锁。",
   ALIPAY_LOGIN_TIMEOUT: "扫码登录超时。重新获取后，请在支付宝官方页面完成登录。",
   ALIPAY_PERIOD_NOT_VERIFIED: "支付宝页面的账期与选择不符，未导出。请核对月份再试。",
+  SYNC_MONTHS_INVALID: "请选择 1 至 3 个连续月份，结束月份不得早于开始月份或晚于当前月。",
+  SYNC_MONTHLY_QUEUE_REPLACED: "旧版的逐月任务已停止。请重新选择起止月份发起一次采集。",
+  ALIPAY_RANGE_FILE_COUNT: "支付宝返回了多份账单。请核对日期后在官方页面下载，再通过备用入口导入。",
   ALIPAY_DOWNLOAD_TIMEOUT: "未收到下载文件。请留意支付宝页面是否需要补充验证。",
   ALIPAY_DOWNLOAD_INCOMPLETE: "支付宝下载已开始，但浏览器未完成保存。请查看浏览器下载记录。",
   ALIPAY_EXPORT_FAILED: "没能导出支付宝账单。请检查官方页面提示后重试，或使用备用文件导入。",
@@ -91,20 +94,31 @@ const wechatStages = new Set([
   "已保存微信账单，正在上传归账…",
 ]);
 
+export function syncRunPeriod(task: SyncRunItem) {
+  if (task.target_end_month && task.target_end_month !== task.target_month) {
+    return `${task.target_month} 至 ${task.target_end_month}`;
+  }
+  return task.target_month || "实时流水";
+}
+
 function alipayWaitText(task: SyncRunItem) {
   // 只渲染已知步骤，日期由归账所选月份计算，不透传桌面环境文本。
   const month = task.target_month;
-  if (month && /^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
-    const [year, number] = month.split("-").map(Number);
-    const last = new Date(year, number, 0).getDate();
+  const end = task.target_end_month || month;
+  const valid = /^\d{4}-(0[1-9]|1[0-2])$/;
+  if (month && end && valid.test(month) && valid.test(end)) {
+    const [year, number] = end.split("-").map(Number);
+    const today = new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Shanghai" });
+    const last = today.startsWith(`${end}-`) ? today.slice(-2) : String(new Date(year, number, 0).getDate());
+    const period = syncRunPeriod(task);
     if (task.message?.startsWith("请在支付宝交易记录")) {
-      return `请在支付宝「交易时间」点「自定义」，选择 ${month}-01 至 ${month}-${last} 后点「搜索」。归账核对账期后会继续下载。`;
+      return `请在支付宝「交易时间」点「自定义」，选择 ${month}-01 至 ${end}-${last} 后点「搜索」。归账核对账期后会继续下载。`;
     }
     if (task.message?.startsWith("已核对") && task.message.includes("Excel 格式")) {
-      return `已核对 ${month} 账期。请在交易记录中点「Excel 格式」下载账单。`;
+      return `已核对 ${period} 账期。请在交易记录中点「Excel 格式」下载账单。`;
     }
     if (task.message?.startsWith("已核对") && task.message.includes("下载验证")) {
-      return `已核对 ${month} 账期，正在等待下载。若支付宝要求验证，请在官方窗口完成。`;
+      return `已核对 ${period} 账期，正在等待下载。若支付宝要求验证，请在官方窗口完成。`;
     }
   }
   return "等待你在支付宝官方页面扫码或验证，完成后将继续采集。";
@@ -114,6 +128,9 @@ const pinganStages = new Set([
   "已登录，正在打开账户菜单。",
   "正在打开交易明细。",
   "已选择上月，正在核对起止日期。",
+  "正在设置网银起止日期。",
+  "请在平安网银设置所选账期的起止日期，再点击查询。助手核对后会继续。",
+  "请在平安网银核对所选银行卡和账期，再点击查询。",
   "已触发网银查询，等待所选月的交易明细。",
   "已核对网银结果中的卡片、日期区间和交易日期。",
   "已自动点击网银下载，正在接收文件。",
@@ -135,7 +152,9 @@ export function syncRunText(task?: SyncRunItem) {
       return task.source === "alipay" ? alipayWaitText(task) : "请在电脑微信中完成登录或验证。";
     case "running":
       if (task.browser_upload || (task.source === "bank" && task.import_batch_id)) return "正在处理账单文件。";
-      if (task.source === "bank") return "正在打开平安网银窗口。";
+      if (task.source === "bank") {
+        return task.message && pinganStages.has(task.message) ? task.message : "正在打开平安网银窗口。";
+      }
       if (task.source === "alipay") return "正在获取支付宝账单。如页面要求扫码或下载验证，请本人完成。";
       return task.message && wechatStages.has(task.message) ? task.message : "微信采集进行中，请保持微信窗口可见。";
     case "failed":

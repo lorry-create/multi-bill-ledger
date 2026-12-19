@@ -75,6 +75,7 @@ class SyncApiClient:
         hostname: str | None = None,
         claim_limit: int | None = None,
         can_collect_pingan: bool = False,
+        can_collect_month_range: bool = False,
     ) -> dict[str, Any]:
         connectors = {
             src: {"status": status}
@@ -89,6 +90,8 @@ class SyncApiClient:
             payload["claim_limit"] = claim_limit
         if can_collect_pingan:
             payload["can_collect_pingan"] = True
+        if can_collect_month_range:
+            payload["can_collect_month_range"] = True
         resp = self._client.post(
             "/api/sync/agent/heartbeat",
             json=payload,
@@ -136,14 +139,20 @@ class SyncApiClient:
         auto_confirm: bool | None = None,
         idempotency_key: str | None = None,
         account_last4: str | None = None,
+        target_end_month: str | None = None,
     ) -> dict[str, Any]:
         raw = file_path.read_bytes()
         digest = hashlib.sha256(raw).hexdigest()[:24]
-        idem = idempotency_key or f"file:{source}:{target_month or 'auto'}:{digest}"
+        scope = target_month or "auto"
+        if target_end_month:
+            scope = f"{scope}:{target_end_month}"
+        idem = idempotency_key or f"file:{source}:{scope}:{digest}"
 
         data: dict[str, str] = {"source": source}
         if target_month:
             data["target_month"] = target_month
+        if target_end_month:
+            data["target_end_month"] = target_end_month
         if run_id:
             data["run_id"] = run_id
         if auto_confirm is not None:

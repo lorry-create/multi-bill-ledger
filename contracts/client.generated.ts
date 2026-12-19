@@ -47,6 +47,15 @@ export type ResolvedCategory = "dining" | "transport" | "shopping" | "salary" | 
 export type NetExpenseEvidenceSide = { "disposition": "excluded" | "retained" | "outside_month" | "already_accounted"; "delta_fen": number; "source"?: Source; "date"?: string; "flow_type"?: FlowType; "amount_fen"?: number };
 export type NetExpenseAdjustment = { "link_id": string; "relation_type": "r1_same_expense" | "r3_internal_transfer" | "r4_refund_dedupe"; "adjustment_fen": number; "primary": NetExpenseEvidenceSide; "secondary": NetExpenseEvidenceSide };
 export type RememberRuleResult = { "status": "saved" | "skipped"; "reason"?: "merchant_missing" | "category_pending" | "merchant_unusable"; "rule_id"?: string };
+export type RuleSuggestionScanInput = { "mode"?: "local" | "allow_ai" };
+export type RuleSuggestionScope = { "status": "confirmed"; "limit": number; "scanned_count": number; "truncated": boolean };
+export type RuleSuggestionExclusions = { "aggregator_transactions": number; "aggregator_merchants": number; "ineligible_transactions": number; "existing_rule_merchants": number; "ambiguous_merchants": number; "unrecognized_merchants": number; "unreadable_transactions": number };
+export type RuleSuggestionItem = { "candidate_token": string; "source": Source; "merchant_normalized": string; "suggested_category": ResolvedCategory; "match_count": number; "evidence_count": number; "reason": string; "origin": "local_dictionary" };
+export type RuleSuggestionScanResult = { "mode": "local"; "ai_status": "not_requested" | "disabled"; "scope": RuleSuggestionScope; "exclusions": RuleSuggestionExclusions; "candidate_limit_reached": boolean; "expires_at": string | null; "items": Array<RuleSuggestionItem> };
+export type RuleSuggestionSelection = { "candidate_token": string; "category": ResolvedCategory };
+export type RuleSuggestionApplyInput = { "items": Array<RuleSuggestionSelection> };
+export type RuleSuggestionReceipt = { "index": number; "outcome": "created" | "already_exists" | "duplicate_request"; "rule_id": string };
+export type RuleSuggestionApplyResult = { "created_count": number; "already_exists_count": number; "duplicate_request_count": number; "items": Array<RuleSuggestionReceipt> };
 
 export type OperationArgs = {
 "health": {  };
@@ -69,6 +78,8 @@ export type OperationArgs = {
 "putBudget": { body: BudgetInput };
 "exportTransactions": { query?: { "date_from"?: string; "date_to"?: string; "category"?: Category; "source"?: Source; "account_id"?: string; "flow_type"?: FlowType; "exclude_reconciled"?: boolean } };
 "exportMonthlyPdf": { query: { "month": string } };
+"scanRuleSuggestions": { body: RuleSuggestionScanInput };
+"applyRuleSuggestions": { body: RuleSuggestionApplyInput };
 };
 export type OperationResults = {
 "health": { "status": "ok" };
@@ -91,6 +102,8 @@ export type OperationResults = {
 "putBudget": Budget;
 "exportTransactions": Blob;
 "exportMonthlyPdf": Blob;
+"scanRuleSuggestions": RuleSuggestionScanResult;
+"applyRuleSuggestions": RuleSuggestionApplyResult;
 };
 type OperationId = keyof OperationArgs;
 const OPERATIONS = {
@@ -253,6 +266,22 @@ const OPERATIONS = {
     "status": 200,
     "binary": true,
     "csrf": false
+  },
+  "scanRuleSuggestions": {
+    "path": "/api/classification-rules/suggestions/scan",
+    "method": "POST",
+    "media": "application/json",
+    "status": 200,
+    "binary": false,
+    "csrf": true
+  },
+  "applyRuleSuggestions": {
+    "path": "/api/classification-rules/suggestions/apply",
+    "method": "POST",
+    "media": "application/json",
+    "status": 200,
+    "binary": false,
+    "csrf": true
   }
 } as const;
 
@@ -312,3 +341,5 @@ export function getMonthlyReport(args: OperationArgs["getMonthlyReport"], csrfTo
 export function putBudget(args: OperationArgs["putBudget"], csrfToken?: string): Promise<OperationResults["putBudget"]> { return callApi("putBudget", args, csrfToken); }
 export function exportTransactions(args: OperationArgs["exportTransactions"], csrfToken?: string): Promise<OperationResults["exportTransactions"]> { return callApi("exportTransactions", args, csrfToken); }
 export function exportMonthlyPdf(args: OperationArgs["exportMonthlyPdf"], csrfToken?: string): Promise<OperationResults["exportMonthlyPdf"]> { return callApi("exportMonthlyPdf", args, csrfToken); }
+export function scanRuleSuggestions(args: OperationArgs["scanRuleSuggestions"], csrfToken?: string): Promise<OperationResults["scanRuleSuggestions"]> { return callApi("scanRuleSuggestions", args, csrfToken); }
+export function applyRuleSuggestions(args: OperationArgs["applyRuleSuggestions"], csrfToken?: string): Promise<OperationResults["applyRuleSuggestions"]> { return callApi("applyRuleSuggestions", args, csrfToken); }

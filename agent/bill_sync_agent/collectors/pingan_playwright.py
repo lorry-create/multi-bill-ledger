@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-import calendar
 import re
 import time
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from threading import Event
 from urllib.parse import urlsplit
@@ -15,6 +14,8 @@ from zipfile import BadZipFile, ZipFile
 
 from ..desktop import browser_desktop_ready, system_browsers
 from .base import CollectResult
+from .statement_calendar import CALENDAR_PANEL
+from .statement_period import CST as _CST, month_bounds
 
 
 PINGAN_LOGIN = (
@@ -32,19 +33,18 @@ _ACCOUNT = re.compile(
 )
 _WEB_CARD = re.compile(r"平安(?:银行)?(?:储蓄卡|借记卡)[（(]([0-9]{4})[）)]")
 _WEB_ROW_DATE = re.compile(r"(?m)^\s*(\d{4}[-/]\d{2}[-/]\d{2})\s+\d{2}:\d{2}(?::\d{2})?")
-_CST = timezone(timedelta(hours=8))
+_MANUAL_DATES = "请在平安网银设置所选账期的起止日期，再点击查询。助手核对后会继续。"
 
 # The deployed web grid places the chosen account above two calendar inputs.
 # Read rendered controls and the first date column, without inspecting network
 # payloads or retaining other cells in the transaction table.
-_WEB_FORM = r"""query => {
+_WEB_FORM = r"""(query, field) => {
     const visible = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
     const iso = /^\d{4}[-/]\d{2}[-/]\d{2}$/;
     let formWithoutRows = null;
     for (let pane = query.parentElement; pane; pane = pane.parentElement) {
         const inputs = [...pane.querySelectorAll('input')].filter(el => visible(el) && iso.test(el.value.trim()));
-        const dates = inputs.map(el => ({ value: el.value.trim().replaceAll('/', '-'),
-            editable: !el.readOnly && !el.disabled, native: el.type === 'date' }));
+        const dates = inputs.map(el => el.value.trim().replaceAll('/', '-'));
         if (dates.length !== 2 || !/日\s*期/.test(pane.innerText) || !/账\s*号\s*[:：]/.test(pane.innerText)) continue;
         const texts = [...pane.querySelectorAll('select')].filter(visible).map(el => el.selectedOptions[0]?.text || '');
         const table = [...pane.querySelectorAll('table, [role=table], [role=grid]')].find(el => visible(el)
@@ -54,11 +54,34 @@ _WEB_FORM = r"""query => {
             .map(tr => [...tr.querySelectorAll('td, [role=cell], [role=gridcell]')].find(visible)
                 ?.innerText.trim().match(/^\d{4}[-/]\d{2}[-/]\d{2}(?!\d)/)?.[0])
             .filter(Boolean).map(value => value.replaceAll('/', '-'));
-        const view = {dates, cards: [...texts,...account], rowDates};
-        if (table) return view;
-        formWithoutRows ||= view;
+        const form = {view: {dates, cards: [...texts,...account], rowDates}, inputs};
+        if (table) { formWithoutRows = form; break; }
+        formWithoutRows ||= form;
     }
-    return formWithoutRows;
+    if (!formWithoutRows) return null;
+    if (!field) return formWithoutRows.view;
+    const tails = new Set(formWithoutRows.view.cards.flatMap(text =>
+        [...text.matchAll(/平安(?:银行)?(?:储蓄卡|借记卡)[（(]([0-9]{4})[）)]/g)].map(match => match[1])));
+    return tails.size === 1 && tails.has(field.tail) ? formWithoutRows.inputs[field.index] : null;
+}"""
+
+
+_CALENDAR_TRIGGER = r"""input => {
+    const field = input.getBoundingClientRect();
+    for (let pane = input.parentElement; pane && pane !== document.body; pane = pane.parentElement) {
+        const triggers = [...pane.querySelectorAll('button,a,[role=button],[onclick],img,svg,span,i,label')].filter(el => {
+            if (el.contains(input) || !el.getClientRects().length) return false;
+            const rect = el.getBoundingClientRect();
+            if (!rect.width || rect.width > 48 || rect.height > 48 || rect.top >= field.bottom || rect.bottom <= field.top
+                || rect.left < field.right - 42 || rect.right > field.right + 42) return false;
+            const hint = [el.id, el.getAttribute('class'), el.getAttribute('title'), el.getAttribute('aria-label')].join(' ');
+            return /日历|日期|calendar|date/i.test(hint) || el.matches('button,[role=button],img,svg')
+                || getComputedStyle(el).cursor === 'pointer';
+        });
+        const buttons = triggers.filter(el => !triggers.some(parent => parent !== el && parent.contains(el)));
+        if (buttons.length) return buttons.length === 1 ? buttons[0] : null;
+    }
+    return null;
 }"""
 
 
@@ -82,12 +105,8 @@ def _bank_url(value: str) -> bool:
         return False
 
 
-def statement_range(month: str, today: date | None = None) -> tuple[date, date]:
-    now = today or datetime.now(_CST).date()
-    start = date.fromisoformat(f"{month}-01")
-    if start > now:
-        raise ValueError("future statement")
-    return start, min(now, start.replace(day=calendar.monthrange(start.year, start.month)[1]))
+def statement_range(month: str, today: date | None = None, *, end_month: str | None = None) -> tuple[date, date]:
+    return month_bounds(month, end_month, today)
 
 
 def verified_statement(text: str, tail: str, dates: tuple[date, date]) -> bool:
@@ -149,10 +168,77 @@ async def _read_web_query(query, tail: str, text: str) -> _WebQuery | None:
     view = await query.evaluate(_WEB_FORM, timeout=700)
     if not view or {number for text in view["cards"] for number in _WEB_CARD.findall(text)} != {tail}:
         return None
-    first, last = view["dates"]
     return _WebQuery(
-        (first["value"], last["value"]), tuple(view["rowDates"]) or _rendered_row_dates(text),
+        tuple(view["dates"]), tuple(view["rowDates"]) or _rendered_row_dates(text),
     )
+
+
+async def _pick_calendar_date(frame, field, target: date, stop: Event) -> bool:
+    from playwright.async_api import TimeoutError
+
+    month_index = target.year * 12 + target.month - 1
+    args = {"target": month_index, "day": target.day, "expected": None}
+    await field.click(timeout=800)
+    try:
+        panel = await frame.wait_for_function(CALENDAR_PANEL, arg=args, timeout=700)
+    except TimeoutError:
+        trigger = await field.evaluate_handle(_CALENDAR_TRIGGER)
+        try:
+            button = trigger.as_element()
+            if button is None:
+                return False
+            await button.click(timeout=800)
+        finally:
+            await trigger.dispose()
+        panel = await frame.wait_for_function(CALENDAR_PANEL, arg=args, timeout=1000)
+
+    deadline = time.monotonic() + 15
+    while True:
+        try:
+            current = await panel.evaluate("panel => panel.monthIndex")
+            if stop.is_set() or not _bank_url(frame.url) or time.monotonic() >= deadline or abs(current - month_index) > 36:
+                return False
+            control = (await panel.get_property("control")).as_element()
+            try:
+                if control is None:
+                    return False
+                await control.click(timeout=800)
+            finally:
+                if control is not None:
+                    await control.dispose()
+        finally:
+            await panel.dispose()
+        if current == month_index:
+            return True
+        args["expected"] = current + (1 if current < month_index else -1)
+        panel = await frame.wait_for_function(CALENDAR_PANEL, arg=args, timeout=850)
+
+
+async def _set_custom_range(frame, query, tail: str, web: _WebQuery, dates: tuple[date, date], stop: Event) -> bool:
+    order = (1, 0) if web.values[1] < dates[0].isoformat() else (0, 1)
+    for index in order:
+        if stop.is_set():
+            return False
+        handle = await query.evaluate_handle(_WEB_FORM, {"tail": tail, "index": index}, timeout=700)
+        try:
+            field = handle.as_element()
+            if field is None:
+                return False
+            target = dates[index].isoformat()
+            existing = (await field.input_value(timeout=800)).strip()
+            if existing.replace("/", "-") == target:
+                continue
+            if await field.is_editable():
+                await field.fill(target.replace("-", "/") if "/" in existing else target, timeout=800)
+                await field.press("Tab", timeout=800)
+                if (await field.input_value(timeout=800)).strip().replace("/", "-") == target:
+                    continue
+            if not await _pick_calendar_date(frame, field, dates[index], stop):
+                return False
+        finally:
+            await handle.dispose()
+    updated = await _read_web_query(query, tail, "")
+    return updated is not None and updated.values == tuple(day.isoformat() for day in dates)
 
 
 async def _download_control(frame):
@@ -235,13 +321,14 @@ def _download_suffix(path: Path, suggested: str) -> str | None:
 
 
 class PinganPlaywrightCollector:
-    def collect(self, *, month: str, account_last4: str, directory: Path, stop: Event, on_waiting) -> CollectResult:
+    def collect(self, *, month: str, account_last4: str, directory: Path, stop: Event, on_waiting,
+                end_month: str | None = None) -> CollectResult:
         if not browser_desktop_ready():
             return self._failure(month, "NON_INTERACTIVE_SESSION")
         if not re.fullmatch(r"[0-9]{4}", account_last4 or ""):
             return self._failure(month, "PINGAN_ACCOUNT_INVALID")
         try:
-            dates = statement_range(month)
+            dates = statement_range(month, end_month=end_month)
         except ValueError:
             return self._failure(month, "PINGAN_PERIOD_INVALID")
         return asyncio.run(self._collect(month, account_last4, dates, directory, stop, on_waiting))
@@ -297,7 +384,10 @@ class PinganPlaywrightCollector:
         export_url = None
         legacy_queried = False
         nav_attempts: set[str] = set()
+        shortcut_checked = False
         shortcut_attempted = False
+        custom_attempted = False
+        manual_hint = False
         query_start: float | None = None
         before_rows: tuple[str, ...] = ()
         verified_once = False
@@ -333,12 +423,25 @@ class PinganPlaywrightCollector:
                         web = await _read_web_query(query, tail, lines) if query is not None else None
                         target_values = tuple(day.isoformat() for day in dates)
                         if web is not None:
-                            if query_start is None and web.values != target_values and not shortcut_attempted:
-                                before_rows = web.row_dates
-                                shortcut_attempted = await _set_previous_month(frame, dates)
-                                if shortcut_attempted:
-                                    on_waiting("已选择上月，正在核对起止日期。")
-                                    continue
+                            if query_start is None and web.values != target_values:
+                                if not shortcut_checked:
+                                    shortcut_checked = True
+                                    before_rows = web.row_dates
+                                    shortcut_attempted = await _set_previous_month(frame, dates)
+                                    if shortcut_attempted:
+                                        on_waiting("已选择上月，正在核对起止日期。")
+                                        continue
+                                if not custom_attempted:
+                                    custom_attempted = True
+                                    on_waiting("正在设置网银起止日期。")
+                                    try:
+                                        if await _set_custom_range(frame, query, tail, web, dates, stop):
+                                            continue
+                                    except Error:
+                                        pass  # An unsupported or redrawn calendar can be operated by the user.
+                                if not manual_hint and not stop.is_set():
+                                    manual_hint = True
+                                    on_waiting(_MANUAL_DATES)
                             if query_start is None and web.values == target_values:
                                 # A shortcut can itself refresh the grid; otherwise submit the read-only query.
                                 if not shortcut_attempted or web.row_dates == before_rows or not web.matches(dates):
@@ -358,6 +461,9 @@ class PinganPlaywrightCollector:
                             if query is None:
                                 await _navigate_detail(frame, lines, nav_attempts, on_waiting)
                             legacy_queried = await _apply_query(frame, lines, tail, dates)
+                            if query is not None and not legacy_queried and not manual_hint and "交易时间" in lines:
+                                manual_hint = True
+                                on_waiting("请在平安网银核对所选银行卡和账期，再点击查询。")
                     except Error:
                         # Navigation and grid redraw can detach controls between observations.
                         continue

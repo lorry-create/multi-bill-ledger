@@ -12,7 +12,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Optional
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt
+from pydantic import UUID4, BaseModel, ConfigDict, Field, StrictInt
 
 from .contracts import FlowType, Source
 
@@ -106,6 +106,16 @@ class SyncRunCreateInput(BaseModel):
     account_id: Optional[str] = Field(default=None, min_length=1, max_length=36)
 
 
+class SyncMonthlyRunCreateInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    request_id: UUID4
+    source: Source
+    start_month: str = Field(pattern=r"^[0-9]{4}-(0[1-9]|1[0-2])$")
+    end_month: str = Field(pattern=r"^[0-9]{4}-(0[1-9]|1[0-2])$")
+    account_id: Optional[str] = Field(default=None, min_length=1, max_length=36)
+
+
 class SyncRunItem(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -114,6 +124,8 @@ class SyncRunItem(BaseModel):
     trigger_type: SyncTriggerType
     browser_upload: bool = False
     target_month: Optional[str] = None
+    target_end_month: Optional[str] = None
+    monthly_request_id: Optional[str] = None
     account_id: Optional[str] = None
     status: SyncRunStatus
     import_batch_id: Optional[str] = None
@@ -126,12 +138,23 @@ class SyncRunItem(BaseModel):
     created_at: datetime
     started_at: Optional[datetime] = None
     finished_at: Optional[datetime] = None
+    can_delete: bool = False
 
 
 class SyncRunList(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     items: list[SyncRunItem]
+    deletable_failure_count: int
+
+
+class SyncMonthlyRunGroup(BaseModel):
+    request_id: str
+    items: list[SyncRunItem]
+
+
+class SyncHistoryCleanupResult(BaseModel):
+    deleted_count: int
 
 
 class AgentConnectorReport(BaseModel):
@@ -148,6 +171,7 @@ class AgentHeartbeatInput(BaseModel):
     connectors: dict[Source, AgentConnectorReport] = Field(default_factory=dict)
     claim_limit: int = Field(default=10, ge=0, le=10)
     can_collect_pingan: bool = False
+    can_collect_month_range: bool = False
 
 
 class AgentPendingRun(BaseModel):
@@ -156,6 +180,7 @@ class AgentPendingRun(BaseModel):
     run_id: str
     source: Source
     target_month: Optional[str] = None
+    target_end_month: Optional[str] = None
     auto_confirm: bool = True
     account_last4: Optional[str] = None
 

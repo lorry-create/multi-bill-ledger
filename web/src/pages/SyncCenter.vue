@@ -21,8 +21,11 @@ import {
 import type { Source } from "../api";
 import {
   bindAndStartLocalAgent,
+  clearFailedSyncHistory,
+  createMonthlySyncRuns,
   createSyncRun,
   createSyncToken,
+  deleteSyncHistoryRun,
   getLocalAgentStatus,
   installLocalAgentDeps,
   listSyncConnectors,
@@ -48,7 +51,7 @@ import DesktopSyncPanel from "../components/DesktopSyncPanel.vue";
 import { sources } from "../format";
 import { notify } from "../motion";
 import { auth, errorText, withCsrfRetry } from "../session";
-import { syncErrorHint, syncRunText } from "../utils/syncRunText";
+import { syncErrorHint, syncRunPeriod, syncRunText } from "../utils/syncRunText";
 
 function defaultPreviousMonth(): string {
   const now = new Date();
@@ -94,6 +97,9 @@ const connectorStatusLabels = {
 const loading = ref(true);
 const refreshing = ref(false);
 const historyError = ref("");
+const historyDeleteError = ref("");
+const deletingHistory = ref(false);
+const deletableFailureCount = ref(0);
 const advanced = ref(false);
 const desktopBusy = ref(false);
 const fallback = ref(false);
@@ -184,6 +190,7 @@ async function loadHistory(silent = false) {
     }, reader.signal);
     if (!mounted || request !== historyVersion) return;
     runs.value = result.items;
+    deletableFailureCount.value = result.deletable_failure_count ?? 0;
     historyError.value = "";
   } catch (cause) {
     if (mounted && request === historyVersion)
@@ -197,6 +204,41 @@ async function loadHistory(silent = false) {
       refreshing.value = false;
       schedulePolling();
     }
+  }
+}
+
+async function deleteFailedHistory(run?: SyncRunItem) {
+  const userId = auth.session?.user.id;
+  const source = filterSource.value;
+  const count = deletableFailureCount.value;
+  if (!userId || deletingHistory.value || refreshing.value || (run ? !run.can_delete : !count)) return;
+  const scope = source ? sources[source] : "全部平台";
+  if (!window.confirm(run
+    ? `删除这条${sources[run.source]}失败记录？它将从同步与导入历史中移除。`
+    : `清理${scope}的 ${count} 条失败记录？范围包含当前列表未显示的失败记录。`
+  )) return;
+
+  deletingHistory.value = true;
+  historyDeleteError.value = "";
+  try {
+    const deleted = await withCsrfRetry(async (token) => {
+      if (auth.session?.user.id !== userId) throw new Error("登录账号已切换。");
+      if (!run) return (await clearFailedSyncHistory(source, token)).deleted_count;
+      await deleteSyncHistoryRun(run.id, token);
+      return 1;
+    });
+    if (!mounted || auth.session?.user.id !== userId) return;
+    if (run) runs.value = runs.value.filter((item) => item.id !== run.id);
+    else if (deleted) runs.value = runs.value.filter((item) => !item.can_delete || (source && item.source !== source));
+    if (source === filterSource.value) deletableFailureCount.value = Math.max(0, deletableFailureCount.value - deleted);
+    notify(deleted ? `已清理 ${deleted} 条失败记录` : "没有可清理的失败记录");
+    await loadHistory(true);
+  } catch (cause) {
+    if (!mounted || auth.session?.user.id !== userId) return;
+    historyDeleteError.value = errorText(cause);
+    await loadHistory(true);
+  } finally {
+    if (auth.session?.user.id === userId) deletingHistory.value = false;
   }
 }
 
@@ -245,6 +287,9 @@ watch(() => auth.session?.user.id, () => {
   advancedVersion++;
   window.clearTimeout(pollTimer);
   runs.value = [];
+  deletableFailureCount.value = 0;
+  deletingHistory.value = false;
+  historyDeleteError.value = "";
   connectors.value = [];
   tokens.value = [];
   agentOnline.value = false;
@@ -267,7 +312,7 @@ onBeforeUnmount(() => {
   window.clearTimeout(pollTimer);
 });
 
-async function triggerSync(source: Source, monthOverride?: string | null) {
+async function triggerSync(source: Source, monthOverride?: string | null, endOverride?: string | null) {
   if (desktopBusy.value || triggering.value) return;
   triggering.value = source;
   error.value = "";
@@ -278,9 +323,14 @@ async function triggerSync(source: Source, monthOverride?: string | null) {
       error.value = "请先选择微信账单账期。";
       return;
     }
-    await withCsrfRetry((token) =>
-      createSyncRun({ source, target_month: chosenMonth }, token),
-    );
+    if (source === "alipay" && chosenMonth && endOverride) {
+      const requestId = crypto.randomUUID();
+      await withCsrfRetry((token) => createMonthlySyncRuns({
+        source, request_id: requestId, start_month: chosenMonth, end_month: endOverride,
+      }, token));
+    } else {
+      await withCsrfRetry((token) => createSyncRun({ source, target_month: chosenMonth }, token));
+    }
     notify(
       agentOnline.value
         ? `已下发${sources[source]}同步任务，本地助手即将开始执行`
@@ -491,10 +541,18 @@ async function handleStopLocalAgent() {
           <button type="button" class="secondary-btn" :disabled="refreshing" @click="loadHistory()">
             <RefreshCw :size="15" :class="{ spinning: refreshing }" /> 刷新
           </button>
+          <button
+            type="button"
+            class="secondary-btn"
+            :disabled="refreshing || deletingHistory || !deletableFailureCount"
+            @click="deleteFailedHistory()"
+          >
+            <Trash2 :size="15" /> 清理失败记录
+          </button>
           <select
             v-model="filterSource"
             aria-label="按平台筛选同步记录"
-            @change="loadHistory()"
+            @change="deletableFailureCount = 0; loadHistory()"
           >
             <option value="">全部平台</option>
             <option value="alipay">支付宝</option>
@@ -518,6 +576,7 @@ async function handleStopLocalAgent() {
       </div>
 
       <p v-if="historyError" class="alert error" role="alert">历史暂时无法刷新：{{ historyError }}</p>
+      <p v-if="historyDeleteError" class="alert error" role="alert">{{ historyDeleteError }}</p>
       <div v-if="loading" class="empty-state">正在读取导入历史…</div>
       <div v-else-if="!runs.length && !historyError" class="empty-state history-empty">
         <strong>{{ filterSource || filterStatus ? "没有匹配的导入记录" : "还没有导入记录" }}</strong>
@@ -530,7 +589,7 @@ async function handleStopLocalAgent() {
           <div class="run-main">
             <div class="run-title-line">
               <strong>{{ sources[run.source] }}</strong>
-              <span class="run-month">{{ run.target_month || "实时流水" }}</span>
+              <span class="run-month">{{ syncRunPeriod(run) }}</span>
               <span class="run-trigger">{{ run.browser_upload ? "网页导入" : triggerLabels[run.trigger_type] }}</span>
               <span class="run-status" :class="statusMeta[run.status].tone">
                 <LoaderCircle
@@ -581,11 +640,20 @@ async function handleStopLocalAgent() {
               查看批次 <ArrowUpRight :size="15" />
             </RouterLink>
             <button
-              v-if="run.status === 'failed' && run.source !== 'bank' && !run.browser_upload && advanced && agentOnline"
+              v-if="run.status === 'failed' && run.can_delete"
+              type="button"
+              class="danger-text-btn"
+              :disabled="refreshing || deletingHistory"
+              @click="deleteFailedHistory(run)"
+            >
+              <Trash2 :size="14" /> 删除
+            </button>
+            <button
+              v-if="run.status === 'failed' && run.source !== 'bank' && !run.browser_upload && advanced && agentOnline && run.error_code !== 'SYNC_MONTHLY_QUEUE_REPLACED'"
               type="button"
               class="secondary-btn compact-btn"
               :disabled="desktopBusy || triggering === run.source"
-              @click="triggerSync(run.source, run.target_month ?? undefined)"
+              @click="triggerSync(run.source, run.target_month ?? undefined, run.target_end_month)"
             >
               <RotateCcw :size="14" /> 按高级设置重试
             </button>

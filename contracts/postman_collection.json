@@ -627,6 +627,82 @@
           }
         }
       ]
+    },
+    {
+      "name": "POST /api/classification-rules/suggestions/scan [scanRuleSuggestions]",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "X-CSRF-Token",
+            "value": "{{csrfToken}}"
+          }
+        ],
+        "url": "{{baseUrl}}/api/classification-rules/suggestions/scan",
+        "description": "仅扫描本人最近入账的账单，排除支付渠道与已有规则。本轮仅本地词典识别。\n请求中的版本、row_id和字段必须按实际返回核对。",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"mode\": \"local\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"成功HTTP状态\", () => pm.response.to.have.status(200));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "POST /api/classification-rules/suggestions/apply [applyRuleSuggestions]",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "X-CSRF-Token",
+            "value": "{{csrfToken}}"
+          }
+        ],
+        "url": "{{baseUrl}}/api/classification-rules/suggestions/apply",
+        "description": "采纳经人工核对的候选。已有规则保持原样，新规则只用于后续导入。\n请求中的版本、row_id和字段必须按实际返回核对。",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"items\": [\n    {\n      \"candidate_token\": \"v1.synthetic-rule-suggestion\",\n      \"category\": \"dining\"\n    }\n  ]\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"成功HTTP状态\", () => pm.response.to.have.status(200));"
+            ]
+          }
+        }
+      ]
     }
   ]
 }

@@ -1,15 +1,17 @@
 <script setup lang="ts">
-import { computed, nextTick, reactive, ref, watch } from "vue";
-import { useRoute } from "vue-router";
-import { api } from "../api";
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from "vue";
+import { useRoute, useRouter } from "vue-router";
+import { api, isDemo } from "../api";
 import type { ClassificationRule, ResolvedCategory, Source } from "../api";
 import { categories, sources } from "../format";
-import { errorText, withCsrfRetry } from "../session";
-import { ArrowRight, Plus, X } from "@lucide/vue";
+import { auth, errorText, withCsrfRetry } from "../session";
+import { ArrowRight, Plus, Sparkles, X } from "@lucide/vue";
 import PlatformLogo from "../components/PlatformLogo.vue";
+import RuleSuggestionsDialog from "../components/RuleSuggestionsDialog.vue";
 import { notify } from "../motion";
 
 const route = useRoute();
+const router = useRouter();
 const ruleFromReceipt = computed(() => typeof route.query.rule === "string" &&
   /^[A-Za-z0-9_-]{1,128}$/.test(route.query.rule) ? route.query.rule : "");
 
@@ -22,6 +24,36 @@ const rules = ref<ClassificationRule[]>([]),
   error = ref(""),
   loading = ref(true),
   saving = ref("");
+const showSuggestions = ref(false);
+const suggestionButton = ref<HTMLButtonElement>();
+let suggestionTrigger: HTMLElement | null = null;
+let listVersion = 0;
+
+function openSuggestions(event: MouseEvent) {
+  if (isDemo || !auth.session) return;
+  suggestionTrigger = event.currentTarget as HTMLElement;
+  showSuggestions.value = true;
+}
+
+async function closeSuggestions(restoreFocus = true) {
+  const trigger = suggestionTrigger;
+  suggestionTrigger = null;
+  showSuggestions.value = false;
+  if (restoreFocus) {
+    await nextTick();
+    (trigger?.isConnected ? trigger : suggestionButton.value)?.focus();
+  }
+}
+
+function createFromSuggestions() {
+  void closeSuggestions(false);
+  openCreate();
+}
+
+async function viewSuggestedRule(id: string) {
+  await closeSuggestions(false);
+  await router.replace({ query: { ...route.query, rule: id } });
+}
 
 const showCreate = ref(false),
   creating = ref(false),
@@ -89,16 +121,30 @@ async function submitCreate() {
   }
 }
 async function load() {
+  const userId = auth.session?.user.id;
+  const request = ++listVersion;
   loading.value = true;
   try {
-    rules.value = (await api.listRules({})).items;
+    const result = await api.listRules({});
+    if (request !== listVersion || userId !== auth.session?.user.id) return false;
+    rules.value = result.items;
     error.value = "";
+    return true;
   } catch (e) {
-    error.value = errorText(e);
+    if (request === listVersion && userId === auth.session?.user.id) error.value = errorText(e);
+    return false;
   } finally {
-    loading.value = false;
+    if (request === listVersion) loading.value = false;
   }
 }
+watch(() => auth.session?.user.id, (userId) => {
+  listVersion++;
+  rules.value = [];
+  error.value = "";
+  void closeSuggestions(false);
+  if (userId) void load();
+}, { flush: "sync" });
+onBeforeUnmount(() => { listVersion++; });
 watch(ruleFromReceipt, async (id) => {
   if (rules.value.length === 0) await load();
   await nextTick();
@@ -143,6 +189,9 @@ async function change(
       </div>
       <div class="rule-head-actions">
         <span v-if="!loading && !error" class="rule-count">{{ rules.length }} 条规则</span>
+        <button v-if="!isDemo" ref="suggestionButton" type="button" class="secondary-btn" @click="openSuggestions">
+          <Sparkles :size="16" /> 智能生成规则建议
+        </button>
         <button type="button" class="primary-btn" @click="openCreate">
           <Plus :size="17" /> 新增规则
         </button>
@@ -156,11 +205,15 @@ async function change(
         <button type="button" class="text-btn" @click="load">重新加载</button>
       </div>
       <div v-else-if="!rules.length" class="empty-state">
-        <strong>还没有分类规则</strong
-        ><span>可直接新增规则，或在账单页修正类别时勾选“记住该商户”。</span>
+        <strong>还没有分类规则</strong>
+        <span v-if="!isDemo">根据已入账账单找出可以记住分类的商户。核对后采纳，规则用于后续导入。</span>
+        <span v-else>可直接新增规则，或在账单页修正类别时勾选“记住该商户”。</span>
         <div class="empty-actions">
-          <button type="button" class="primary-btn" @click="openCreate">
-            <Plus :size="16" /> 新增规则
+          <button v-if="!isDemo" type="button" class="primary-btn" @click="openSuggestions">
+            <Sparkles :size="16" /> 智能生成规则建议
+          </button>
+          <button type="button" :class="isDemo ? 'primary-btn' : 'secondary-btn'" @click="openCreate">
+            <Plus :size="16" /> {{ isDemo ? "新增规则" : "手动新增规则" }}
           </button>
           <RouterLink to="/transactions" class="text-btn">前往账单修正分类</RouterLink>
         </div>
@@ -220,6 +273,9 @@ async function change(
       </template>
     </div>
   </section>
+
+  <RuleSuggestionsDialog v-if="showSuggestions && !isDemo" :refresh-rules="load"
+    @close="closeSuggestions()" @manual="createFromSuggestions" @view-rule="viewSuggestedRule" />
 
   <div
     v-if="showCreate"

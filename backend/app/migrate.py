@@ -25,8 +25,8 @@ from . import models  # noqa: F401  导入以注册全部表
 from .config import load_settings
 from .db import Base, build_engine, build_session_factory, session_scope
 
-VERSION = "011"
-NAME = "desktop_bank_run_account"
+VERSION = "014"
+NAME = "desktop_sync_month_range"
 
 
 def _ensure_incremental_columns(engine) -> None:  # noqa: ANN001
@@ -58,6 +58,13 @@ def _ensure_incremental_columns(engine) -> None:  # noqa: ANN001
             alters.append("ALTER TABLE transactions ADD COLUMN account_id VARCHAR(36)")
     if "sync_runs" in tables:
         cols = {col["name"] for col in inspector.get_columns("sync_runs")}
+        if "target_end_month" not in cols:
+            alters.append("ALTER TABLE sync_runs ADD COLUMN target_end_month VARCHAR(7)")
+        if "monthly_request_id" not in cols:
+            alters.append("ALTER TABLE sync_runs ADD COLUMN monthly_request_id VARCHAR(36)")
+        if "history_deleted_at" not in cols:
+            timestamp = models.SyncRun.__table__.c.history_deleted_at.type.compile(engine.dialect)
+            alters.append(f"ALTER TABLE sync_runs ADD COLUMN history_deleted_at {timestamp}")
         if "account_id" not in cols:
             alters.append("ALTER TABLE sync_runs ADD COLUMN account_id VARCHAR(36) REFERENCES accounts(id) ON DELETE SET NULL")
         if "auto_confirm" not in cols:

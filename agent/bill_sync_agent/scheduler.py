@@ -68,6 +68,7 @@ class SyncEngine:
         self,
         *,
         target_month: str | None = None,
+        target_end_month: str | None = None,
         run_id: str | None = None,
         auto_confirm: bool | None = None,
     ) -> dict[str, Any]:
@@ -81,7 +82,8 @@ class SyncEngine:
                     except (SyncApiError, HTTPError):
                         pass
 
-            result = self._alipay.collect(target_month=month, on_waiting_login=_on_wait)
+            period = {"end_month": target_end_month} if target_end_month else {}
+            result = self._alipay.collect(target_month=month, on_waiting_login=_on_wait, **period)
             if result.error_code:
                 notify("支付宝自动同步失败", result.error_message or result.error_code)
                 if run_id:
@@ -96,23 +98,39 @@ class SyncEngine:
                         pass
                 return {"status": "failed", "error_code": result.error_code, "message": result.error_message}
 
+            if target_end_month and run_id and len(result.files) != 1:
+                self._api.update_run(run_id, status="failed", error_code="ALIPAY_RANGE_FILE_COUNT")
+                return {"status": "failed", "error_code": "ALIPAY_RANGE_FILE_COUNT"}
+
             last_resp: dict[str, Any] = {}
             for bill_path in result.files:
-                resp = self._api.ingest_file(
-                    source="alipay",
-                    file_path=bill_path,
-                    target_month=month,
-                    run_id=run_id,
-                    auto_confirm=auto_confirm,
-                )
+                try:
+                    resp = self._api.ingest_file(
+                        source="alipay",
+                        file_path=bill_path,
+                        target_month=month,
+                        **({"target_end_month": target_end_month} if target_end_month else {}),
+                        run_id=run_id,
+                        auto_confirm=auto_confirm,
+                    )
+                except SyncApiError as exc:
+                    if not run_id or exc.status_code not in {413, 415, 422}:
+                        raise
+                    self._api.update_run(run_id, status="failed", error_code=exc.code)
+                    return {"status": "failed", "error_code": exc.code}
                 last_resp = self._api.wait_for_run(resp["run_id"], timeout=60.0)
-                self._notify_run_result("支付宝", month, last_resp)
+                scope = f"{month} 至 {target_end_month}" if target_end_month else month
+                self._notify_run_result("支付宝", scope, last_resp)
             return last_resp
 
-    def run_pingan_sync(self, *, target_month: str, run_id: str, account_last4: str) -> None:
-        def waiting(message: str) -> None:
+    def run_pingan_sync(
+        self, *, target_month: str, run_id: str, account_last4: str, target_end_month: str | None = None,
+    ) -> None:
+        def progress(message: str) -> None:
+            waiting = message.startswith("请在平安")
             try:
-                self._api.update_run(run_id, status="waiting_login", error_code="PINGAN_WAITING", message=message)
+                self._api.update_run(run_id, status="waiting_login" if waiting else "running",
+                                     error_code="PINGAN_WAITING" if waiting else None, message=message)
             except (SyncApiError, HTTPError):
                 pass
 
@@ -121,7 +139,8 @@ class SyncEngine:
             with tempfile.TemporaryDirectory(prefix="pingan-run-", dir=self._config.download_dir) as tmp:
                 result = PinganPlaywrightCollector().collect(
                     month=target_month, account_last4=account_last4, directory=Path(tmp),
-                    stop=self._stop, on_waiting=waiting,
+                    stop=self._stop, on_waiting=progress,
+                    **({"end_month": target_end_month} if target_end_month else {}),
                 )
                 if result.error_code:
                     self._api.update_run(run_id, status="failed", error_code=result.error_code)
@@ -130,6 +149,7 @@ class SyncEngine:
                     receipt = self._api.ingest_file(
                         source="bank", file_path=result.files[0], target_month=target_month,
                         run_id=run_id, auto_confirm=False, account_last4=account_last4,
+                        **({"target_end_month": target_end_month} if target_end_month else {}),
                     )
                 except SyncApiError as exc:
                     if exc.status_code in {413, 415, 422}:
@@ -371,9 +391,10 @@ class SyncEngine:
                     busy = self._active_task is not None and self._active_task.is_alive()
                     hb = self._api.heartbeat(
                         connector_statuses=statuses, claim_limit=int(not busy), can_collect_pingan=True,
+                        can_collect_month_range=True,
                     )
                 else:
-                    hb = self._api.heartbeat(connector_statuses=statuses)
+                    hb = self._api.heartbeat(connector_statuses=statuses, claim_limit=1, can_collect_month_range=True)
                 tasks = hb.get("pending_runs", [])
                 if self._requested_only and tasks:
                     self._active_task = threading.Thread(
@@ -400,10 +421,13 @@ class SyncEngine:
     def _run_pending_tasks(self, tasks: list[dict[str, Any]]) -> None:
         for task in tasks:
             job_id, src = task["run_id"], task["source"]
+            end_month = task.get("target_end_month")
+            period = {"target_end_month": end_month} if end_month else {}
             try:
                 if src == "alipay":
                     self.run_alipay_sync(
                         target_month=task.get("target_month"), run_id=job_id, auto_confirm=task.get("auto_confirm"),
+                        **period,
                     )
                 elif src == "wechat":
                     self.run_wechat_sync(
@@ -414,6 +438,7 @@ class SyncEngine:
                     self.run_pingan_sync(
                         target_month=task.get("target_month") or "",
                         run_id=job_id, account_last4=task.get("account_last4") or "",
+                        **period,
                     )
             except Exception as exc:
                 logger.warning("%s 同步任务异常：%s", src, type(exc).__name__)

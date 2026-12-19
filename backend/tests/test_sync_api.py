@@ -37,7 +37,7 @@ from app.services.worker import ImportWorker  # noqa: E402
 AGENT_ROOT = Path(__file__).resolve().parents[2] / "agent"
 if str(AGENT_ROOT) not in sys.path:
     sys.path.insert(0, str(AGENT_ROOT))
-from bill_sync_agent.api_client import SyncApiClient  # noqa: E402
+from bill_sync_agent.api_client import SyncApiClient, SyncApiError  # noqa: E402
 from bill_sync_agent.collectors.wechat_card_parser import parse_wechat_payment_card  # noqa: E402
 
 PASSWORD = "sync-pass-2026"
@@ -113,6 +113,236 @@ class SyncApiTest(unittest.TestCase):
         )
         self.assertEqual(201, resp.status_code, resp.text)
         return resp.json()
+
+    def _history_user(self) -> tuple[TestClient, dict[str, str], str]:
+        username = f"history_{uuid.uuid4().hex}"
+        self._ensure_user(username)
+        client, csrf = self._login(username)
+        self.addCleanup(client.close)
+        user_id = client.get("/api/auth/me").json()["user"]["id"]
+        return client, {"X-CSRF-Token": csrf}, user_id
+
+    def test_month_range_validation_replay_and_ownership(self) -> None:
+        client, headers, _ = self._history_user()
+        other, _, _ = self._history_user()
+        path = "/api/sync/monthly-runs"
+        request_id = str(uuid.uuid4())
+        payload = {"request_id": request_id, "source": "alipay", "start_month": "2024-11", "end_month": "2025-01"}
+        self.assertEqual(401, TestClient(self.app).post(path, json=payload).status_code)
+        self.assertEqual(403, client.post(path, json=payload).status_code)
+        for change in ({"end_month": "2025-02"}, {"end_month": "2024-10"}, {"end_month": "9999-01"},
+                       {"start_month": "2024-1"}, {"source": "wechat"}):
+            rejected = client.post(path, headers=headers, json={**payload, **change})
+            self.assertEqual(422, rejected.status_code, rejected.text)
+        self.assertEqual([], client.get("/api/sync/runs").json()["items"])
+        response = client.post(path, headers=headers, json=payload)
+        self.assertEqual(202, response.status_code, response.text)
+        item, = response.json()["items"]
+        self.assertEqual(("2024-11", "2025-01", "queued", request_id), (
+            item["target_month"], item["target_end_month"], item["status"], item["monthly_request_id"],
+        ))
+        self.assertEqual(response.json(), client.post(path, headers=headers, json=payload).json())
+        self.assertEqual(response.json(), client.get(f"{path}/{request_id}").json())
+        self.assertEqual(404, other.get(f"{path}/{request_id}").status_code)
+        conflict = client.post(path, headers=headers, json={**payload, "end_month": "2024-12"})
+        self.assertEqual("IDEMPOTENCY_CONFLICT", conflict.json()["error"]["code"])
+        active = client.post(path, headers=headers, json={**payload, "request_id": str(uuid.uuid4())})
+        self.assertEqual("SYNC_RUN_IN_PROGRESS", active.json()["error"]["code"])
+        wechat = client.post("/api/sync/runs", headers=headers, json={"source": "wechat", "target_month": "2024-11"})
+        self.assertEqual(202, wechat.status_code, wechat.text)
+        self.assertIsNone(wechat.json()["target_end_month"])
+
+    def test_alipay_range_claimed_once_and_validates_dates_before_creating_one_review(self) -> None:
+        client, headers, _ = self._history_user()
+        response = client.post("/api/sync/monthly-runs", headers=headers, json={
+            "request_id": str(uuid.uuid4()), "source": "alipay", "start_month": "2024-10", "end_month": "2024-12",
+        })
+        self.assertEqual(202, response.status_code, response.text)
+        item, = response.json()["items"]
+        run_id = item["id"]
+        csrf = headers["X-CSRF-Token"]
+        token = self._create_token(client, csrf, "first")["plain_token"]
+        agent = SyncApiClient("http://testserver", token, client=client)
+        other = SyncApiClient("http://testserver", self._create_token(client, csrf, "other")["plain_token"], client=client)
+        self.assertEqual([], agent.heartbeat()["pending_runs"])
+        picked, = agent.heartbeat(can_collect_month_range=True)["pending_runs"]
+        self.assertEqual((run_id, "2024-10", "2024-12", False), (
+            picked["run_id"], picked["target_month"], picked["target_end_month"], picked["auto_confirm"],
+        ))
+        self.assertEqual([], other.heartbeat(can_collect_month_range=True)["pending_runs"])
+
+        def upload(data, end="2024-12"):
+            fields = {"source": "alipay", "target_month": "2024-10", "run_id": run_id, "auto_confirm": "true"}
+            if end:
+                fields["target_end_month"] = end
+            return client.post("/api/sync/agent/ingest/file", headers={
+                "Authorization": f"Bearer {token}", "Idempotency-Key": "group-monthly-alipay",
+            }, data=fields, files={"file": ("alipay_record_range.csv", data, "text/csv")})
+
+        sample = ALIPAY_SAMPLE_CSV.replace(b"2026-10", b"2024-10").replace(b"2024-10-15", b"2024-12-15")
+        for end in (None, "2024-11"):
+            self.assertEqual("SYNC_MONTHS_INVALID", upload(sample, end).json()["error"]["code"])
+        for payload in (sample.replace(b"2024-10-12", b"2024-09-12"), sample.replace(b"2024-12-15", b"2025-01-15")):
+            self.assertEqual("ALIPAY_PERIOD_NOT_VERIFIED", upload(payload).json()["error"]["code"])
+        self.assertIsNone(agent.get_run(run_id)["import_batch_id"])
+        accepted = upload(sample)
+        self.assertEqual(202, accepted.status_code, accepted.text)
+        self.assertEqual(accepted.json()["batch_id"], upload(sample).json()["batch_id"])
+        self.assertTrue(self.worker.tick())
+        finished, = client.get("/api/sync/runs").json()["items"]
+        self.assertEqual(("needs_review", 2), (finished["status"], finished["fetched_count"]))
+        self.assertEqual([], agent.heartbeat(can_collect_month_range=True)["pending_runs"])
+        self.assertEqual(0, client.get("/api/transactions").json()["total"])
+
+    def test_pingan_range_preserves_account_and_validates_cross_month_file(self) -> None:
+        client, headers, _ = self._history_user()
+        account = client.post("/api/accounts", headers=headers, json={
+            "bank_code": "pingan", "alias": "合成平安卡", "card_last4": "8842", "account_type": "debit",
+        }).json()
+        created = client.post("/api/sync/monthly-runs", headers=headers, json={
+            "request_id": str(uuid.uuid4()), "source": "bank", "start_month": "2024-10", "end_month": "2024-11",
+            "account_id": account["id"],
+        })
+        self.assertEqual(202, created.status_code, created.text)
+        row, = created.json()["items"]
+        self.assertEqual(account["id"], row["account_id"])
+        agent = SyncApiClient("http://testserver", self._create_token(client, headers["X-CSRF-Token"])["plain_token"], client=client)
+        self.assertEqual([], agent.heartbeat(can_collect_pingan=True)["pending_runs"])
+        self.assertEqual([], agent.heartbeat(can_collect_month_range=True)["pending_runs"])
+        item, = agent.heartbeat(can_collect_pingan=True, can_collect_month_range=True)["pending_runs"]
+        self.assertEqual((row["id"], "2024-10", "2024-11", "8842", False),
+                         (item["run_id"], item["target_month"], item["target_end_month"],
+                          item["account_last4"], item["auto_confirm"]))
+        with tempfile.TemporaryDirectory() as tmp:
+            file = Path(tmp) / "平安流水.csv"
+            def upload(tail):
+                return agent.ingest_file(source="bank", file_path=file, run_id=row["id"],
+                                         target_month="2024-10", target_end_month="2024-11", account_last4=tail)
+            sample = ("交易时间,交易金额,对方户名,摘要,交易流水号\n"
+                      "2024-10-03 12:00:00,-15.00,合成小店,付现,PA-001\n"
+                      "2024-11-07 12:00:00,-80.00,合成大店,微信支付,PA-002\n")
+            file.write_text(sample.replace("2024-11-07", "2024-12-07"), encoding="utf-8-sig")
+            with self.assertRaises(SyncApiError) as invalid:
+                upload("8842")
+            self.assertEqual("PINGAN_PERIOD_INVALID", invalid.exception.code)
+            file.write_text(sample, encoding="utf-8-sig")
+            with self.assertRaises(SyncApiError) as invalid:
+                upload("1234")
+            self.assertEqual("PINGAN_ACCOUNT_MISMATCH", invalid.exception.code)
+            accepted = upload("8842")
+        self.assertTrue(self.worker.tick())
+        self.assertEqual(accepted["batch_id"], agent.get_run(row["id"])["import_batch_id"])
+        self.assertEqual("needs_review", agent.get_run(row["id"])["status"])
+
+    def test_legacy_split_queue_is_retired_without_claiming_more_months(self) -> None:
+        client, headers, user_id = self._history_user()
+        request_id = str(uuid.uuid4())
+        with self.app.state.session_factory.begin() as db:
+            for month, status in (("2024-08", "completed"), ("2024-09", "queued"), ("2024-10", "queued")):
+                db.add(models.SyncRun(
+                    id=str(uuid.uuid4()), user_id=user_id, source="alipay", trigger_type="manual",
+                    auto_confirm=False, target_month=month, status=status,
+                    monthly_request_id=request_id, created_at=utcnow(),
+                ))
+        agent = SyncApiClient("http://testserver", self._create_token(client, headers["X-CSRF-Token"])["plain_token"], client=client)
+        self.assertEqual([], agent.heartbeat(can_collect_month_range=True)["pending_runs"])
+        current = client.get(f"/api/sync/monthly-runs/{request_id}").json()["items"]
+        self.assertEqual(["completed", "failed", "failed"], [row["status"] for row in current])
+        self.assertEqual({"SYNC_MONTHLY_QUEUE_REPLACED"}, {row["error_code"] for row in current[1:]})
+
+    def test_delete_failed_manual_file_history_preserves_batch_and_idempotency(self) -> None:
+        client, headers, _ = self._history_user()
+        path = "/api/sync/browser/ingest-file"
+        upload = {
+            "data": {"source": "alipay"},
+            "files": {"file": ("alipay_record_history.csv", b"invalid,header\nvalue,row\n", "text/csv")},
+            "headers": headers,
+        }
+        accepted = client.post(path, **upload)
+        self.assertEqual(202, accepted.status_code, accepted.text)
+        run = accepted.json()
+        self.assertTrue(self.worker.tick())
+        history = client.get("/api/sync/runs?status=failed").json()
+        self.assertEqual([run["run_id"]], [item["id"] for item in history["items"]])
+        self.assertTrue(history["items"][0]["can_delete"])
+        self.assertEqual(1, history["deletable_failure_count"])
+        self.assertEqual(403, client.delete(run["poll_url"]).status_code)
+        response = client.delete(run["poll_url"], headers=headers)
+        self.assertEqual(204, response.status_code, response.text)
+        self.assertEqual({"items": [], "deletable_failure_count": 0}, client.get("/api/sync/runs").json())
+        self.assertEqual("failed", client.get(f"/api/imports/{run['batch_id']}").json()["status"])
+        self.assertEqual("failed", client.get(run["poll_url"]).json()["status"])
+        repeated = client.post(path, **upload)
+        self.assertEqual(202, repeated.status_code, repeated.text)
+        self.assertEqual(run["run_id"], repeated.json()["run_id"])
+        self.assertEqual(run["batch_id"], repeated.json()["batch_id"])
+        self.assertEqual([], client.get("/api/sync/runs").json()["items"])
+
+    def test_clear_failed_history_scopes_by_account_and_platform_across_full_history(self) -> None:
+        client, headers, user_id = self._history_user()
+        other, other_headers, other_id = self._history_user()
+        run = models.SyncRun
+        platform_runs = [run(id=str(uuid.uuid4()), user_id=user_id, source="alipay", status="failed") for _ in range(45)]
+        wechat = run(id=str(uuid.uuid4()), user_id=user_id, source="wechat", status="failed")
+        other_run = run(id=str(uuid.uuid4()), user_id=other_id, source="alipay", status="failed")
+        with self.app.state.session_factory() as db:
+            db.add_all([*platform_runs, wechat, other_run])
+            db.commit()
+        foreign_path = f"/api/sync/runs/{other_run.id}"
+        self.assertEqual(404, client.delete(foreign_path, headers=headers).status_code)
+        self.assertEqual(404, other.delete(f"/api/sync/runs/{wechat.id}", headers=other_headers).status_code)
+        history = client.get("/api/sync/runs?source=alipay&status=completed&limit=1").json()
+        self.assertEqual({"items": [], "deletable_failure_count": 45}, history)
+        path = "/api/sync/runs/failed"
+        self.assertEqual(403, client.delete(path).status_code)
+        response = client.delete(f"{path}?source=alipay", headers=headers)
+        self.assertEqual(200, response.status_code, response.text)
+        self.assertEqual({"deleted_count": 45}, response.json())
+        self.assertEqual([], client.get("/api/sync/runs?source=alipay").json()["items"])
+        self.assertEqual({"deleted_count": 1}, client.delete(path, headers=headers).json())
+        self.assertEqual({"deleted_count": 0}, client.delete(path, headers=headers).json())
+        self.assertEqual(1, other.get("/api/sync/runs").json()["deletable_failure_count"])
+
+    def test_delete_history_rejects_active_reviewed_and_posted_records(self) -> None:
+        client, headers, user_id = self._history_user()
+        runs = []
+        for merchant in (b"HIST-A", b"HIST-B"):
+            upload = client.post(
+                "/api/sync/browser/ingest-file", data={"source": "alipay"}, headers=headers,
+                files={"file": ("alipay_record_history.csv", ALIPAY_SAMPLE_CSV.replace(b"M001", merchant), "text/csv")},
+            )
+            self.assertEqual(202, upload.status_code, upload.text)
+            self.assertTrue(self.worker.tick())
+            runs.append(upload.json())
+        posted, pending = runs
+        self._confirm_first_draft(client, headers["X-CSRF-Token"], posted["batch_id"])
+        with self.app.state.session_factory() as db:
+            active = [models.SyncRun(id=str(uuid.uuid4()), user_id=user_id, source="alipay", status=status)
+                      for status in ("queued", "running", "waiting_login")]
+            db.add_all(active)
+            db.commit()
+        for run_id in [posted["run_id"], pending["run_id"], *(item.id for item in active)]:
+            with self.subTest(run_id=run_id):
+                response = client.delete(f"/api/sync/runs/{run_id}", headers=headers)
+                self.assertEqual(409, response.status_code, response.text)
+                self.assertIn("只能删除", response.json()["error"]["message"])
+
+        # A stale run must still be protected by its linked batch, and a stale batch by the ledger.
+        with self.app.state.session_factory() as db:
+            for item in runs:
+                run = db.get(models.SyncRun, item["run_id"])
+                run.status = "failed"
+                run.imported_count = 0
+            batch = db.get(models.ImportBatch, posted["batch_id"])
+            batch.status = "failed"
+            batch.encrypted_confirm_result = None
+            db.commit()
+        for item in runs:
+            self.assertEqual(409, client.delete(item["poll_url"], headers=headers).status_code)
+        self.assertEqual(0, client.get("/api/sync/runs").json()["deletable_failure_count"])
+        self.assertEqual({"deleted_count": 0}, client.delete("/api/sync/runs/failed", headers=headers).json())
+        self.assertEqual(1, client.get("/api/transactions").json()["total"])
+        self.assertEqual("pending_review", client.get(f"/api/imports/{pending['batch_id']}").json()["status"])
 
     def _confirm_first_draft(self, client: TestClient, csrf: str, batch_id: str) -> None:
         batch_path = f"/api/imports/{batch_id}"

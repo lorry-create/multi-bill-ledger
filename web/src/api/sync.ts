@@ -66,6 +66,8 @@ export interface SyncRunItem {
   trigger_type: SyncTriggerType;
   browser_upload?: boolean;
   target_month: string | null;
+  target_end_month?: string | null;
+  monthly_request_id?: string | null;
   account_id?: string | null;
   status: SyncRunStatus;
   import_batch_id: string | null;
@@ -75,6 +77,7 @@ export interface SyncRunItem {
   needs_review_count: number;
   error_code: string | null;
   message: string | null;
+  can_delete?: boolean;
   created_at: string;
   started_at: string | null;
   finished_at: string | null;
@@ -82,6 +85,24 @@ export interface SyncRunItem {
 
 export interface SyncRunList {
   items: SyncRunItem[];
+  deletable_failure_count: number;
+}
+
+export interface SyncMonthlyRunGroup {
+  request_id: string;
+  items: SyncRunItem[];
+}
+
+export function createMonthlySyncRuns(
+  input: { request_id: string; source: "alipay" | "bank"; start_month: string; end_month: string; account_id?: string },
+  csrfToken: string,
+  signal?: AbortSignal,
+): Promise<SyncMonthlyRunGroup> {
+  return syncRequest("POST", "/api/sync/monthly-runs", { body: input, csrfToken, signal, timeoutMs: 15000 });
+}
+
+export function getMonthlySyncRuns(id: string, signal?: AbortSignal): Promise<SyncMonthlyRunGroup> {
+  return syncRequest("GET", `/api/sync/monthly-runs/${encodeURIComponent(id)}`, { signal });
 }
 
 export interface LocalAgentStatus {
@@ -372,7 +393,7 @@ export async function listSyncRuns(
         (!query.source || r.source === query.source) &&
         (!query.status || r.status === query.status),
     );
-    return { items: items.slice(0, query.limit ?? 30) };
+    return { items: items.slice(0, query.limit ?? 30), deletable_failure_count: 0 };
   }
   const params = new URLSearchParams();
   if (query.source) params.set("source", query.source);
@@ -380,6 +401,15 @@ export async function listSyncRuns(
   if (query.limit) params.set("limit", String(query.limit));
   const qs = params.toString();
   return syncRequest<SyncRunList>("GET", `/api/sync/runs${qs ? `?${qs}` : ""}`, { signal });
+}
+
+export function deleteSyncHistoryRun(id: string, csrfToken: string): Promise<void> {
+  return syncRequest("DELETE", `/api/sync/runs/${encodeURIComponent(id)}`, { csrfToken });
+}
+
+export function clearFailedSyncHistory(source: Source | "", csrfToken: string): Promise<{ deleted_count: number }> {
+  const query = source ? `?${new URLSearchParams({ source })}` : "";
+  return syncRequest("DELETE", `/api/sync/runs/failed${query}`, { csrfToken });
 }
 
 export async function getLocalAgentStatus(signal?: AbortSignal): Promise<LocalAgentStatus> {

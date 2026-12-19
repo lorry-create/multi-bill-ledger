@@ -36,6 +36,8 @@
 | API18 | `PUT /api/budgets` | `putBudget` | 预算弹窗：保存分类月预算 | T08/T09 |
 | API19 | `GET /api/exports/transactions.csv` | `exportTransactions` | 账单页：导出当前筛选结果 | T08/T09 |
 | API20 | `GET /api/exports/monthly.pdf` | `exportMonthlyPdf` | 月报页：导出当前月报 | T08/T09 |
+| API21 | `POST /api/classification-rules/suggestions/scan` | `scanRuleSuggestions` | 个人规则页：生成分类规则建议 | T05 |
+| API22 | `POST /api/classification-rules/suggestions/apply` | `applyRuleSuggestions` | 个人规则页：批量采纳分类规则建议 | T05 |
 
 ## API01 必要依赖健康检查
 
@@ -1882,6 +1884,190 @@ Content-Disposition: attachment; filename="ledger-2026-11.pdf"
 }
 ```
 
+## API21 生成分类规则建议
+
+`POST /api/classification-rules/suggestions/scan`
+
+仅扫描本人最近入账的账单，排除支付渠道与已有规则。本轮仅本地词典识别。
+
+前端导出函数：`scanRuleSuggestions`。后端负责人H；智能处理由D模块提供，前端负责人F。对应任务：T05。
+
+认证：本人会话Cookie。写请求必须CSRF。
+
+### 请求体
+
+媒体类型：`application/json`。
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `mode` | `local / allow_ai` | 否 | default=local。缺省为本地。本轮收到 allow_ai 仍只运行本地词典。 |
+
+### 请求示例
+
+```http
+POST /api/classification-rules/suggestions/scan HTTP/1.1
+Host: 127.0.0.1:8000
+Cookie: bill_session=<浏览器自动携带的会话>
+Content-Type: application/json
+X-CSRF-Token: synthetic-csrf-token
+```
+
+JSON请求正文：
+
+```json
+{
+  "mode": "local"
+}
+```
+
+### 成功响应
+
+HTTP状态：`200`。
+
+```http
+X-Contract-Version: 0.2.0
+Content-Type: application/json
+Cache-Control: no-store
+```
+
+```json
+{
+  "mode": "local",
+  "ai_status": "not_requested",
+  "scope": {
+    "status": "confirmed",
+    "limit": 5000,
+    "scanned_count": 58,
+    "truncated": false
+  },
+  "exclusions": {
+    "aggregator_transactions": 22,
+    "aggregator_merchants": 3,
+    "ineligible_transactions": 9,
+    "existing_rule_merchants": 2,
+    "ambiguous_merchants": 1,
+    "unrecognized_merchants": 4,
+    "unreadable_transactions": 0
+  },
+  "candidate_limit_reached": false,
+  "expires_at": "2026-12-20T02:15:00Z",
+  "items": [
+    {
+      "candidate_token": "v1.synthetic-rule-suggestion",
+      "source": "bank",
+      "merchant_normalized": "瑞幸咖啡",
+      "suggested_category": "dining",
+      "match_count": 5,
+      "evidence_count": 5,
+      "reason": "商户名命中「瑞幸」",
+      "origin": "local_dictionary"
+    }
+  ]
+}
+```
+
+响应模型：`RuleSuggestionScanResult`。逐字段见文末共享模型。
+
+### 失败和前端处理
+
+| HTTP | 错误代码或含义 | 前端动作 |
+| --- | --- | --- |
+| 401 | AUTH_REQUIRED | 回登录或展示登录失败，不循环重试。 |
+| 403 | CSRF_INVALID | 刷新会话/CSRF或提示拒绝，不自动重放修改。 |
+| 422 | VALIDATION_ERROR | 映射details.fields至对应字段，修正后提交。 |
+| 503 | RULE_SUGGESTIONS_RULES_UNAVAILABLE | 保留用户输入并提示稍后手动重试。 |
+
+## API22 批量采纳分类规则建议
+
+`POST /api/classification-rules/suggestions/apply`
+
+采纳经人工核对的候选。已有规则保持原样，新规则只用于后续导入。
+
+前端导出函数：`applyRuleSuggestions`。后端负责人H；智能处理由D模块提供，前端负责人F。对应任务：T05。
+
+认证：本人会话Cookie。写请求必须CSRF。
+
+### 请求体
+
+媒体类型：`application/json`。
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `items` | `array[RuleSuggestionSelection]` | 是 | minItems=1; maxItems=100。选中项，最多一百条。 |
+
+### 请求示例
+
+```http
+POST /api/classification-rules/suggestions/apply HTTP/1.1
+Host: 127.0.0.1:8000
+Cookie: bill_session=<浏览器自动携带的会话>
+Content-Type: application/json
+X-CSRF-Token: synthetic-csrf-token
+```
+
+JSON请求正文：
+
+```json
+{
+  "items": [
+    {
+      "candidate_token": "v1.synthetic-rule-suggestion",
+      "category": "dining"
+    }
+  ]
+}
+```
+
+### 成功响应
+
+HTTP状态：`200`。
+
+```http
+X-Contract-Version: 0.2.0
+Content-Type: application/json
+Cache-Control: no-store
+```
+
+```json
+{
+  "created_count": 1,
+  "already_exists_count": 0,
+  "duplicate_request_count": 0,
+  "items": [
+    {
+      "index": 0,
+      "outcome": "created",
+      "rule_id": "rule_demo_smart_1"
+    }
+  ]
+}
+```
+
+响应模型：`RuleSuggestionApplyResult`。逐字段见文末共享模型。
+
+### 失败和前端处理
+
+| HTTP | 错误代码或含义 | 前端动作 |
+| --- | --- | --- |
+| 401 | AUTH_REQUIRED | 回登录或展示登录失败，不循环重试。 |
+| 403 | CSRF_INVALID | 刷新会话/CSRF或提示拒绝，不自动重放修改。 |
+| 404 | RULE_SUGGESTION_NOT_FOUND | 提示资源不可用，不泄露别的用户资源。 |
+| 409 | RULE_SUGGESTION_EXPIRED, RULE_SUGGESTION_STALE | 按error.code区分版本、幂等或状态冲突；重新读取后由用户确认。 |
+| 422 | VALIDATION_ERROR | 映射details.fields至对应字段，修正后提交。 |
+| 503 | RULE_SUGGESTIONS_RULES_UNAVAILABLE | 保留用户输入并提示稍后手动重试。 |
+
+错误示例：HTTP 409
+
+```json
+{
+  "error": {
+    "code": "RULE_SUGGESTION_EXPIRED",
+    "message": "规则建议已过期，请重新生成",
+    "details": {}
+  }
+}
+```
+
 ## 共享数据模型
 
 下列定义由接口契约生成。表中的必填表示字段必须出现；允许null时仍可能是必填。日期、金额、版本和规则的跨字段限制还须执行02的业务约定。
@@ -2419,6 +2605,115 @@ Content-Disposition: attachment; filename="ledger-2026-11.pdf"
 | `status` | `saved / skipped` | 是 | 见共享模型定义。 |
 | `reason` | `merchant_missing / category_pending / merchant_unusable` | 否 | 未保存的原因；仅 skipped 时返回。 |
 | `rule_id` | `string` | 否 | 确实已保存的本人平台规则 ID；仅 saved 时返回。 |
+
+
+### RuleSuggestionScanInput
+
+生成规则建议的请求。
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `mode` | `local / allow_ai` | 否 | default=local。缺省为本地。本轮收到 allow_ai 仍只运行本地词典。 |
+
+
+### RuleSuggestionScope
+
+本次入账记录扫描范围。
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `status` | `"confirmed"` | 是 | 只扫描已入账记录。 |
+| `limit` | `integer` | 是 | minimum=1。本次扫描的记录上限。 |
+| `scanned_count` | `integer` | 是 | minimum=0。进入扫描窗口的交易笔数。 |
+| `truncated` | `boolean` | 是 | 是否有扫描上限之外的历史记录。 |
+
+
+### RuleSuggestionExclusions
+
+扫描排除的匿名统计。
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `aggregator_transactions` | `integer` | 是 | minimum=0。按渠道规则排除的交易笔数。 |
+| `aggregator_merchants` | `integer` | 是 | minimum=0。按渠道规则排除的平台商户组合数。 |
+| `ineligible_transactions` | `integer` | 是 | minimum=0。因商户键或流向不适用而排除的交易笔数。 |
+| `existing_rule_merchants` | `integer` | 是 | minimum=0。已有规则的平台商户组合数，含停用规则。 |
+| `ambiguous_merchants` | `integer` | 是 | minimum=0。本地证据冲突的平台商户组合数。 |
+| `unrecognized_merchants` | `integer` | 是 | minimum=0。本地词典无匹配的平台商户组合数。 |
+| `unreadable_transactions` | `integer` | 是 | minimum=0。无法读取的交易笔数。 |
+
+
+### RuleSuggestionItem
+
+待人工核对的一条分类规则建议。
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `candidate_token` | `string` | 是 | minLength=1; maxLength=2048。短期候选凭据，在核对和采纳之间原样传回。 |
+| `source` | `Source` | 是 | 见共享模型定义。 |
+| `merchant_normalized` | `string` | 是 | minLength=1; maxLength=120。本人同平台商户的精确匹配键。 |
+| `suggested_category` | `ResolvedCategory` | 是 | 见共享模型定义。 |
+| `match_count` | `integer` | 是 | minimum=1。同平台同商户的已入账支出笔数。 |
+| `evidence_count` | `integer` | 是 | minimum=1。支持建议类别的支出笔数。 |
+| `reason` | `string` | 是 | 从本地词典生成的建议依据。 |
+| `origin` | `"local_dictionary"` | 是 | 本地词典识别。 |
+
+
+### RuleSuggestionScanResult
+
+本地规则建议及匿名扫描统计。
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `mode` | `"local"` | 是 | 本轮实际使用的本地模式。 |
+| `ai_status` | `not_requested / disabled` | 是 | 未请求 AI，或因本轮未开启而使用本地模式。 |
+| `scope` | `RuleSuggestionScope` | 是 | 见共享模型定义。 |
+| `exclusions` | `RuleSuggestionExclusions` | 是 | 见共享模型定义。 |
+| `candidate_limit_reached` | `boolean` | 是 | 是否存在返回上限之外的候选。 |
+| `expires_at` | `string / null` | 是 | format=date-time。候选统一失效时间，空结果时为 null。 |
+| `items` | `array[RuleSuggestionItem]` | 是 | maxItems=100。待人工核对的候选。 |
+
+
+### RuleSuggestionSelection
+
+用户核对通过的候选和最终类别。
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `candidate_token` | `string` | 是 | minLength=1; maxLength=2048。短期候选凭据，在核对和采纳之间原样传回。 |
+| `category` | `ResolvedCategory` | 是 | 见共享模型定义。 |
+
+
+### RuleSuggestionApplyInput
+
+批量采纳用户选中的规则。
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `items` | `array[RuleSuggestionSelection]` | 是 | minItems=1; maxItems=100。选中项，最多一百条。 |
+
+
+### RuleSuggestionReceipt
+
+提交项的处理结果。
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `index` | `integer` | 是 | minimum=0。选中项在提交数组中的零基位置。 |
+| `outcome` | `created / already_exists / duplicate_request` | 是 | 新增、已有规则或同请求内重复。 |
+| `rule_id` | `string` | 是 | 新建或已有的本人规则 ID。 |
+
+
+### RuleSuggestionApplyResult
+
+批量采纳回执。
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `created_count` | `integer` | 是 | minimum=0。本次新增的规则数。 |
+| `already_exists_count` | `integer` | 是 | minimum=0。已有规则而跳过的提交项数。 |
+| `duplicate_request_count` | `integer` | 是 | minimum=0。本次请求内去重的提交项数。 |
+| `items` | `array[RuleSuggestionReceipt]` | 是 | minItems=1; maxItems=100。按提交顺序返回逐项回执。 |
 
 
 ## 维护步骤

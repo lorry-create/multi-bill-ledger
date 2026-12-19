@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 
 from bill_sync_agent import desktop
 from bill_sync_agent.collectors import alipay_playwright as ali
+from bill_sync_agent.collectors.base import CollectResult
 from bill_sync_agent.collectors.wechat_bill_file_downloader import _has_interactive_desktop
 from bill_sync_agent.config import AgentConfig
 from bill_sync_agent.scheduler import SyncEngine
@@ -43,6 +44,26 @@ class DesktopDirectTest(unittest.TestCase):
         inbox.assert_not_called()
         scheduler.assert_not_called()
         heartbeat.assert_called_once()
+
+    def test_pingan_reports_automatic_calendar_steps_as_running(self):
+        config = AgentConfig("http://127.0.0.1:8765", self.root, self.root / "inbox",
+                             self.root / "profile", self.root / "dl", self.root / "state.db")
+        api = MagicMock()
+        engine = SyncEngine(config, api, requested_only=True)
+
+        def collect(**kwargs):
+            report = kwargs["on_waiting"]
+            report("请在平安官方网银完成登录与身份验证。")
+            report("正在设置网银起止日期。")
+            report("请在平安网银设置所选账期的起止日期，再点击查询。助手核对后会继续。")
+            return CollectResult(source="bank", error_code="PINGAN_CANCELLED")
+
+        with patch("bill_sync_agent.scheduler.PinganPlaywrightCollector") as collector:
+            collector.return_value.collect.side_effect = collect
+            engine.run_pingan_sync(target_month="2026-10", run_id="synthetic-run", account_last4="8842")
+        self.assertEqual(["waiting_login", "running", "waiting_login", "failed"],
+                         [item.kwargs["status"] for item in api.update_run.call_args_list])
+        api.ingest_file.assert_not_called()
 
     def test_visible_alipay_login_and_download_only_with_a_browser(self):
         collector = ali.AlipayPlaywrightCollector(profile_dir=self.root / "profile",
@@ -86,3 +107,34 @@ class DesktopDirectTest(unittest.TestCase):
         self.assertIn("扫码登录", messages[0])
         self.assertEqual(b"synthetic", result.files[0].read_bytes())
         self.assertEqual(2, launch.return_value.close.call_count)
+
+    def test_range_task_calls_each_collector_and_uploads_once(self):
+        config = AgentConfig("http://127.0.0.1:8765", self.root, self.root / "inbox",
+                             self.root / "profile", self.root / "dl", self.root / "state.db")
+        file = self.root / "synthetic.csv"
+        for source in ("alipay", "bank"):
+            with self.subTest(source=source):
+                api = MagicMock()
+                api.ingest_file.return_value = {"run_id": "one-run"}
+                api.wait_for_run.return_value = {"status": "needs_review"}
+                engine = SyncEngine(config, api, requested_only=True)
+                result = CollectResult(source=source, files=[file])
+                with patch.object(engine._alipay, "collect", return_value=result) as alipay, \
+                        patch("bill_sync_agent.scheduler.PinganPlaywrightCollector") as pingan, \
+                        patch("bill_sync_agent.scheduler.notify"):
+                    bank = pingan.return_value.collect
+                    bank.return_value = result
+                    engine._run_pending_tasks([{
+                        "run_id": "one-run", "source": source, "target_month": "2024-11",
+                        "target_end_month": "2025-01", "auto_confirm": False, "account_last4": "8842",
+                    }])
+                    active, unused = (alipay, bank) if source == "alipay" else (bank, alipay)
+                    active.assert_called_once()
+                    unused.assert_not_called()
+                    self.assertEqual("2025-01", active.call_args.kwargs["end_month"])
+                expected = dict(source=source, file_path=file, run_id="one-run", auto_confirm=False,
+                                target_month="2024-11", target_end_month="2025-01")
+                if source == "bank":
+                    expected["account_last4"] = "8842"
+                api.ingest_file.assert_called_once_with(**expected)
+                api.wait_for_run.assert_called_once_with("one-run", timeout=60.0)

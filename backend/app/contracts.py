@@ -65,6 +65,15 @@ __all__ = [
     "MonthlyReportDailyTrendItem",
     "MonthlyReportNetExpenseEvidence",
     "MonthlyReport",
+    "RuleSuggestionScanInput",
+    "RuleSuggestionScope",
+    "RuleSuggestionExclusions",
+    "RuleSuggestionItem",
+    "RuleSuggestionScanResult",
+    "RuleSuggestionSelection",
+    "RuleSuggestionApplyInput",
+    "RuleSuggestionReceipt",
+    "RuleSuggestionApplyResult",
 ]
 
 class Source(str, Enum):
@@ -551,6 +560,88 @@ class MonthlyReport(BaseModel):
     net_expense_evidence: Optional[MonthlyReportNetExpenseEvidence] = Field(default=None, description="月报拆账。已排除数据无法读取时显式为 null；旧服务可能不返回此字段。")
     net_expense_evidence_unavailable_reason: Optional[Literal["excluded_data_unreadable"]] = Field(default=None, description="正式净额可用但整份拆账不可核验时返回，不指出具体流水。")
 
+class RuleSuggestionScanInput(BaseModel):
+    """生成规则建议的请求。"""
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Optional[Literal["local", "allow_ai"]] = Field(default="local", description="缺省为本地。本轮收到 allow_ai 仍只运行本地词典。")
+
+class RuleSuggestionScope(BaseModel):
+    """本次入账记录扫描范围。"""
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["confirmed"] = Field(..., description="只扫描已入账记录。")
+    limit: int = Field(..., ge=1, description="本次扫描的记录上限。")
+    scanned_count: int = Field(..., ge=0, description="进入扫描窗口的交易笔数。")
+    truncated: bool = Field(..., description="是否有扫描上限之外的历史记录。")
+
+class RuleSuggestionExclusions(BaseModel):
+    """扫描排除的匿名统计。"""
+    model_config = ConfigDict(extra="forbid")
+
+    aggregator_transactions: int = Field(..., ge=0, description="按渠道规则排除的交易笔数。")
+    aggregator_merchants: int = Field(..., ge=0, description="按渠道规则排除的平台商户组合数。")
+    ineligible_transactions: int = Field(..., ge=0, description="因商户键或流向不适用而排除的交易笔数。")
+    existing_rule_merchants: int = Field(..., ge=0, description="已有规则的平台商户组合数，含停用规则。")
+    ambiguous_merchants: int = Field(..., ge=0, description="本地证据冲突的平台商户组合数。")
+    unrecognized_merchants: int = Field(..., ge=0, description="本地词典无匹配的平台商户组合数。")
+    unreadable_transactions: int = Field(..., ge=0, description="无法读取的交易笔数。")
+
+class RuleSuggestionItem(BaseModel):
+    """待人工核对的一条分类规则建议。"""
+    model_config = ConfigDict(extra="forbid")
+
+    candidate_token: str = Field(..., min_length=1, max_length=2048, description="短期候选凭据，在核对和采纳之间原样传回。")
+    source: Source = Field(...)
+    merchant_normalized: str = Field(..., min_length=1, max_length=120, description="本人同平台商户的精确匹配键。")
+    suggested_category: ResolvedCategory = Field(...)
+    match_count: int = Field(..., ge=1, description="同平台同商户的已入账支出笔数。")
+    evidence_count: int = Field(..., ge=1, description="支持建议类别的支出笔数。")
+    reason: str = Field(..., description="从本地词典生成的建议依据。")
+    origin: Literal["local_dictionary"] = Field(..., description="本地词典识别。")
+
+class RuleSuggestionScanResult(BaseModel):
+    """本地规则建议及匿名扫描统计。"""
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["local"] = Field(..., description="本轮实际使用的本地模式。")
+    ai_status: Literal["not_requested", "disabled"] = Field(..., description="未请求 AI，或因本轮未开启而使用本地模式。")
+    scope: RuleSuggestionScope = Field(...)
+    exclusions: RuleSuggestionExclusions = Field(...)
+    candidate_limit_reached: bool = Field(..., description="是否存在返回上限之外的候选。")
+    expires_at: Optional[_datetime] = Field(..., description="候选统一失效时间，空结果时为 null。")
+    items: list[RuleSuggestionItem] = Field(..., max_length=100, description="待人工核对的候选。")
+
+class RuleSuggestionSelection(BaseModel):
+    """用户核对通过的候选和最终类别。"""
+    model_config = ConfigDict(extra="forbid")
+
+    candidate_token: str = Field(..., min_length=1, max_length=2048, description="短期候选凭据，在核对和采纳之间原样传回。")
+    category: ResolvedCategory = Field(...)
+
+class RuleSuggestionApplyInput(BaseModel):
+    """批量采纳用户选中的规则。"""
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[RuleSuggestionSelection] = Field(..., min_length=1, max_length=100, description="选中项，最多一百条。")
+
+class RuleSuggestionReceipt(BaseModel):
+    """提交项的处理结果。"""
+    model_config = ConfigDict(extra="forbid")
+
+    index: int = Field(..., ge=0, description="选中项在提交数组中的零基位置。")
+    outcome: Literal["created", "already_exists", "duplicate_request"] = Field(..., description="新增、已有规则或同请求内重复。")
+    rule_id: str = Field(..., description="新建或已有的本人规则 ID。")
+
+class RuleSuggestionApplyResult(BaseModel):
+    """批量采纳回执。"""
+    model_config = ConfigDict(extra="forbid")
+
+    created_count: int = Field(..., ge=0, description="本次新增的规则数。")
+    already_exists_count: int = Field(..., ge=0, description="已有规则而跳过的提交项数。")
+    duplicate_request_count: int = Field(..., ge=0, description="本次请求内去重的提交项数。")
+    items: list[RuleSuggestionReceipt] = Field(..., min_length=1, max_length=100, description="按提交顺序返回逐项回执。")
+
 # 兜底：确保跨模型引用在运行时完成解析
 _MODELS = (
     FieldError,
@@ -596,6 +687,15 @@ _MODELS = (
     MonthlyReportDailyTrendItem,
     MonthlyReportNetExpenseEvidence,
     MonthlyReport,
+    RuleSuggestionScanInput,
+    RuleSuggestionScope,
+    RuleSuggestionExclusions,
+    RuleSuggestionItem,
+    RuleSuggestionScanResult,
+    RuleSuggestionSelection,
+    RuleSuggestionApplyInput,
+    RuleSuggestionReceipt,
+    RuleSuggestionApplyResult,
 )
 for _model in _MODELS:
     _model.model_rebuild()

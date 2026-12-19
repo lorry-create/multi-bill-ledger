@@ -7,7 +7,7 @@ import json
 import logging
 import re
 import uuid
-from datetime import timedelta
+from datetime import date, datetime, timedelta
 from pathlib import PurePath
 
 from sqlalchemy import case, func, or_, select, update
@@ -41,7 +41,7 @@ from ..intelligence.base import (
     IntelligenceProvider,
     assert_one_result_per_row,
 )
-from ..intelligence.fallback import parse_occurred_at
+from ..intelligence.fallback import FallbackIntelligence, parse_occurred_at
 from ..intelligence.tables import find_header, index_of, load_table
 from ..security import new_token, token_fingerprint
 from ..sync_schemas import (
@@ -57,6 +57,8 @@ from ..sync_schemas import (
     SyncConnectorList,
     SyncConnectorPatch,
     SyncConnectorStatus,
+    SyncMonthlyRunCreateInput,
+    SyncMonthlyRunGroup,
     SyncRunCreateInput,
     SyncRunItem,
     SyncRunList,
@@ -147,9 +149,13 @@ def _run_age_anchor():
 def _expire_sync_runs(db: Session, user_id: str, key: str) -> None:
     run = models.SyncRun
     now = utcnow()
+    legacy_queue = (
+        run.monthly_request_id.is_not(None) & run.target_end_month.is_(None)
+        & (run.status == SyncRunStatus.queued.value)
+    )
     expired = (
         (run.user_id == user_id) & _unbound_active_run()
-        & (_run_age_anchor() <= now - timedelta(minutes=_ACTIVE_RUN_LOCK_MINUTES))
+        & (legacy_queue | (_run_age_anchor() <= now - timedelta(minutes=_ACTIVE_RUN_LOCK_MINUTES)))
     )
     if db.scalar(select(run.id).where(expired).limit(1)) is None:
         return
@@ -157,8 +163,9 @@ def _expire_sync_runs(db: Session, user_id: str, key: str) -> None:
         update(run).where(expired).values(
             status=SyncRunStatus.failed.value,
             finished_at=now,
-            encrypted_detail=_encode_detail(
-                key, "SYNC_RUN_TIMEOUT", "同步任务等待或运行超时。确认桌面助手与支付平台已就绪后，请重试。",
+            encrypted_detail=case(
+                (legacy_queue, _encode_detail(key, "SYNC_MONTHLY_QUEUE_REPLACED", "旧版逐月排队任务已停止，请按新版账期重新提交。")),
+                else_=_encode_detail(key, "SYNC_RUN_TIMEOUT", "同步任务等待或运行超时。确认桌面助手与支付平台已就绪后，请重试。"),
             ),
         ).returning(run.source)
     ).all()
@@ -188,6 +195,8 @@ def _get_ingest_run(
     _expire_sync_runs(db, auth.user.id, key)
     run = db.get(models.SyncRun, run_id)
     if run is None or run.user_id != auth.user.id or run.source != source.value:
+        raise _not_found("同步任务不存在")
+    if run.monthly_request_id and run.token_id != auth.token.id:
         raise _not_found("同步任务不存在")
     if run.import_batch_id is None and run.status not in _ACTIVE_RUN_STATUSES:
         raise _run_not_active()
@@ -266,6 +275,7 @@ def _to_run_item(
     *,
     review_completed: bool = False,
     encrypted_confirmation: str | None = None,
+    can_delete: bool = False,
 ) -> SyncRunItem:
     error_code, message = _decode_detail(key, row.encrypted_detail)
     status = SyncRunStatus(row.status)
@@ -293,6 +303,8 @@ def _to_run_item(
         trigger_type=SyncTriggerType(row.trigger_type),
         browser_upload=row.token_id is None and (row.idempotency_key or "").startswith(_BROWSER_INGEST_PREFIX),
         target_month=row.target_month,
+        target_end_month=row.target_end_month,
+        monthly_request_id=row.monthly_request_id,
         account_id=row.account_id,
         status=status,
         import_batch_id=row.import_batch_id,
@@ -305,6 +317,7 @@ def _to_run_item(
         created_at=as_utc(row.created_at),
         started_at=as_utc(row.started_at),
         finished_at=as_utc(row.finished_at),
+        can_delete=can_delete,
     )
 
 
@@ -503,6 +516,11 @@ def _pingan_card_tail(db: Session, user_id: str, account_id: str | None, key: st
     return tail
 
 
+def _lock_desktop_queue(db: Session, user_id: str) -> None:
+    begin_sqlite_write(db)
+    db.execute(select(models.User.id).where(models.User.id == user_id).with_for_update())
+
+
 def create_run(
     db: Session, user_id: str, payload: SyncRunCreateInput, key: str
 ) -> SyncRunItem:
@@ -511,13 +529,13 @@ def create_run(
     if bank:
         if not payload.target_month or not "1000-01" <= payload.target_month <= utcnow().astimezone(CST).strftime("%Y-%m"):
             raise ApiError("PINGAN_PERIOD_INVALID", 422, "请选择当前月或更早的平安银行账期。")
-        begin_sqlite_write(db)
-        db.execute(select(models.User.id).where(models.User.id == user_id).with_for_update())
-        _pingan_card_tail(db, user_id, payload.account_id, key)
     elif payload.account_id is not None:
         raise ApiError("VALIDATION_ERROR", 422, "此平台不接受银行账户参数。")
     else:
         ensure_connectors(db, user_id)
+    _lock_desktop_queue(db, user_id)
+    if bank:
+        _pingan_card_tail(db, user_id, payload.account_id, key)
     existing = db.scalars(
         select(models.SyncRun).where(
             models.SyncRun.user_id == user_id,
@@ -526,7 +544,7 @@ def create_run(
         )
     ).all()
     for row in existing:
-        if bank or row.target_month == payload.target_month:
+        if bank or row.monthly_request_id or row.target_month == payload.target_month:
             raise ApiError(
                 "SYNC_RUN_IN_PROGRESS",
                 409,
@@ -566,6 +584,90 @@ def _select_run_history(user_id: str):
     )
 
 
+def _monthly_run_group(db: Session, user_id: str, request_id: str, key: str) -> SyncMonthlyRunGroup:
+    run = models.SyncRun
+    result = db.execute(_select_run_history(user_id).where(run.monthly_request_id == request_id)
+                        .order_by(run.target_month, run.id))
+    return SyncMonthlyRunGroup(request_id=request_id, items=[
+        _to_run_item(row, key, review_completed=batch_id is not None, encrypted_confirmation=confirmation)
+        for row, batch_id, confirmation in result
+    ])
+
+
+def create_monthly_runs(
+    db: Session, user_id: str, payload: SyncMonthlyRunCreateInput, key: str,
+) -> SyncMonthlyRunGroup:
+    start, end = payload.start_month, payload.end_month
+    first_year, first_month = map(int, start.split("-"))
+    last_year, last_month = map(int, end.split("-"))
+    span = (last_year - first_year) * 12 + last_month - first_month + 1
+    if payload.source == Source.wechat:
+        raise ApiError("SYNC_MONTHS_INVALID", 422, "电脑微信每次请选择一个月。")
+    if not 1 <= span <= 3 or start < "1000-01" or end > utcnow().astimezone(CST).strftime("%Y-%m"):
+        raise ApiError("SYNC_MONTHS_INVALID", 422, "请选择最多 3 个连续月份，结束月份不得晚于当前月。")
+    if payload.source != Source.bank and payload.account_id is not None:
+        raise ApiError("VALIDATION_ERROR", 422, "此平台不接受银行账户参数。")
+
+    _expire_sync_runs(db, user_id, key)
+    request_id = str(payload.request_id)
+    _lock_desktop_queue(db, user_id)
+    existing = _monthly_run_group(db, user_id, request_id, key)
+    if existing.items:
+        item = existing.items[0]
+        if (len(existing.items) != 1 or item.target_month != start or item.target_end_month != end
+            or item.source != payload.source or item.account_id != payload.account_id):
+            raise ApiError("IDEMPOTENCY_CONFLICT", 409, "此次提交编号已用于其他账期或账户，请重新选择。")
+        return existing
+    if payload.source == Source.bank:
+        _pingan_card_tail(db, user_id, payload.account_id, key)
+    run = models.SyncRun
+    if db.scalar(select(run.id).where(run.user_id == user_id, run.source == payload.source.value,
+                                        run.status.in_(_ACTIVE_RUN_STATUSES)).limit(1)):
+        raise ApiError("SYNC_RUN_IN_PROGRESS", 409, "该平台已有正在进行的同步任务，请稍候查看结果。")
+    row = run(
+        id=str(uuid.uuid4()), user_id=user_id, source=payload.source.value,
+        trigger_type=SyncTriggerType.manual.value, auto_confirm=False, target_month=start, target_end_month=end,
+        monthly_request_id=request_id, account_id=payload.account_id,
+        status=SyncRunStatus.queued.value, created_at=utcnow(),
+    )
+    db.add(row)
+    db.commit()
+    return SyncMonthlyRunGroup(request_id=request_id, items=[_to_run_item(row, key)])
+
+
+def get_monthly_runs(db: Session, user_id: str, request_id: str, key: str) -> SyncMonthlyRunGroup:
+    _expire_sync_runs(db, user_id, key)
+    group = _monthly_run_group(db, user_id, request_id, key)
+    if not group.items:
+        raise _not_found("多账期同步任务不存在")
+    return group
+
+
+def _failure_history_scope(user_id: str, *, source: Source | None = None, run_id: str | None = None):
+    run = models.SyncRun
+    scope = (
+        (run.user_id == user_id)
+        & (run.status == SyncRunStatus.failed.value)
+        & (run.imported_count == 0)
+        & run.history_deleted_at.is_(None)
+    )
+    if source is not None:
+        scope &= run.source == source.value
+    if run_id is not None:
+        scope &= run.id == run_id
+    return scope
+
+
+def _failure_batch_ids(user_id: str):
+    batch, transaction = models.ImportBatch, models.Transaction
+    return select(batch.id).where(
+        batch.user_id == user_id,
+        batch.status == imports.STATUS_FAILED,
+        batch.encrypted_confirm_result.is_(None),
+        ~select(transaction.id).where(transaction.import_batch_id == batch.id).exists(),
+    ).correlate(None)
+
+
 def list_runs(
     db: Session,
     user_id: str,
@@ -576,7 +678,13 @@ def list_runs(
     limit: int = 20,
 ) -> SyncRunList:
     _expire_sync_runs(db, user_id, key)
-    stmt = _select_run_history(user_id)
+    run = models.SyncRun
+    can_delete = _failure_history_scope(user_id, source=source) & or_(
+        run.import_batch_id.is_(None), run.import_batch_id.in_(_failure_batch_ids(user_id)),
+    )
+    stmt = _select_run_history(user_id).where(or_(
+        run.history_deleted_at.is_(None), run.status != SyncRunStatus.failed.value,
+    )).add_columns(can_delete)
     if source is not None:
         stmt = stmt.where(models.SyncRun.source == source.value)
     if status is not None:
@@ -586,12 +694,42 @@ def list_runs(
         )
         stmt = stmt.where(effective_status == status.value)
     stmt = stmt.order_by(models.SyncRun.created_at.desc()).limit(max(1, min(limit, 100)))
-    return SyncRunList(items=[
-        _to_run_item(
-            row, key, review_completed=batch_id is not None, encrypted_confirmation=confirmation,
+    return SyncRunList(
+        items=[
+            _to_run_item(
+                row, key, review_completed=batch_id is not None,
+                encrypted_confirmation=confirmation, can_delete=deletable,
+            )
+            for row, batch_id, confirmation, deletable in db.execute(stmt)
+        ],
+        deletable_failure_count=db.scalar(select(func.count()).select_from(run).where(can_delete)),
+    )
+
+
+def delete_failed_history(
+    db: Session, user_id: str, *, source: Source | None = None, run_id: str | None = None,
+) -> int:
+    run, batch = models.SyncRun, models.ImportBatch
+    begin_sqlite_write(db)
+    scope = _failure_history_scope(user_id, source=source, run_id=run_id)
+    # Lock linked batches before marking history so a concurrent retry or confirmation wins its own state check.
+    batches = _failure_batch_ids(user_id).where(
+        batch.id.in_(select(run.import_batch_id).where(scope, run.import_batch_id.is_not(None))),
+    ).order_by(batch.id).with_for_update()
+    result = db.execute(
+        update(run).where(scope, or_(run.import_batch_id.is_(None), run.import_batch_id.in_(batches)))
+        .values(history_deleted_at=utcnow())
+        .execution_options(synchronize_session=False)
+    )
+    if run_id is not None and result.rowcount == 0:
+        if db.scalar(select(run.id).where(run.id == run_id, run.user_id == user_id)) is None:
+            raise _not_found("同步历史记录不存在")
+        raise ApiError(
+            "SYNC_HISTORY_STATE_CONFLICT", 409,
+            "只能删除尚未清理且未产生入账交易的失败记录。已入账、待核对、排队中或进行中的记录无法删除。",
         )
-        for row, batch_id, confirmation in db.execute(stmt)
-    ])
+    db.commit()
+    return result.rowcount
 
 
 def get_run(db: Session, user_id: str, run_id: str, key: str) -> SyncRunItem:
@@ -626,16 +764,21 @@ def agent_heartbeat(
     claim_sources = [source for source, connector in by_source.items() if connector.enabled]
     if payload.can_collect_pingan:
         claim_sources.append(Source.bank.value)
-    queued_runs = db.scalars(
-        select(models.SyncRun)
-        .where(
-            models.SyncRun.user_id == auth.user.id,
-            models.SyncRun.source.in_(claim_sources),
-            models.SyncRun.status == SyncRunStatus.queued.value,
-        )
-        .order_by(models.SyncRun.created_at.asc())
-        .limit(payload.claim_limit)
-    ).all() if payload.claim_limit else []
+    queued_runs = []
+    if payload.claim_limit and claim_sources:
+        # Account-wide lock also serializes claims made by two different desktop devices.
+        _lock_desktop_queue(db, auth.user.id)
+        run = models.SyncRun
+        collecting = db.scalar(select(run.id).where(
+            run.user_id == auth.user.id, _unbound_active_run(), run.status != SyncRunStatus.queued.value,
+        ).limit(1))
+        if not collecting:
+            queue = select(run).where(
+                run.user_id == auth.user.id, run.source.in_(claim_sources), run.status == SyncRunStatus.queued.value,
+            )
+            if not payload.can_collect_month_range:
+                queue = queue.where(run.target_end_month.is_(None))
+            queued_runs = db.scalars(queue.order_by(run.created_at, run.target_month, run.id).limit(1)).all()
 
     pending: list[AgentPendingRun] = []
     for run in queued_runs:
@@ -662,6 +805,7 @@ def agent_heartbeat(
                 run_id=run.id,
                 source=Source(run.source),
                 target_month=run.target_month,
+                target_end_month=run.target_end_month,
                 auto_confirm=bool(connector and run.auto_confirm and connector.auto_confirm),
                 account_last4=tail,
             )
@@ -695,7 +839,7 @@ def agent_update_run(
     run = db.get(models.SyncRun, run_id)
     if run is None or run.user_id != auth.user.id:
         raise _not_found("同步任务不存在")
-    if run.source == Source.bank.value and run.token_id != auth.token.id:
+    if (run.source == Source.bank.value or run.monthly_request_id) and run.token_id != auth.token.id:
         raise _not_found("同步任务不存在")
 
     now = utcnow()
@@ -1110,17 +1254,33 @@ def agent_ingest_file(
     file_stream,  # noqa: ANN001
     settings: Settings,
     account_last4: str | None = None,
+    target_end_month: str | None = None,
 ) -> AgentFileIngestResult:
     request_key = _require_idempotency_key(idempotency_key)
     if source == Source.bank:
         if not run_id:
             raise ApiError("PINGAN_TASK_REQUIRED", 422, "请从平安银行采集任务上传账单。")
-        return _ingest_pingan_file(db, auth, run_id, target_month, account_last4, filename, file_stream, settings)
+        return _ingest_pingan_file(db, auth, run_id, target_month, target_end_month, account_last4, filename, file_stream, settings)
     key = settings.data_encryption_key
     bound_run = _get_ingest_run(db, auth, run_id, source, key) if run_id else None
+    if target_end_month and bound_run is None:
+        raise ApiError("SYNC_MONTHS_INVALID", 422, "跨月账单必须关联已认领的账期任务。")
     target = imports.resolve_target(IngestionMethod.file, filename, settings)
     data = imports.read_limited(file_stream, target)
     imports.check_content(target, data)
+    if bound_run is not None and (target_end_month or bound_run.target_end_month):
+        _verify_range_submission(bound_run, target_month, target_end_month)
+        if source == Source.alipay:
+            try:
+                parsed = FallbackIntelligence().parse_bill_file(data, target.file_name, source.value)
+            except IntelligenceFailure as exc:
+                raise ApiError(exc.code, 422, exc.message) from exc
+            today = utcnow().astimezone(CST).date()
+            if not parsed.rows or any(
+                not _in_run_period(row.occurred_at, bound_run, today)
+                for row in parsed.rows
+            ):
+                raise ApiError("ALIPAY_PERIOD_NOT_VERIFIED", 422, "支付宝文件为空、含非所选月流水或无法确认日期。")
     if (
         bound_run is not None and source == Source.wechat
         and bound_run.trigger_type == SyncTriggerType.manual.value and bound_run.target_month
@@ -1217,8 +1377,22 @@ def agent_ingest_file(
     )
 
 
+def _verify_range_submission(run: models.SyncRun, start: str | None, end: str | None) -> None:
+    if start != run.target_month or end != run.target_end_month:
+        raise ApiError("SYNC_MONTHS_INVALID", 422, "文件投递的起止账期与任务不一致，请用新版助手重试。")
+
+
+def _in_run_period(occurred_at: datetime | None, run: models.SyncRun, today: date) -> bool:
+    if occurred_at is None or run.target_month is None:
+        return False
+    local = as_utc(occurred_at).astimezone(CST)
+    month = local.strftime("%Y-%m")
+    return run.target_month <= month <= (run.target_end_month or run.target_month) and local.date() <= today
+
+
 def _ingest_pingan_file(
     db: Session, auth: SyncAuthContext, run_id: str, target_month: str | None,
+    target_end_month: str | None,
     account_last4: str | None, filename: str | None, file_stream, settings: Settings,
 ) -> AgentFileIngestResult:
     if PurePath(filename or "").suffix.lower() not in {".csv", ".xlsx"}:
@@ -1236,7 +1410,9 @@ def _ingest_pingan_file(
     ).with_for_update().execution_options(populate_existing=True))
     if run is None:
         raise _not_found("同步任务不存在")
-    if run.target_month is None or target_month != run.target_month:
+    if run.target_end_month or target_end_month:
+        _verify_range_submission(run, target_month, target_end_month)
+    elif run.target_month is None or target_month != run.target_month:
         raise ApiError("PINGAN_PERIOD_INVALID", 422, "文件投递账期与本次任务不一致。")
 
     if run.import_batch_id:
@@ -1256,12 +1432,8 @@ def _ingest_pingan_file(
     if len(parsed.rows) > imports.MAX_DRAFT_ROWS:
         raise ApiError("PINGAN_FILE_TOO_MANY_ROWS", 422, "账单超过 500 笔，请拆分后手动导入。")
     today = utcnow().astimezone(CST).date()
-    if any(
-        not row.occurred_at or month_index(row.occurred_at) != run.target_month
-        or row.occurred_at.astimezone(CST).date() > today
-        for row in parsed.rows
-    ):
-        raise ApiError("PINGAN_PERIOD_INVALID", 422, "文件含非所选月流水或无法确认日期，请按月重新导出。")
+    if any(not _in_run_period(row.occurred_at, run, today) for row in parsed.rows):
+        raise ApiError("PINGAN_PERIOD_INVALID", 422, "文件含账期外流水或无法确认日期，请按所选起止日期重新导出。")
 
     _reserve_ingest_run(db, run, auth)
     batch = imports.create_batch(
@@ -1342,6 +1514,8 @@ def agent_ingest_records(
         and bound_run.trigger_type == SyncTriggerType.manual.value and bound_run.target_month
     ):
         raise ApiError("WECHAT_BILL_FILE_REQUIRED", 422, "按账期同步微信只接受该月的账单流水文件。")
+    if bound_run is not None and bound_run.monthly_request_id:
+        raise ApiError("SYNC_MONTHS_INVALID", 422, "多账期同步只接受所选月的账单文件。")
     existing_run = db.scalar(
         select(models.SyncRun).where(
             models.SyncRun.user_id == auth.user.id,

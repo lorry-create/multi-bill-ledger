@@ -6,12 +6,12 @@ import PlatformLogo from "./PlatformLogo.vue";
 import { ApiError, isDemo } from "../api";
 import { listAccounts, type AccountItem } from "../api/accounts";
 import {
-  bindAndStartLocalAgent, createSyncRun, getLocalAgentStatus, getSyncRun,
+  bindAndStartLocalAgent, createMonthlySyncRuns, createSyncRun, getLocalAgentStatus, getMonthlySyncRuns, getSyncRun,
   installLocalAgentDeps, listSyncConnectors, listSyncRuns,
-  type SyncConnectorList, type SyncRunItem,
+  type SyncConnectorList, type SyncMonthlyRunGroup, type SyncRunItem,
 } from "../api/sync";
 import { auth, errorText, withCsrfRetry } from "../session";
-import { syncErrorHint, syncRunText } from "../utils/syncRunText";
+import { syncErrorHint, syncRunPeriod, syncRunText } from "../utils/syncRunText";
 
 const props = defineProps<{ runs: SyncRunItem[]; busy?: boolean }>();
 const emit = defineEmits<{ changed: []; busy: [value: boolean] }>();
@@ -29,6 +29,7 @@ function month(offset = 0) {
   return `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, "0")}`;
 }
 const months = reactive({ wechat: month(), alipay: month(-1), bank: month(-1) });
+const endMonths = reactive({ alipay: "", bank: "" });
 const progress = reactive({ wechat: "", alipay: "", bank: "" });
 const errors = reactive({ wechat: "", alipay: "", bank: "" });
 const bankAccounts = ref<AccountItem[]>([]);
@@ -40,6 +41,7 @@ const timers = new Map<Platform, number>();
 const readers = new Map<Platform, AbortController>();
 const lastTerminal: Partial<Record<Platform, string>> = {};
 const unknownSubmission = ref<Platform>();
+const unknownMonthlyRequest = ref<string>();
 const checkingSubmission = ref(false);
 let session = new AbortController();
 
@@ -55,11 +57,13 @@ class SetupIssue extends Error {}
 function stop() {
   session.abort();
   preparing.value = unknownSubmission.value = undefined;
+  unknownMonthlyRequest.value = undefined;
   checkingSubmission.value = false;
   for (const source of platforms) {
     stopTracking(source);
     delete lastTerminal[source];
     delete tasks[source];
+    if (source !== "wechat") endMonths[source] = "";
     progress[source] = errors[source] = "";
   }
 }
@@ -213,6 +217,39 @@ function track(source: Platform, task: SyncRunItem) {
   timers.set(source, window.setTimeout(read, 2000));
 }
 
+function clearResult(source: Platform) {
+  delete tasks[source];
+  errors[source] = "";
+}
+
+function trackSelection(source: Platform, run: SyncRunItem) {
+  if (run.target_month) months[source] = run.target_month;
+  if (source !== "wechat") endMonths[source] = run.target_end_month ?? "";
+  if (source === "bank" && run.account_id) bankAccount.value = run.account_id;
+  track(source, run);
+}
+
+function acceptRange(
+  source: Platform, group: SyncMonthlyRunGroup, requestId: string, start: string, end: string, account: string,
+) {
+  const [run] = group.items;
+  if (group.request_id !== requestId || group.items.length !== 1 || !run?.id ||
+      run.source !== source || run.monthly_request_id !== requestId ||
+      run.target_month !== start || run.target_end_month !== end ||
+      (source === "bank" && run.account_id !== account)) {
+    throw new Error("未收到匹配的账期任务回执。");
+  }
+  trackSelection(source, run);
+}
+
+function monthLimit(start: string) {
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(start)) return month();
+  const [year, number] = start.split("-").map(Number);
+  const date = new Date(year, number + 1, 1);
+  const limit = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
+  return limit < month() ? limit : month();
+}
+
 function desktopRun(run: SyncRunItem, source: Platform) {
   return run.source === source && run.trigger_type === "manual" && !run.browser_upload &&
     !!run.target_month && (source !== "bank" || !!run.account_id);
@@ -233,10 +270,10 @@ function mergeHistory(runs: SyncRunItem[]) {
     if (preparing.value === source) continue;
     const pending = runs.find((row) => desktopRun(row, source) && active(row) && row.id !== lastTerminal[source]);
     if (pending?.target_month) {
-      months[source] = pending.target_month;
-      if (source === "bank" && pending.account_id) bankAccount.value = pending.account_id;
-      track(source, pending);
-      if (unknownSubmission.value === source) unknownSubmission.value = undefined;
+      trackSelection(source, pending);
+      if (unknownSubmission.value === source && (!unknownMonthlyRequest.value || unknownMonthlyRequest.value === pending.monthly_request_id)) {
+        unknownSubmission.value = unknownMonthlyRequest.value = undefined;
+      }
     }
   }
 }
@@ -250,14 +287,28 @@ async function recoverSubmission(source: Platform) {
   const { signal } = session;
   checkingSubmission.value = true;
   try {
+    if (unknownMonthlyRequest.value) {
+      const id = unknownMonthlyRequest.value;
+      try {
+        const group = await getMonthlySyncRuns(id, signal);
+        check(signal);
+        if (source === "wechat") throw new Error("微信只支持单月");
+        acceptRange(source, group, id, months[source], endMonths[source], bankAccount.value);
+      } catch (cause) {
+        if (!(cause instanceof ApiError) || cause.status !== 404) throw cause;
+        check(signal);
+        errors[source] = "未找到本次提交的账期任务。请核对同步历史后再重新获取。";
+      }
+      unknownSubmission.value = unknownMonthlyRequest.value = undefined;
+      emit("changed");
+      return;
+    }
     const latest = await listSyncRuns({ source, limit: 100 }, signal);
     check(signal);
     if (unknownSubmission.value !== source) return;
     const pending = latest.items.find((run) => desktopRun(run, source) && active(run));
     if (pending?.target_month) {
-      months[source] = pending.target_month;
-      if (source === "bank" && pending.account_id) bankAccount.value = pending.account_id;
-      track(source, pending);
+      trackSelection(source, pending);
     } else {
       errors[source] = "服务端没有返回该平台正在进行的任务。请确认同步历史有无新的批次，再决定是否重新获取。";
     }
@@ -275,42 +326,59 @@ async function recoverSubmission(source: Platform) {
 
 async function acquire(source: Platform) {
   if (isDemo || !auth.session || props.busy || occupied.value) return;
-  const chosen = months[source];
+  const start = months[source];
+  const end = source === "wechat" ? start : endMonths[source] || start;
   const account = bankAccount.value;
   const signal = session.signal;
-  delete tasks[source];
-  errors[source] = "";
+  clearResult(source);
   if (source === "bank" && (!local || !bankAccounts.value.some((row) => row.id === account))) {
     errors[source] = syncErrorHint("PINGAN_ACCOUNT_INVALID") || "";
     return;
   }
-  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(chosen) || chosen > month()) {
-    errors[source] = "请选择当前月或更早的账期。";
+  if (![start, end].every((value) => /^\d{4}-(0[1-9]|1[0-2])$/.test(value)) ||
+      start < "1000-01" || end < start || end > monthLimit(start)) {
+    errors[source] = syncErrorHint("SYNC_MONTHS_INVALID") || "";
     return;
   }
   preparing.value = source;
   progress[source] = "正在检查采集条件…";
   let submitted = false;
+  let requestId: string | undefined;
   try {
     await prepare(source, signal);
     check(signal);
     progress[source] = "正在提交采集任务…";
+    if (source !== "wechat" && end !== start) {
+      requestId = crypto.randomUUID();
+      const group = await withCsrfRetry((token) => {
+        check(signal);
+        submitted = true;
+        return createMonthlySyncRuns({ request_id: requestId!, source, start_month: start, end_month: end,
+          ...(source === "bank" ? { account_id: account } : {}) }, token, signal);
+      });
+      check(signal);
+      acceptRange(source, group, requestId, start, end, account);
+      return;
+    }
     const run = await withCsrfRetry((token) => {
       check(signal);
       submitted = true;
       return createSyncRun({
-        source, target_month: chosen, require_review: true, ...(source === "bank" ? { account_id: account } : {}),
+        source, target_month: start, require_review: true, ...(source === "bank" ? { account_id: account } : {}),
       }, token, signal);
     });
     check(signal);
-    if (!run?.id || run.source !== source || run.target_month !== chosen ||
+    if (!run?.id || run.source !== source || run.target_month !== start ||
         (source === "bank" && run.account_id !== account)) throw new Error("未收到匹配的任务回执。");
     track(source, run);
   } catch (cause) {
     if (signal.aborted) return;
     const code = cause instanceof ApiError ? cause.payload?.error?.code : "";
     const uncertain = submitted && (!(cause instanceof ApiError) || cause.status >= 500 || code === "SYNC_RUN_IN_PROGRESS");
-    if (uncertain) unknownSubmission.value = source;
+    if (uncertain) {
+      unknownSubmission.value = source;
+      unknownMonthlyRequest.value = code === "SYNC_RUN_IN_PROGRESS" ? undefined : requestId;
+    }
     if (cause instanceof ApiError && cause.status === 401) {
       errorText(cause);
       return;
@@ -344,7 +412,7 @@ async function acquire(source: Platform) {
       <article v-for="source in shownPlatforms" :key="source" :aria-busy="preparing === source || active(tasks[source])">
         <h2><PlatformLogo :source="source" :size="34" /> {{ labels[source] }}</h2>
         <p v-if="source === 'wechat'">请先登录电脑微信，在「微信支付」里打开「账单流水文件」卡片所在的会话，让账单范围和「查看详情」可见。跨月文件在本机筛选，只上传所选月份的交易。</p>
-        <p v-else-if="source === 'alipay'">请在支付宝官方窗口扫码并完成下载验证。若仍显示「最近一周」，请选「自定义」，设置所选月份的起止日期后点「搜索」。</p>
+        <p v-else-if="source === 'alipay'">请在支付宝官方窗口扫码并完成下载验证。若仍显示「最近一周」，请选「自定义」，设置账期起止日期后点「搜索」。</p>
         <p v-else>请在平安官方窗口登录并完成身份验证。助手会进入交易明细，核对卡片和账期后查询、下载。账单进入归账待核对。</p>
         <template v-if="source === 'bank'">
           <label class="bank-account">平安借记卡
@@ -359,11 +427,21 @@ async function acquire(source: Platform) {
           <RouterLink v-else-if="!bankAccounts.length && !isDemo" to="/accounts">添加平安借记卡和尾号</RouterLink>
         </template>
         <div class="controls">
-          <label>账期
-            <input type="month" v-model="months[source]" :max="month()"
-              :aria-label="monthLabels[source]"
-              :disabled="occupied || busy || isDemo" @change="delete tasks[source]; errors[source] = ''" />
-          </label>
+          <div class="period-fields">
+            <label>{{ source === "wechat" ? "账期" : "开始月份" }}
+              <input type="month" v-model="months[source]" :max="month()"
+                :aria-label="source === 'wechat' ? monthLabels[source] : monthLabels[source] + '开始月份'"
+                :disabled="occupied || busy || isDemo" @change="clearResult(source)" />
+            </label>
+            <template v-if="source !== 'wechat'">
+              <label>结束月份
+                <input type="month" v-model="endMonths[source]" :min="months[source]" :max="monthLimit(months[source])"
+                  :aria-label="monthLabels[source] + '结束月份'" :disabled="occupied || busy || isDemo"
+                  @change="clearResult(source)" />
+              </label>
+              <small class="period-note">最多连续 3 个月。结束月份留空时只获取开始月。</small>
+            </template>
+          </div>
           <button type="button" class="primary-btn"
             :disabled="isDemo || !auth.session || occupied || busy || (source === 'bank' && !bankAccount)" @click="acquire(source)">
             <LoaderCircle v-if="preparing === source || active(tasks[source])" :size="16" class="spinning" />
@@ -379,15 +457,16 @@ async function acquire(source: Platform) {
             </button>
           </template>
           <p v-else-if="progress[source]">{{ progress[source] }}</p>
-          <template v-else-if="tasks[source]">
-            <p :class="{ issue: tasks[source]?.status === 'failed' }">{{ syncRunText(tasks[source]) }}</p>
-            <small v-if="tasks[source]?.status === 'failed' && syncErrorHint(tasks[source]?.error_code)">
-              错误码 {{ tasks[source]?.error_code }}
-            </small>
-            <RouterLink v-if="tasks[source]?.import_batch_id && (tasks[source]?.status === 'needs_review' || tasks[source]?.status === 'failed')"
-              :to="'/import/' + encodeURIComponent(tasks[source]?.import_batch_id || '')">
-              {{ tasks[source]?.status === 'failed' ? '查看批次' : '去核对' }} <ArrowUpRight :size="16" />
-            </RouterLink>
+          <template v-else>
+            <div v-for="task in tasks[source] ? [tasks[source]] : []" :key="task.id" class="task-feedback">
+              <strong v-if="task.target_end_month">{{ syncRunPeriod(task) }}</strong>
+              <p :class="{ issue: task.status === 'failed' }">{{ syncRunText(task) }}</p>
+              <small v-if="task.status === 'failed' && syncErrorHint(task.error_code)">错误码 {{ task.error_code }}</small>
+              <RouterLink v-if="task.import_batch_id && (task.status === 'needs_review' || task.status === 'failed')"
+                :to="'/import/' + encodeURIComponent(task.import_batch_id)">
+                {{ task.status === 'failed' ? '查看批次' : '去核对' }} <ArrowUpRight :size="16" />
+              </RouterLink>
+            </div>
           </template>
         </div>
       </article>
@@ -408,6 +487,8 @@ h2 { margin: 0; font-size: 1.1rem; }
 .bank-account { display: grid; gap: .25rem; color: #48617b; font-size: .82rem; }
 .bank-account select { width: 100%; min-height: 42px; padding-inline: .5rem; color: #17304a; border: 1px solid #c9daec; border-radius: 10px; background: white; }
 .controls button { min-height: 42px; flex: 1 1 155px; }
+.period-fields { flex: 1 1 150px; min-width: 0; display: grid; gap: .45rem; }
+.period-note { color: #48617b; line-height: 1.55; }
 .feedback:empty { display: none; }
 .feedback p { color: #184e86; overflow-wrap: anywhere; }
 .feedback a { width: fit-content; color: #145ebe; font-weight: 600; margin-top: .4rem; }
