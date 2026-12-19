@@ -165,6 +165,7 @@ def build_monthly_reminders(
         if b.account_id:
             pending_by_account.setdefault(b.account_id, []).append(b)
 
+    # 兼容 complete 字段：仅表示已有本月确认记录，不表示整月账单齐全。
     coverage: list[SourceCoverageItem] = []
     items: list[ReminderActionItem] = []
 

@@ -103,6 +103,7 @@ class SyncRunCreateInput(BaseModel):
     source: Source
     require_review: bool = False
     target_month: Optional[str] = Field(default=None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
+    account_id: Optional[str] = Field(default=None, min_length=1, max_length=36)
 
 
 class SyncRunItem(BaseModel):
@@ -113,6 +114,7 @@ class SyncRunItem(BaseModel):
     trigger_type: SyncTriggerType
     browser_upload: bool = False
     target_month: Optional[str] = None
+    account_id: Optional[str] = None
     status: SyncRunStatus
     import_batch_id: Optional[str] = None
     fetched_count: int = 0
@@ -145,6 +147,7 @@ class AgentHeartbeatInput(BaseModel):
     hostname: str = Field(default="", max_length=128)
     connectors: dict[Source, AgentConnectorReport] = Field(default_factory=dict)
     claim_limit: int = Field(default=10, ge=0, le=10)
+    can_collect_pingan: bool = False
 
 
 class AgentPendingRun(BaseModel):
@@ -154,6 +157,7 @@ class AgentPendingRun(BaseModel):
     source: Source
     target_month: Optional[str] = None
     auto_confirm: bool = True
+    account_last4: Optional[str] = None
 
 
 class AgentConnectorConfig(BaseModel):

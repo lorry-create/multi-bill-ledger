@@ -139,6 +139,8 @@ class Settings:
     fx_usd_to_cny: float = 7.20
     # 单进程公网托管前端静态资源（SERVE_WEB_DIST=1 时由 FastAPI 托管 web/dist）
     serve_web_dist: bool = False
+    # Independent operator credential. Unset or too short means metrics are closed.
+    ops_metrics_token: str = ""
 
     @property
     def is_production(self) -> bool:
@@ -213,7 +215,7 @@ def load_settings() -> Settings:
         login_lock_seconds=_env_int("LOGIN_LOCK_SECONDS", 60),
         allow_test_doubles=_env_bool("ALLOW_TEST_DOUBLES", False),
         cors_origins=cors_origins,
-        # 默认使用离线 OCR + 规则分类；配置 DeepSeek Key 后才启用模型分类。
+        # 默认使用离线 OCR + 规则分类；可选建议需要额外显式开关 AI_PRIVATE_CLASSIFICATION_ENABLED=1 和 Key。
         # 需要禁用 OCR 时仍可显式选择 fallback-rules。
         intelligence_provider=_env(
             "INTELLIGENCE_PROVIDER", "app.intelligence.deepseek:DeepSeekIntelligence"
@@ -252,4 +254,5 @@ def load_settings() -> Settings:
         stripe_api_base=_env("STRIPE_API_BASE", "https://api.stripe.com"),
         fx_usd_to_cny=max(0.01, _env_float("FX_USD_TO_CNY", 7.20)),
         serve_web_dist=_env_bool("SERVE_WEB_DIST", False),
+        ops_metrics_token=_env("OPS_METRICS_TOKEN"),
     )

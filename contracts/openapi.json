@@ -3017,6 +3017,36 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "SERVICE_UNAVAILABLE",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "MONTHLY_REPORT_INCOMPLETE": {
+                    "value": {
+                      "error": {
+                        "code": "MONTHLY_REPORT_INCOMPLETE",
+                        "message": "本月部分账单或预算无法读取，暂不能生成月报或导出 PDF。请联系管理员检查存储密钥和备份。",
+                        "details": {}
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "headers": {
+              "X-Contract-Version": {
+                "description": "当前协作契约版本",
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              }
+            }
           }
         },
         "parameters": [
@@ -3040,7 +3070,8 @@
         "x-action": "选月份、修改后刷新",
         "x-frontend-function": "getMonthlyReport",
         "x-business-rules": [
-          "month必填。返回统一汇总、分类毛支出、全月日趋势和预算。列表/图表/导出共用相同口径，空月返回0与完整日期序列。"
+          "month必填。返回统一汇总、分类毛支出、全月日趋势和预算。列表/图表/导出共用相同口径，空月返回0与完整日期序列。",
+          "如统计范围内有无法读取的账单或预算，返回 503 MONTHLY_REPORT_INCOMPLETE，不给出不完整的报表。"
         ],
         "x-error-codes": {
           "401": [
@@ -3048,6 +3079,9 @@
           ],
           "422": [
             "VALIDATION_ERROR"
+          ],
+          "503": [
+            "MONTHLY_REPORT_INCOMPLETE"
           ]
         }
       }
@@ -3453,6 +3487,15 @@
                         "details": {}
                       }
                     }
+                  },
+                  "MONTHLY_REPORT_INCOMPLETE": {
+                    "value": {
+                      "error": {
+                        "code": "MONTHLY_REPORT_INCOMPLETE",
+                        "message": "本月部分账单或预算无法读取，暂不能生成月报或导出 PDF。请联系管理员检查存储密钥和备份。",
+                        "details": {}
+                      }
+                    }
                   }
                 }
               }
@@ -3489,7 +3532,8 @@
         "x-action": "导出当前月报",
         "x-frontend-function": "exportMonthlyPdf",
         "x-business-rules": [
-          "month必填，返回中文PDF二进制，与同月份月报数字相同。字体和渲染依赖随部署包提供。"
+          "month必填，返回中文PDF二进制，与同月份月报数字相同。字体和渲染依赖随部署包提供。",
+          "如统计范围内有无法读取的账单或预算，返回 503 MONTHLY_REPORT_INCOMPLETE，不给出不完整的报表。"
         ],
         "x-error-codes": {
           "401": [
@@ -3499,7 +3543,8 @@
             "VALIDATION_ERROR"
           ],
           "503": [
-            "EXPORT_UNAVAILABLE"
+            "EXPORT_UNAVAILABLE",
+            "MONTHLY_REPORT_INCOMPLETE"
           ]
         }
       }
@@ -4071,6 +4116,10 @@
               "null"
             ],
             "description": "可选：是否在月报与预算统计中排除"
+          },
+          "remember_rule_result": {
+            "$ref": "#/components/schemas/RememberRuleResult",
+            "description": "仅 PATCH 且选择记住商户时返回；不写入交易列表或持久化流水。"
           }
         },
         "required": [
@@ -4515,7 +4564,7 @@
               "null"
             ],
             "maxLength": 2000,
-            "description": "用户的自然语言补充说明，交由DeepSeek智能体逐行核对补全。"
+            "description": "用户补充说明，在本地按示例解析并补全；不发送给外部模型。"
           }
         },
         "required": [
@@ -4947,6 +4996,47 @@
               "$ref": "#/components/schemas/BudgetStatus"
             },
             "description": "该月已设置预算的类别，按类别代码稳定排序。"
+          },
+          "net_expense_evidence": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "raw_net_expense_fen": {
+                "type": "integer",
+                "description": "同月所有已确认流水在对账排除前的毛支出减退款，单位分。"
+              },
+              "adjustment_fen": {
+                "type": "integer",
+                "description": "已确认对账对本月净支出的有符号调整分。"
+              },
+              "final_net_expense_fen": {
+                "type": "integer",
+                "description": "原始净支出加对账调整，恒等于 totals.net_expense_fen。"
+              },
+              "adjustments": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/NetExpenseAdjustment"
+                }
+              }
+            },
+            "required": [
+              "raw_net_expense_fen",
+              "adjustment_fen",
+              "final_net_expense_fen",
+              "adjustments"
+            ],
+            "additionalProperties": false,
+            "description": "月报拆账。已排除数据无法读取时显式为 null；旧服务可能不返回此字段。"
+          },
+          "net_expense_evidence_unavailable_reason": {
+            "type": "string",
+            "enum": [
+              "excluded_data_unreadable"
+            ],
+            "description": "正式净额可用但整份拆账不可核验时返回，不指出具体流水。"
           }
         },
         "required": [
@@ -5054,6 +5144,113 @@
           "other"
         ],
         "description": "用于个人规则和预算的明确类别，不接受pending。"
+      },
+      "NetExpenseEvidenceSide": {
+        "type": "object",
+        "properties": {
+          "disposition": {
+            "type": "string",
+            "enum": [
+              "excluded",
+              "retained",
+              "outside_month",
+              "already_accounted"
+            ],
+            "description": "本月口径；outside_month 不返回该侧日期、金额、来源和流向。"
+          },
+          "delta_fen": {
+            "type": "integer",
+            "description": "该侧对本月净支出的有符号调整分；未从本月正式口径排除时为 0。"
+          },
+          "source": {
+            "$ref": "#/components/schemas/Source"
+          },
+          "date": {
+            "type": "string",
+            "format": "date",
+            "description": "上海自然日；仅本月侧返回。"
+          },
+          "flow_type": {
+            "$ref": "#/components/schemas/FlowType"
+          },
+          "amount_fen": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "账单原金额分，仅本月侧返回。"
+          }
+        },
+        "required": [
+          "disposition",
+          "delta_fen"
+        ],
+        "additionalProperties": false,
+        "description": "已确认对账关系的一侧；不返回交易 ID、商户、账户或原件。"
+      },
+      "NetExpenseAdjustment": {
+        "type": "object",
+        "properties": {
+          "link_id": {
+            "type": "string",
+            "description": "当前账号的已确认对账关系 ID，用于查核。"
+          },
+          "relation_type": {
+            "type": "string",
+            "enum": [
+              "r1_same_expense",
+              "r3_internal_transfer",
+              "r4_refund_dedupe"
+            ]
+          },
+          "adjustment_fen": {
+            "type": "integer",
+            "description": "该关联对本月净支出的有符号调整分，等于两侧调整分之和。"
+          },
+          "primary": {
+            "$ref": "#/components/schemas/NetExpenseEvidenceSide"
+          },
+          "secondary": {
+            "$ref": "#/components/schemas/NetExpenseEvidenceSide"
+          }
+        },
+        "required": [
+          "link_id",
+          "relation_type",
+          "adjustment_fen",
+          "primary",
+          "secondary"
+        ],
+        "additionalProperties": false,
+        "description": "对本月有排除流水的已确认关系；每条被排除流水最多计一次。"
+      },
+      "RememberRuleResult": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "saved",
+              "skipped"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "merchant_missing",
+              "category_pending",
+              "merchant_unusable"
+            ],
+            "description": "未保存的原因；仅 skipped 时返回。"
+          },
+          "rule_id": {
+            "type": "string",
+            "description": "确实已保存的本人平台规则 ID；仅 saved 时返回。"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "additionalProperties": false,
+        "description": "纠错请求启用记住商户后返回；不表示后续样本的分类正确率。"
       }
     }
   }

@@ -800,7 +800,7 @@ Content-Type: application/json
 | --- | --- | --- | --- |
 | `expected_version` | `integer` | 是 | minimum=1。提交编辑前最后读取的资源版本，冲突返回409和最新版本。 |
 | `default_year` | `integer / null` | 否 | minimum=2000; maximum=2100。快捷确认的默认年份（如2026）；配合截图月日时间自动补全。 |
-| `instruction` | `string / null` | 否 | maxLength=2000。用户的自然语言补充说明，交由DeepSeek智能体逐行核对补全。 |
+| `instruction` | `string / null` | 否 | maxLength=2000。用户补充说明，在本地按示例解析并补全；不发送给外部模型。 |
 
 ### 请求示例
 
@@ -1131,7 +1131,11 @@ Content-Type: application/json
   "import_batch_id": "batch_demo_01",
   "classification_source": "manual",
   "classification_reason": "用户手动修正分类",
-  "status": "confirmed"
+  "status": "confirmed",
+  "remember_rule_result": {
+    "status": "saved",
+    "rule_id": "rule-a01"
+  }
 }
 ```
 
@@ -1644,7 +1648,13 @@ Content-Type: application/json
       "remaining_fen": 300,
       "over_fen": 0
     }
-  ]
+  ],
+  "net_expense_evidence": {
+    "raw_net_expense_fen": 3700,
+    "adjustment_fen": 0,
+    "final_net_expense_fen": 3700,
+    "adjustments": []
+  }
 }
 ```
 
@@ -1656,6 +1666,19 @@ Content-Type: application/json
 | --- | --- | --- |
 | 401 | AUTH_REQUIRED | 回登录或展示登录失败，不循环重试。 |
 | 422 | VALIDATION_ERROR | 映射details.fields至对应字段，修正后提交。 |
+| 503 | MONTHLY_REPORT_INCOMPLETE | 保留用户输入并提示稍后手动重试。 |
+
+错误示例：HTTP 503
+
+```json
+{
+  "error": {
+    "code": "MONTHLY_REPORT_INCOMPLETE",
+    "message": "本月部分账单或预算无法读取，暂不能生成月报或导出 PDF。请联系管理员检查存储密钥和备份。",
+    "details": {}
+  }
+}
+```
 
 ## API18 按本人月份类别设置或更新预算
 
@@ -1833,7 +1856,7 @@ Content-Disposition: attachment; filename="ledger-2026-11.pdf"
 | --- | --- | --- |
 | 401 | AUTH_REQUIRED | 回登录或展示登录失败，不循环重试。 |
 | 422 | VALIDATION_ERROR | 映射details.fields至对应字段，修正后提交。 |
-| 503 | EXPORT_UNAVAILABLE | 保留用户输入并提示稍后手动重试。 |
+| 503 | EXPORT_UNAVAILABLE, MONTHLY_REPORT_INCOMPLETE | 保留用户输入并提示稍后手动重试。 |
 
 错误示例：HTTP 503
 
@@ -1842,6 +1865,18 @@ Content-Disposition: attachment; filename="ledger-2026-11.pdf"
   "error": {
     "code": "EXPORT_UNAVAILABLE",
     "message": "报表导出暂不可用，请稍后重试",
+    "details": {}
+  }
+}
+```
+
+错误示例：HTTP 503
+
+```json
+{
+  "error": {
+    "code": "MONTHLY_REPORT_INCOMPLETE",
+    "message": "本月部分账单或预算无法读取，暂不能生成月报或导出 PDF。请联系管理员检查存储密钥和备份。",
     "details": {}
   }
 }
@@ -2033,6 +2068,7 @@ Content-Disposition: attachment; filename="ledger-2026-11.pdf"
 | `reconciliation_relation_type` | `string / null` | 否 | 可选：已确认对账场景（r1_same_expense/r3_internal_transfer/r4_refund_dedupe） |
 | `reconciliation_link_id` | `string / null` | 否 | 可选：已确认对账链接 ID |
 | `excluded_from_stats` | `boolean / null` | 否 | 可选：是否在月报与预算统计中排除 |
+| `remember_rule_result` | `RememberRuleResult` | 否 | 仅 PATCH 且选择记住商户时返回；不写入交易列表或持久化流水。 |
 
 
 ### Batch
@@ -2171,7 +2207,7 @@ Content-Disposition: attachment; filename="ledger-2026-11.pdf"
 | --- | --- | --- | --- |
 | `expected_version` | `integer` | 是 | minimum=1。提交编辑前最后读取的资源版本，冲突返回409和最新版本。 |
 | `default_year` | `integer / null` | 否 | minimum=2000; maximum=2100。快捷确认的默认年份（如2026）；配合截图月日时间自动补全。 |
-| `instruction` | `string / null` | 否 | maxLength=2000。用户的自然语言补充说明，交由DeepSeek智能体逐行核对补全。 |
+| `instruction` | `string / null` | 否 | maxLength=2000。用户补充说明，在本地按示例解析并补全；不发送给外部模型。 |
 
 
 ### TransactionPatch
@@ -2303,6 +2339,8 @@ Content-Disposition: attachment; filename="ledger-2026-11.pdf"
 | `expense_by_category` | `array[object]` | 是 | 分类毛支出构成，仅返回毛支出大于0的类别；用于饼图。 |
 | `daily_trend` | `array[object]` | 是 | 该月每个自然日按日期升序返回，无交易日各项为0。 |
 | `budgets` | `array[BudgetStatus]` | 是 | 该月已设置预算的类别，按类别代码稳定排序。 |
+| `net_expense_evidence` | `object / null` | 否 | 月报拆账。已排除数据无法读取时显式为 null；旧服务可能不返回此字段。 |
+| `net_expense_evidence_unavailable_reason` | `excluded_data_unreadable` | 否 | 正式净额可用但整份拆账不可核验时返回，不指出具体流水。 |
 
 
 ### FieldError
@@ -2343,6 +2381,44 @@ Content-Disposition: attachment; filename="ledger-2026-11.pdf"
 用于个人规则和预算的明确类别，不接受pending。
 
 类型：`dining / transport / shopping / salary / housing / entertainment / health / education / other`。
+
+
+### NetExpenseEvidenceSide
+
+已确认对账关系的一侧；不返回交易 ID、商户、账户或原件。
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `disposition` | `excluded / retained / outside_month / already_accounted` | 是 | 本月口径；outside_month 不返回该侧日期、金额、来源和流向。 |
+| `delta_fen` | `integer` | 是 | 该侧对本月净支出的有符号调整分；未从本月正式口径排除时为 0。 |
+| `source` | `Source` | 否 | 见共享模型定义。 |
+| `date` | `string` | 否 | format=date。上海自然日；仅本月侧返回。 |
+| `flow_type` | `FlowType` | 否 | 见共享模型定义。 |
+| `amount_fen` | `integer` | 否 | minimum=0。账单原金额分，仅本月侧返回。 |
+
+
+### NetExpenseAdjustment
+
+对本月有排除流水的已确认关系；每条被排除流水最多计一次。
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `link_id` | `string` | 是 | 当前账号的已确认对账关系 ID，用于查核。 |
+| `relation_type` | `r1_same_expense / r3_internal_transfer / r4_refund_dedupe` | 是 | 见共享模型定义。 |
+| `adjustment_fen` | `integer` | 是 | 该关联对本月净支出的有符号调整分，等于两侧调整分之和。 |
+| `primary` | `NetExpenseEvidenceSide` | 是 | 见共享模型定义。 |
+| `secondary` | `NetExpenseEvidenceSide` | 是 | 见共享模型定义。 |
+
+
+### RememberRuleResult
+
+纠错请求启用记住商户后返回；不表示后续样本的分类正确率。
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `status` | `saved / skipped` | 是 | 见共享模型定义。 |
+| `reason` | `merchant_missing / category_pending / merchant_unusable` | 否 | 未保存的原因；仅 skipped 时返回。 |
+| `rule_id` | `string` | 否 | 确实已保存的本人平台规则 ID；仅 saved 时返回。 |
 
 
 ## 维护步骤

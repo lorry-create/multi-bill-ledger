@@ -98,6 +98,12 @@ const route = useRoute(),
       matched_summary: string;
     }>
   >([]);
+const batchRuleSources = computed(() => {
+  const data = batch.value;
+  if (!data || data.status !== "pending_review" || !data.rows.length) return null;
+  const hits = data.rows.filter((row) => row.classification_source === "user_rule").length;
+  return { hits, other: data.rows.length - hits };
+});
 let active = true;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let retryPayload: ConfirmInput | null = null;
@@ -801,13 +807,13 @@ async function submitResolveMissing(quickOnly = false) {
     applyResolvedBatch(prevBatch, updated);
     resolveOpen.value = false;
     const msgs: string[] = [];
-    if (resolvedTime > 0) msgs.push(`已智能补全 ${resolvedTime} 笔交易时间`);
+    if (resolvedTime > 0) msgs.push(`已在本地补全 ${resolvedTime} 笔交易时间`);
     else msgs.push("已完成智能体核对更新");
     if (newlyDup > 0)
       msgs.push(`重跑判重检测到 ${newlyDup} 笔已入账/疑似重复`);
     if (afterMissing > 0)
       msgs.push(
-        `尚有 ${afterMissing} 笔缺少时间（可在列表中手动补全或再次打开「AI 智能补充」）`,
+        `尚有 ${afterMissing} 笔缺少时间（可在列表中手动补全或再次打开「本地补充」）`,
       );
     notice.value = msgs.join("；") + "。";
   } catch (e) {
@@ -1051,8 +1057,8 @@ async function submitResolveMissing(quickOnly = false) {
               <Sparkles :size="15" />
               <span>{{
                 missingTimeRows.length > 0
-                  ? `AI 补全缺失年份/时间 (${missingTimeRows.length})`
-                  : "AI 补充/调整明细"
+                  ? `本地补全缺失年份/时间 (${missingTimeRows.length})`
+                  : "本地补充/调整明细"
               }}</span>
             </button>
           </div>
@@ -1093,6 +1099,10 @@ async function submitResolveMissing(quickOnly = false) {
           >
             立即补充
           </button>
+        </div>
+        <div v-if="batchRuleSources" class="alert classification-sources" role="status">
+          <strong>本批次分类来源</strong>：个人规则 {{ batchRuleSources.hits }} 笔，其他来源 {{ batchRuleSources.other }} 笔。
+          <RouterLink v-if="batchRuleSources.hits" to="/rules">查看分类规则</RouterLink>
         </div>
         <div class="draft-list">
           <article
@@ -1248,12 +1258,12 @@ async function submitResolveMissing(quickOnly = false) {
         class="edit-dialog resolve-dialog"
         role="dialog"
         aria-modal="true"
-        aria-label="智能助手补充缺失信息"
+        aria-label="本地补充缺失信息"
       >
         <div class="dialog-head">
           <div>
             <h2 class="resolve-title">
-              <Sparkles :size="18" /> 智能助手 · 补充缺失账单信息
+              <Sparkles :size="18" /> 本地补充缺失账单信息
             </h2>
             <p>
               当前共 {{ rows.length }} 笔明细，其中
@@ -1331,11 +1341,11 @@ async function submitResolveMissing(quickOnly = false) {
           </div>
 
           <label class="instr-label">
-            告诉智能体具体情况（可选，支持多行自然语言）
+            本地补充说明（可选，按示例填写，不发送给外部模型）
             <textarea
               v-model="resolveInstruction"
               rows="3"
-              placeholder="例如：前7笔都是2026年，第8笔是2026年11月1日 12:00；第2笔转账给刘家铭归类为其他"
+              placeholder="例如：前7笔都是2026年，第8笔是2026年11月1日 12:00；第2笔归类为其他"
             />
           </label>
           <div class="quick-prompts">
@@ -1390,7 +1400,7 @@ async function submitResolveMissing(quickOnly = false) {
             :disabled="resolveBusy"
             @click="submitResolveMissing(false)"
           >
-            {{ resolveBusy ? "智能体补全中…" : "确认并智能补全" }}
+            {{ resolveBusy ? "本地补全中…" : "确认并本地补全" }}
           </button>
         </div>
       </section>

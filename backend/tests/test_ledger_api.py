@@ -362,6 +362,43 @@ class LedgerApiTest(unittest.TestCase):
         self.assertEqual("VERSION_CONFLICT", body["code"])
         self.assertEqual(2, body["details"]["current_version"])
 
+    def test_concurrent_patches_keep_only_the_winner_and_its_correction_log(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        from unittest.mock import patch
+
+        from app.services import transactions
+
+        txn = self._insert_txn(occurred_at="2026-11-08T12:00:00+08:00", amount_fen=2300)
+        rendezvous = Barrier(2, timeout=5)
+        load = transactions.load_owned
+
+        def align_requests(*args, **kwargs):
+            if kwargs.get("for_update"):
+                rendezvous.wait()  # Let each request compete for the write lock.
+                return load(*args, **kwargs)
+            record = load(*args, **kwargs)
+            rendezvous.wait()  # Without a lock, force both requests to read v1.
+            return record
+
+        bodies = [
+            {"expected_version": 1, "changes": {"amount_fen": 8100}},
+            {"expected_version": 1, "changes": {"merchant": "合成商户改名"}},
+        ]
+        with patch.object(transactions, "load_owned", side_effect=align_requests):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                requests = [pool.submit(self._patch, txn, body) for body in bodies]
+                responses = [request.result(timeout=15) for request in requests]
+        self.assertEqual([200, 409], sorted(reply.status_code for reply in responses))
+        winner = next(reply.json() for reply in responses if reply.status_code == 200)
+        loser = next(reply.json()["error"] for reply in responses if reply.status_code == 409)
+        self.assertEqual("VERSION_CONFLICT", loser["code"])
+        self.assertEqual(2, loser["details"]["current_version"])
+        self.assertEqual(winner, self.client.get("/api/transactions").json()["items"][0])
+        with app.state.session_factory() as db:
+            logs = db.scalars(select(models.CorrectionLog).where(models.CorrectionLog.transaction_id == txn)).all()
+            self.assertEqual(1, len(logs))
+
     def test_patch_other_users_transaction_is_404(self) -> None:
         other = f"ledger_other_{uuid.uuid4().hex[:8]}"
         _make_user(other)

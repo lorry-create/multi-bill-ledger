@@ -32,13 +32,14 @@ from ..contracts import (
     ClassificationSource,
     ErrorDetails,
     FieldError,
+    RememberRuleResult,
     ResolvedCategory,
     Transaction,
     TransactionPage,
     TransactionPatch,
 )
 from ..crypto import CryptoError, decrypt_json, encrypt_json
-from ..db import utcnow
+from ..db import begin_sqlite_write, utcnow
 from ..errors import ApiError
 from . import reconciliation as reconciliation_service
 from . import rules as rule_service
@@ -286,8 +287,16 @@ def list_transactions(
     return TransactionPage(items=items, total=total, page=page, page_size=page_size)
 
 
-def load_owned(db: Session, user_id: str, transaction_id: str) -> models.Transaction:
-    record = db.get(models.Transaction, transaction_id)
+def load_owned(
+    db: Session, user_id: str, transaction_id: str, *, for_update: bool = False,
+) -> models.Transaction:
+    stmt = select(models.Transaction).where(
+        models.Transaction.id == transaction_id, models.Transaction.user_id == user_id,
+    )
+    if for_update:
+        begin_sqlite_write(db)
+        stmt = stmt.with_for_update().execution_options(populate_existing=True)
+    record = db.scalar(stmt)
     if record is None or record.user_id != user_id:
         raise _not_found()
     return record
@@ -346,7 +355,7 @@ def patch_transaction(
     顺序：归属校验 → 版本校验 → 合并字段 → 写库 → 记纠错日志 → 建规则，
     全部在一个事务里，任何一步失败都不留下半条修改。
     """
-    record = load_owned(db, user_id, transaction_id)
+    record = load_owned(db, user_id, transaction_id, for_update=True)
 
     if patch.expected_version != record.version:
         raise ApiError(
@@ -389,6 +398,7 @@ def patch_transaction(
         raise _unprocessable("changes.occurred_at", "TIME_MISSING", "交易时间不能为空")
 
     if before:
+        reconciliation_service.on_transaction_edit(db, user_id, transaction_id, before.keys())
         # 索引列必须跟着改，否则按类别/月份筛选和报表会立刻对不上
         record.month_index = month_index(occurred)
         record.category = str(merged.get("category") or record.category)
@@ -398,32 +408,39 @@ def patch_transaction(
         record.updated_at = utcnow()
 
     rule_id: str | None = None
+    receipt: RememberRuleResult | None = None
     if patch.remember_rule:
-        # 契约：只在非空商户和非 pending 类别时生效，否则静默跳过而不是报错。
-        # 注意这一步不能因为"交易字段没变"被跳过——用户可能只是点了「记住商户」，
-        # 类别本来就是对的，这时该建的规则照样要建。
+        # 纠错与规则保存仍处在同一事务，旧客户端仍可只读交易字段。
         merchant = str(merged.get("merchant") or "")
         category_value = str(merged.get("category") or "")
-        if merchant.strip() and category_value in _RULE_CATEGORIES:
+        if not merchant.strip():
+            receipt = RememberRuleResult(status="skipped", reason="merchant_missing")
+        elif category_value not in _RULE_CATEGORIES:
+            receipt = RememberRuleResult(status="skipped", reason="category_pending")
+        else:
             rule_id = _upsert_rule(
-                db,
-                key,
-                user_id=user_id,
-                source=record.source,
-                merchant=merchant,
-                category=category_value,
+                db, key, user_id=user_id, source=record.source,
+                merchant=merchant, category=category_value,
             )
+            receipt = (
+                RememberRuleResult(status="saved", rule_id=rule_id)
+                if rule_id is not None
+                else RememberRuleResult(status="skipped", reason="merchant_unusable")
+            )
+
+    def response(payload: dict) -> Transaction:
+        rec_idx = reconciliation_service.confirmed_reconciliation_index(db, user_id)
+        item = to_contract(
+            record, payload, ingestion_method=payload.get("ingestion_method") or "file",
+            reconciliation_info=rec_idx.get(record.id),
+        )
+        item.remember_rule_result = receipt
+        return item
 
     if not before and rule_id is None:
         # 提交内容与原值完全相同，也没有要新建的规则：不动版本。
         # 改了又改回原值不该让前端手里的 expected_version 失效。
-        rec_idx = reconciliation_service.confirmed_reconciliation_index(db, user_id)
-        return to_contract(
-            record,
-            payload,
-            ingestion_method=payload.get("ingestion_method") or "file",
-            reconciliation_info=rec_idx.get(record.id),
-        )
+        return response(payload)
 
     db.add(
         models.CorrectionLog(
@@ -444,14 +461,7 @@ def patch_transaction(
     )
     db.commit()
     db.refresh(record)
-    rec_idx = reconciliation_service.confirmed_reconciliation_index(db, user_id)
-
-    return to_contract(
-        record,
-        merged,
-        ingestion_method=merged.get("ingestion_method") or "file",
-        reconciliation_info=rec_idx.get(record.id),
-    )
+    return response(merged)
 
 
 __all__ = [

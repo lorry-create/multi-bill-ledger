@@ -53,6 +53,13 @@ def build_session_factory(engine: Engine) -> sessionmaker[Session]:
     return sessionmaker(bind=engine, autoflush=False, expire_on_commit=False, future=True)
 
 
+def begin_sqlite_write(db: Session) -> None:
+    """Acquire SQLite's writer lock before reading state used by a write."""
+    connection = db.connection()
+    if connection.dialect.name == "sqlite" and not connection.connection.driver_connection.in_transaction:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+
+
 @contextmanager
 def session_scope(factory: sessionmaker[Session]) -> Iterator[Session]:
     """脚本用：自动提交 / 回滚 / 关闭。"""

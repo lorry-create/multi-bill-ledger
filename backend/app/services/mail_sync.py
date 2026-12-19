@@ -321,6 +321,8 @@ def fetch_bills_from_mail(
     *,
     imap_factory: ImapFactory | None = None,
 ) -> MailFetchResponse:
+    if settings.is_production:
+        raise ApiError("RESOURCE_NOT_FOUND", 404, "资源不存在")
     key = settings.data_encryption_key
     row = db.get(models.MailSyncConfig, user_id)
     email_addr, auth_code = _read_credentials(row, key)

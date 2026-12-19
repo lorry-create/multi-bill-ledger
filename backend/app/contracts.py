@@ -34,6 +34,7 @@ __all__ = [
     "TransactionDraft",
     "ParseResult",
     "ClassificationResult",
+    "RememberRuleResult",
     "Transaction",
     "DuplicateBatchMatch",
     "Progress",
@@ -58,8 +59,11 @@ __all__ = [
     "Budget",
     "BudgetStatus",
     "Totals",
+    "NetExpenseEvidenceSide",
+    "NetExpenseAdjustment",
     "MonthlyReportExpenseByCategoryItem",
     "MonthlyReportDailyTrendItem",
+    "MonthlyReportNetExpenseEvidence",
     "MonthlyReport",
 ]
 
@@ -227,6 +231,14 @@ class ClassificationResult(BaseModel):
     classification_reason: str = Field(..., description="供用户查看的简短分类依据，不是准确率或概率。")
     issues: list[Issue] = Field(..., description="解析、识别或分类的字段问题；空数组表示暂无问题。")
 
+class RememberRuleResult(BaseModel):
+    """纠错请求启用记住商户后返回；不表示后续样本的分类正确率。"""
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["saved", "skipped"] = Field(...)
+    reason: Optional[Literal["merchant_missing", "category_pending", "merchant_unusable"]] = Field(default=None, description="未保存的原因；仅 skipped 时返回。")
+    rule_id: Optional[str] = Field(default=None, description="确实已保存的本人平台规则 ID；仅 saved 时返回。")
+
 class Transaction(BaseModel):
     """共享模型 Transaction；HTTP请求与响应均遵守本定义。"""
     model_config = ConfigDict(extra="forbid")
@@ -253,6 +265,7 @@ class Transaction(BaseModel):
     reconciliation_relation_type: Optional[str] = Field(default=None, description="可选：已确认对账场景（r1_same_expense/r3_internal_transfer/r4_refund_dedupe）")
     reconciliation_link_id: Optional[str] = Field(default=None, description="可选：已确认对账链接 ID")
     excluded_from_stats: Optional[bool] = Field(default=None, description="可选：是否在月报与预算统计中排除")
+    remember_rule_result: Optional[RememberRuleResult] = Field(default=None, description="仅 PATCH 且选择记住商户时返回；不写入交易列表或持久化流水。")
 
 class DuplicateBatchMatch(BaseModel):
     """共享模型 DuplicateBatchMatch；HTTP请求与响应均遵守本定义。"""
@@ -365,7 +378,7 @@ class ResolveMissingInput(BaseModel):
 
     expected_version: int = Field(..., ge=1, description="提交编辑前最后读取的资源版本，冲突返回409和最新版本。")
     default_year: Optional[int] = Field(default=None, ge=2000, le=2100, description="快捷确认的默认年份（如2026）；配合截图月日时间自动补全。")
-    instruction: Optional[str] = Field(default=None, max_length=2000, description="用户的自然语言补充说明，交由DeepSeek智能体逐行核对补全。")
+    instruction: Optional[str] = Field(default=None, max_length=2000, description="用户补充说明，在本地按示例解析并补全；不发送给外部模型。")
 
 class TransactionPatchChanges(BaseModel):
     """需要修改的字段；未提交字段保持原值。显式null只允许在契约可空字段。"""
@@ -481,6 +494,27 @@ class Totals(BaseModel):
     net_expense_fen: StrictInt = Field(..., description="毛支出减退款，可以为负。")
     balance_fen: StrictInt = Field(..., description="本期收支差额=收入减毛支出加退款，不是账户余额。")
 
+class NetExpenseEvidenceSide(BaseModel):
+    """已确认对账关系的一侧；不返回交易 ID、商户、账户或原件。"""
+    model_config = ConfigDict(extra="forbid")
+
+    disposition: Literal["excluded", "retained", "outside_month", "already_accounted"] = Field(..., description="本月口径；outside_month 不返回该侧日期、金额、来源和流向。")
+    delta_fen: StrictInt = Field(..., description="该侧对本月净支出的有符号调整分；未从本月正式口径排除时为 0。")
+    source: Optional[Source] = Field(default=None)
+    date: Optional[_date] = Field(default=None, description="上海自然日；仅本月侧返回。")
+    flow_type: Optional[FlowType] = Field(default=None)
+    amount_fen: Optional[StrictInt] = Field(default=None, ge=0, description="账单原金额分，仅本月侧返回。")
+
+class NetExpenseAdjustment(BaseModel):
+    """对本月有排除流水的已确认关系；每条被排除流水最多计一次。"""
+    model_config = ConfigDict(extra="forbid")
+
+    link_id: str = Field(..., description="当前账号的已确认对账关系 ID，用于查核。")
+    relation_type: Literal["r1_same_expense", "r3_internal_transfer", "r4_refund_dedupe"] = Field(...)
+    adjustment_fen: StrictInt = Field(..., description="该关联对本月净支出的有符号调整分，等于两侧调整分之和。")
+    primary: NetExpenseEvidenceSide = Field(...)
+    secondary: NetExpenseEvidenceSide = Field(...)
+
 class MonthlyReportExpenseByCategoryItem(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -496,6 +530,15 @@ class MonthlyReportDailyTrendItem(BaseModel):
     refund_fen: StrictInt = Field(..., ge=0)
     net_expense_fen: StrictInt = Field(...)
 
+class MonthlyReportNetExpenseEvidence(BaseModel):
+    """月报拆账。已排除数据无法读取时显式为 null；旧服务可能不返回此字段。"""
+    model_config = ConfigDict(extra="forbid")
+
+    raw_net_expense_fen: StrictInt = Field(..., description="同月所有已确认流水在对账排除前的毛支出减退款，单位分。")
+    adjustment_fen: StrictInt = Field(..., description="已确认对账对本月净支出的有符号调整分。")
+    final_net_expense_fen: StrictInt = Field(..., description="原始净支出加对账调整，恒等于 totals.net_expense_fen。")
+    adjustments: list[NetExpenseAdjustment] = Field(...)
+
 class MonthlyReport(BaseModel):
     """共享模型 MonthlyReport；HTTP请求与响应均遵守本定义。"""
     model_config = ConfigDict(extra="forbid")
@@ -505,6 +548,8 @@ class MonthlyReport(BaseModel):
     expense_by_category: list[MonthlyReportExpenseByCategoryItem] = Field(..., description="分类毛支出构成，仅返回毛支出大于0的类别；用于饼图。")
     daily_trend: list[MonthlyReportDailyTrendItem] = Field(..., description="该月每个自然日按日期升序返回，无交易日各项为0。")
     budgets: list[BudgetStatus] = Field(..., description="该月已设置预算的类别，按类别代码稳定排序。")
+    net_expense_evidence: Optional[MonthlyReportNetExpenseEvidence] = Field(default=None, description="月报拆账。已排除数据无法读取时显式为 null；旧服务可能不返回此字段。")
+    net_expense_evidence_unavailable_reason: Optional[Literal["excluded_data_unreadable"]] = Field(default=None, description="正式净额可用但整份拆账不可核验时返回，不指出具体流水。")
 
 # 兜底：确保跨模型引用在运行时完成解析
 _MODELS = (
@@ -520,6 +565,7 @@ _MODELS = (
     TransactionDraft,
     ParseResult,
     ClassificationResult,
+    RememberRuleResult,
     Transaction,
     DuplicateBatchMatch,
     Progress,
@@ -544,8 +590,11 @@ _MODELS = (
     Budget,
     BudgetStatus,
     Totals,
+    NetExpenseEvidenceSide,
+    NetExpenseAdjustment,
     MonthlyReportExpenseByCategoryItem,
     MonthlyReportDailyTrendItem,
+    MonthlyReportNetExpenseEvidence,
     MonthlyReport,
 )
 for _model in _MODELS:

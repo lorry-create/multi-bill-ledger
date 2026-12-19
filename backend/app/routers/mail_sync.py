@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from ..contracts import Error
 from ..deps import AuthContext, get_db, require_csrf, require_session
+from ..errors import ApiError
 from ..mail_sync_schemas import (
     MailFetchRequest,
     MailFetchResponse,
@@ -14,8 +15,19 @@ from ..mail_sync_schemas import (
     MailSyncConfigOut,
 )
 from ..services import mail_sync as mail_sync_service
+from .sync import _is_local_session
 
-router = APIRouter(prefix="/api/sync/mail", tags=["邮箱账单自动取件"])
+
+def require_local_mail(request: Request) -> None:
+    if not _is_local_session(request):
+        raise ApiError("RESOURCE_NOT_FOUND", 404, "资源不存在")
+
+
+router = APIRouter(
+    prefix="/api/sync/mail",
+    tags=["邮箱账单自动取件"],
+    dependencies=[Depends(require_local_mail)],
+)
 
 _ERR = {"model": Error, "description": "统一错误结构"}
 

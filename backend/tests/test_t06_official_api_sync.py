@@ -33,12 +33,15 @@ from sqlalchemy import select  # noqa: E402
 
 from app import models, seed_demo  # noqa: E402
 from app.db import Base  # noqa: E402
-from app.main import app, create_app  # noqa: E402
+from app.main import app as site_app, create_app  # noqa: E402
+from app.routers import api_sync  # noqa: E402
 from app.security import hash_password  # noqa: E402
 from app.services import official_api_sync  # noqa: E402
 from app.services.official_api_sync import HttpRequest, HttpResponse  # noqa: E402
 
 PASSWORD = "ApiSync@2026"
+app = create_app(replace(site_app.state.settings, database_url=f"sqlite+pysqlite:///{Path(_TMP_DIR, 'legacy_fixture.db').as_posix()}"))
+app.include_router(api_sync.router, include_in_schema=False)  # Legacy adapter, mock-only fixture.
 
 
 class StaticBrandTests(unittest.TestCase):
@@ -403,6 +406,90 @@ class OfficialApiSyncTests(unittest.TestCase):
             self.assertEqual(sync_res.status_code, 200, sync_res.text)
             self.assertEqual(sync_res.json()["trace_id"], "req_stripe_tx_1")
             self.assertEqual(sync_res.json()["imported_count"], 2)
+
+    def test_missing_or_invalid_api_time_stays_unset(self) -> None:
+        for value, code in ((None, "TIME_MISSING"), ("   ", "TIME_MISSING"), ("2026-02-30", "INVALID_TIME")):
+            with self.subTest(value=value):
+                alipay = official_api_sync._parse_alipay_records(
+                    {"detail_list": [{"trans_amount": "-5.00", "trans_dt": value}]}
+                )
+                plaid = official_api_sync._parse_plaid_records(
+                    {"added": [{"amount": 5, "date": value}]}, {}, 7.2
+                )
+                stripe = official_api_sync._parse_stripe_records(
+                    {"data": [{"amount": 500, "created": value}]}, 7.2
+                )
+                for rows in (alipay, plaid, stripe):
+                    self.assertEqual(len(rows), 1)
+                    self.assertIsNone(rows[0].occurred_at)
+                    self.assertEqual(rows[0].issues[0].code, code)
+                    self.assertEqual(rows[0].issues[0].row_id, rows[0].row_id)
+                    self.assertEqual(rows[0].issues[0].field, "occurred_at")
+
+        for value in (0, -1, True, 1764662400.5, 1764662400000):
+            with self.subTest(created=value):
+                draft, = official_api_sync._parse_stripe_records(
+                    {"data": [{"amount": 500, "created": value}]}, 7.2
+                )
+                self.assertIsNone(draft.occurred_at)
+                self.assertEqual(draft.issues[0].code, "INVALID_TIME")
+
+    def test_mixed_api_times_require_review_before_confirmation(self) -> None:
+        client, csrf, uid = self._create_user_and_login("api_time_review")
+        headers = {"X-CSRF-Token": csrf}
+        endpoint = "/api/sync/official-api/connections/stripe_api"
+        saved = client.put(endpoint, headers=headers, json={"secret": "sk_test_time_review"})
+        self.assertEqual(saved.status_code, 200, saved.text)
+        payload = {"data": [
+            {"id": "txn_ok", "amount": 500, "currency": "cny", "created": 1764662400},
+            {"id": "txn_missing", "amount": 600, "currency": "cny"},
+            {"id": "txn_invalid", "amount": 700, "currency": "cny", "created": "bad-date"},
+        ]}
+        reply = HttpResponse(200, {}, json.dumps(payload).encode())
+        with patch.object(official_api_sync, "_default_http_transport", return_value=reply):
+            sync = client.post(f"{endpoint}/sync", headers=headers, json={})
+        self.assertEqual(sync.status_code, 200, sync.text)
+        result = sync.json()
+        self.assertEqual(result["status"], "needs_review")
+        self.assertEqual(result["needs_review_count"], 3)
+        self.assertEqual(result["imported_count"], 0)
+        self.assertEqual(result["sample_records"][1]["occurred_at"], "")
+        with app.state.session_factory() as db:
+            self.assertIsNone(db.scalar(select(models.Transaction.id).where(models.Transaction.user_id == uid)))
+
+        url = f"/api/imports/{result['batch_id']}"
+        preview = client.get(url)
+        self.assertEqual(preview.status_code, 200, preview.text)
+        batch = preview.json()
+        self.assertEqual(batch["status"], "pending_review")
+        rows = batch["rows"]
+        self.assertTrue(rows[0]["occurred_at"].endswith("+08:00"))
+        for row, code in zip(rows[1:], ("TIME_MISSING", "INVALID_TIME"), strict=True):
+            self.assertIsNone(row["occurred_at"])
+            issue = next(i for i in row["issues"] if i["field"] == "occurred_at")
+            self.assertEqual(issue["code"], code)
+            self.assertIn(issue, batch["issues"])
+
+        fields = ("source_transaction_id", "occurred_at", "amount_fen", "currency",
+                  "flow_type", "merchant", "description", "category")
+        confirm = {
+            "request_id": str(uuid.uuid4()),
+            "expected_version": batch["version"],
+            "rows": [
+                {"row_id": row["row_id"], "transaction": {k: row[k] for k in fields}}
+                for row in rows
+            ],
+        }
+        rejected = client.post(f"{url}/confirm", headers=headers, json=confirm)
+        self.assertEqual(rejected.status_code, 422, rejected.text)
+        for i in (1, 2):
+            confirm["rows"][i]["transaction"]["occurred_at"] = f"2025-12-0{i}T10:00:00+08:00"
+        accepted = client.post(f"{url}/confirm", headers=headers, json=confirm)
+        self.assertEqual(accepted.status_code, 200, accepted.text)
+        self.assertEqual(accepted.json()["created_count"], 3)
+        replay = client.post(f"{url}/confirm", headers=headers, json=confirm)
+        self.assertEqual(replay.status_code, 200, replay.text)
+        self.assertEqual(replay.json(), accepted.json())
 
     def test_seed_demo_if_missing_and_spa_fallback(self) -> None:
         from app.config import REPO_ROOT  # noqa: PLC0415

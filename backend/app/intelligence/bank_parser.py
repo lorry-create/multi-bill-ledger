@@ -63,7 +63,7 @@ _BANK_TEMPLATES: tuple[dict[str, object], ...] = (
         "signed_amount_cols": ("交易金额", "交易金额(元)", "发生额", "金额", "金额(元)"),
         "debit_cols": ("支出金额", "支取金额", "借方发生额", "支出"),
         "credit_cols": ("收入金额", "存入金额", "贷方发生额", "收入"),
-        "flow_cols": ("收/支", "借贷标志", "收支方向", "收支"),
+        "flow_cols": ("收/支", "借贷标志", "收支方向", "收支", "转入/转出", "交易类型"),
         "merchant_cols": ("对方户名", "交易对方", "对手户名", "收款方", "付款方"),
         "summary_cols": ("摘要", "交易说明", "交易摘要", "业务摘要"),
         "note_cols": ("备注", "附言", "交易地点", "交易网点", "交易渠道"),
@@ -596,6 +596,8 @@ def parse_bank_rows(rows: list[list[str]]) -> ParseResult:
     credit_idx = index_of(header, *tpl["credit_cols"])  # type: ignore[arg-type]
     flow_idx = index_of(header, *tpl["flow_cols"])  # type: ignore[arg-type]
     merchant_idx = index_of(header, *tpl["merchant_cols"])  # type: ignore[arg-type]
+    payer_idx = index_of(header, "付款方姓名") if tpl["code"] == "pingan" else None
+    payee_idx = index_of(header, "收款方姓名") if tpl["code"] == "pingan" else None
     summary_idx = index_of(header, *tpl["summary_cols"])  # type: ignore[arg-type]
     note_idx = index_of(header, *tpl["note_cols"])  # type: ignore[arg-type]
     order_idx = index_of(header, *tpl["order_cols"])  # type: ignore[arg-type]
@@ -658,6 +660,11 @@ def parse_bank_rows(rows: list[list[str]]) -> ParseResult:
             )
 
         merchant_raw = _cell(row, merchant_idx)
+        if not merchant_raw:
+            if flow_type == FlowType.income:
+                merchant_raw = _cell(row, payer_idx)
+            elif flow_type == FlowType.expense:
+                merchant_raw = _cell(row, payee_idx)
         summary_raw = _cell(row, summary_idx)
         note_raw = _cell(row, note_idx)
         balance_raw = _cell(row, balance_idx)

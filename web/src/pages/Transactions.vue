@@ -27,6 +27,7 @@ import { api, ApiError } from "../api";
 import type {
   Category,
   FlowType,
+  RememberRuleResult,
   Source,
   Transaction,
   TransactionPatch,
@@ -49,9 +50,11 @@ import {
 import { errorText, withCsrfRetry } from "../session";
 import PlatformLogo from "../components/PlatformLogo.vue";
 import TransactionEvidence from "../components/TransactionEvidence.vue";
+import RuleSaveReceipt from "../components/RuleSaveReceipt.vue";
 import { notify } from "../motion";
 
 const PAGE_SIZE = 50;
+const rememberReceipt = ref<{ result: RememberRuleResult | null; source: Source; category: Category }>();
 const wideLedger = window.matchMedia("(min-width: 960px)");
 const inlineMode = ref(wideLedger.matches);
 const platforms = ["", "wechat", "alipay", "bank"] as const;
@@ -596,8 +599,10 @@ async function save() {
   }
 
   saving.value = true;
+  rememberReceipt.value = undefined;
   modalError.value = "";
   try {
+    const rememberRequested = remember.value;
     const updated = await withCsrfRetry((token) =>
       api.patchTransaction(
         {
@@ -605,17 +610,16 @@ async function save() {
           body: {
             expected_version: orig.version,
             changes,
-            remember_rule: remember.value,
+            remember_rule: rememberRequested,
           },
         },
         token,
       ),
     );
-    notify(
-      remember.value
-        ? "账单已更新，已记住该商户的分类"
-        : "账单已更新，相关月报已同步",
-    );
+    rememberReceipt.value = rememberRequested ? {
+      result: updated.remember_rule_result ?? null, source: updated.source, category: updated.category,
+    } : undefined;
+    notify("账单已更新，相关月报已同步");
     if (inlineMode.value) {
       setSelected(updated);
       await nextTick();
@@ -685,6 +689,7 @@ async function exportLedger(format: "csv" | "xlsx") {
       </p>
     </div>
   </header>
+  <div v-if="rememberReceipt" class="alert"><RuleSaveReceipt v-bind="rememberReceipt" /></div>
   <div v-if="error" class="alert error" role="alert">{{ error }}</div>
 
   <div class="ledger-workspace">

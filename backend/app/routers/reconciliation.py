@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Query, Request, Response
 from sqlalchemy.orm import Session
 
 from ..contracts import Error
@@ -10,6 +10,7 @@ from ..deps import AuthContext, get_db, require_csrf, require_session
 from ..reconciliation_schemas import (
     ReconciliationAuditItem,
     ReconciliationDecisionRequest,
+    ReconciliationImpact,
     ReconciliationItem,
     ReconciliationListResponse,
     ReconciliationManualLinkRequest,
@@ -19,6 +20,7 @@ from ..reconciliation_schemas import (
     ReconciliationStatus,
 )
 from ..services import reconciliation as reconciliation_service
+from ..services import reconciliation_impact
 
 router = APIRouter(prefix="/api/reconciliations", tags=["跨来源待对账"])
 
@@ -74,10 +76,32 @@ def scan_reconciliations(
     )
 
 
+@router.get(
+    "/{link_id}/impact",
+    response_model=ReconciliationImpact,
+    responses={401: _ERR, 404: _ERR, 409: _ERR, 422: _ERR, 503: _ERR},
+)
+def preview_reconciliation_impact(
+    link_id: str,
+    request: Request,
+    response: Response,
+    month: str = Query(pattern=_MONTH_PATTERN),
+    expected_version: int = Query(ge=1),
+    relation_type: ReconciliationRelationType = Query(),
+    auth: AuthContext = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> ReconciliationImpact:
+    response.headers["Cache-Control"] = "private, no-store"
+    return reconciliation_impact.preview_reconciliation_impact(
+        db, auth.user.id, request.app.state.settings.data_encryption_key, link_id,
+        month=month, expected_version=expected_version, relation_type=relation_type,
+    )
+
+
 @router.post(
     "/{link_id}/decision",
     response_model=ReconciliationItem,
-    responses={401: _ERR, 403: _ERR, 404: _ERR, 409: _ERR, 422: _ERR},
+    responses={401: _ERR, 403: _ERR, 404: _ERR, 409: _ERR, 422: _ERR, 503: _ERR},
 )
 def decide_reconciliation(
     link_id: str,

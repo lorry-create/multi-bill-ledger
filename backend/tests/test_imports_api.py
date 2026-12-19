@@ -19,8 +19,10 @@ import tempfile
 import time
 import unittest
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from pathlib import Path
+from threading import Barrier
 from unittest.mock import patch
 
 TMP_DIR = tempfile.mkdtemp(prefix="mbl_imports_test_")
@@ -49,6 +51,7 @@ from app.contracts import CONTRACT_VERSION  # noqa: E402
 from app.crypto import decrypt_json, encrypt_json  # noqa: E402
 from app.db import Base, utcnow  # noqa: E402
 from app.security import hash_password  # noqa: E402
+from app.services import imports as imports_service  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "real_format_samples"
 WECHAT_SAMPLE = (FIXTURES / "wechat_export_sample.csv").read_bytes()
@@ -426,6 +429,102 @@ class ImportApiTest(unittest.TestCase):
         self.assertEqual(200, replay.status_code, replay.text)
         self.assertEqual(first.json(), replay.json())
         self.assertEqual(after_first, self._txn_count(), "重放不得重复入账")
+
+    def _confirm_in_parallel(self, batch_id: str, first: dict, second: dict):
+        rendezvous = Barrier(2, timeout=5)
+        load = imports_service.load_owned
+
+        def read_same_batch(*args):
+            batch = load(*args)
+            rendezvous.wait()
+            return batch
+
+        with patch.object(imports_service, "load_owned", side_effect=read_same_batch):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                requests = [pool.submit(self._confirm, batch_id, body) for body in (first, second)]
+                return [request.result(timeout=15) for request in requests]
+
+    def test_concurrent_confirms_allow_only_one_distinct_selection(self) -> None:
+        batch = self._pending_batch()
+        first = self._confirm_payload(batch, limit=1)
+        second = self._confirm_payload(batch, limit=2)
+        second["rows"] = second["rows"][1:]
+        responses = self._confirm_in_parallel(batch["id"], first, second)
+        self.assertEqual([200, 409], sorted(reply.status_code for reply in responses))
+        winner, = [i for i, reply in enumerate(responses) if reply.status_code == 200]
+        self.assertEqual("BATCH_STATE_CONFLICT", responses[1 - winner].json()["error"]["code"])
+        self.assertEqual(1, self._txn_count())
+        replay = self._confirm(batch["id"], [first, second][winner])
+        self.assertEqual(responses[winner].json(), replay.json())
+        self.assertEqual(1, self._txn_count())
+
+    def test_concurrent_replay_returns_the_same_receipt(self) -> None:
+        batch = self._pending_batch()
+        payload = self._confirm_payload(batch, limit=1)
+        first, second = self._confirm_in_parallel(batch["id"], payload, payload)
+        self.assertEqual([200, 200], [first.status_code, second.status_code])
+        self.assertEqual(first.json(), second.json())
+        self.assertEqual(1, self._txn_count())
+
+    def test_failed_confirm_rolls_back_rows_and_allows_original_request_to_retry(self) -> None:
+        batch = self._pending_batch()
+        payload = self._confirm_payload(batch, limit=2)
+        with patch("app.services.sync.record_browser_confirmation", side_effect=RuntimeError("synthetic failure")):
+            with self.assertRaisesRegex(RuntimeError, "synthetic failure"):
+                self._confirm(batch["id"], payload)
+        pending = self._batch_row(batch["id"])
+        self.assertEqual(0, self._txn_count())
+        self.assertEqual("pending_review", pending.status)
+        self.assertIsNone(pending.confirmation_request_id)
+        response = self._confirm(batch["id"], payload)
+        self.assertEqual(200, response.status_code, response.text)
+        self.assertEqual(2, response.json()["created_count"])
+
+    def test_no_order_id_keeps_distinct_purchases_and_matches_exact_file_rows(self) -> None:
+        data = (
+            "微信支付账单明细\n"
+            "交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号\n"
+            "2026-11-06 12:05:00,商户消费,合成小店,采购,支出,80.00,银行卡,支付成功,\n"
+            "2026-11-06 12:35:00,商户消费,合成小店,采购,支出,80.00,银行卡,支付成功,\n"
+        ).encode("utf-8-sig")
+        batch = self._pending_batch(data=data, name="two-no-order-id.csv")
+        self.assertEqual(["unique", "unique"], [row["duplicate_status"] for row in batch["rows"]])
+        self.assertTrue(all(row["source_transaction_id"] is None for row in batch["rows"]))
+        response = self._confirm(batch["id"], self._confirm_payload(batch))
+        self.assertEqual(200, response.status_code, response.text)
+        self.assertEqual((2, 0), (response.json()["created_count"], response.json()["duplicate_count"]))
+
+        reupload = self._pending_batch(data=data, name="renamed-no-order-id.csv")
+        self.assertEqual(["duplicate", "duplicate"], [row["duplicate_status"] for row in reupload["rows"]])
+        response = self._confirm(reupload["id"], self._confirm_payload(reupload))
+        self.assertEqual(200, response.status_code, response.text)
+        self.assertEqual((0, 2), (response.json()["created_count"], response.json()["duplicate_count"]))
+        report = self.client.get("/api/reports/monthly", params={"month": "2026-11"})
+        self.assertEqual(16000, report.json()["totals"]["net_expense_fen"])
+
+        old_draft = self._pending_batch(data=data, name="old-draft-no-order-id.csv")
+        self.assertEqual(["duplicate", "duplicate"], [row["duplicate_status"] for row in old_draft["rows"]])
+        with app.state.session_factory() as db:
+            records = db.scalars(select(models.Transaction).where(
+                models.Transaction.import_batch_id == batch["id"]
+            )).all()
+            for record in records:
+                # Simulate legacy ledger rows without a same-document row identity.
+                record.dedupe_digest = uuid.uuid4().hex
+            db.commit()
+        reread = self.client.get(f"/api/imports/{old_draft['id']}").json()
+        self.assertEqual(["suspected", "suspected"], [row["duplicate_status"] for row in reread["rows"]])
+        self.assertEqual(422, self._confirm(old_draft["id"], self._confirm_payload(old_draft)).status_code)
+
+        another_file = self._pending_batch(data=data + b"\n", name="similar-no-order-id.csv")
+        self.assertEqual(["suspected", "suspected"], [row["duplicate_status"] for row in another_file["rows"]])
+        denied = self._confirm(another_file["id"], self._confirm_payload(another_file, limit=1))
+        self.assertEqual(422, denied.status_code)
+        allowed = self._confirm(
+            another_file["id"], self._confirm_payload(another_file, limit=1, allow_suspected=True)
+        )
+        self.assertEqual(200, allowed.status_code, allowed.text)
+        self.assertEqual(1, allowed.json()["created_count"])
 
     def test_confirm_same_request_id_different_body_conflicts(self) -> None:
         batch = self._pending_batch()

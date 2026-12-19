@@ -60,6 +60,9 @@ def _from_xlsx(data: bytes) -> list[list[str]]:
     except Exception as exc:
         raise IntelligenceFailure(INVALID_FILE, "Excel 文件无法打开") from exc
     sheet = book.active
+    # Some bank exports declare A1:A<n> even though their XML contains more columns.
+    if sheet.max_column == 1:
+        sheet.reset_dimensions()
     rows: list[list[str]] = []
     for row in sheet.iter_rows(values_only=True):
         rows.append(["" if cell is None else str(cell).strip() for cell in row])

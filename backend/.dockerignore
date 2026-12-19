@@ -1,0 +1,9 @@
+# Keep local-data, caches and .env out of the backend build context.
+**
+!requirements.txt
+!app/
+!app/**
+!migrations/
+!migrations/**
+**/__pycache__/
+**/*.py[cod]

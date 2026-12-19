@@ -1,0 +1,19 @@
+# Only inputs for web/Dockerfile. In particular, no workspace .env files,
+# development dependencies, existing dist, tests, private data or Git history.
+**
+!web/
+!web/Dockerfile
+!web/index.html
+!web/package.json
+!web/package-lock.json
+!web/tsconfig.json
+!web/vite.config.ts
+!web/public/
+!web/public/**
+!web/src/
+!web/src/**
+!contracts/
+!contracts/examples.json
+!deploy/
+!deploy/nginx/
+!deploy/nginx/nginx.public.conf

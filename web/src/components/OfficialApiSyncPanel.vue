@@ -39,7 +39,7 @@ const accounts = ref<AccountItem[]>([]);
 
 const expandedConfig = reactive<Record<string, boolean>>({});
 const testingProvider = ref<string>("");
-const syncingProvider = ref<string>("");
+const syncing = reactive<Partial<Record<OfficialApiProvider, boolean>>>({});
 const savingProvider = ref<string>("");
 const selectedMonth = reactive<Record<string, string>>({});
 const selectedAccountId = reactive<Record<string, string>>({});
@@ -168,7 +168,9 @@ async function handleTest(item: OfficialApiConnectionOut) {
 }
 
 async function handleSync(item: OfficialApiConnectionOut) {
-  syncingProvider.value = item.provider;
+  if (syncing[item.provider]) return;
+  syncing[item.provider] = true;
+  receipts[item.provider] = null;
   error.value = "";
   try {
     const res = await withCsrfRetry((token) =>
@@ -190,7 +192,7 @@ async function handleSync(item: OfficialApiConnectionOut) {
   } catch (e) {
     error.value = errorText(e);
   } finally {
-    syncingProvider.value = "";
+    syncing[item.provider] = false;
   }
 }
 </script>
@@ -284,17 +286,17 @@ async function handleSync(item: OfficialApiConnectionOut) {
           <button
             type="button"
             class="primary-btn compact-btn"
-            :disabled="!item.configured || syncingProvider === item.provider"
+            :disabled="!item.configured || syncing[item.provider]"
             :title="!item.configured ? '请先点击「配置凭证」或预置环境变量' : ''"
             @click="handleSync(item)"
           >
             <LoaderCircle
-              v-if="syncingProvider === item.provider"
+              v-if="syncing[item.provider]"
               :size="14"
               class="spinning"
             />
             <CloudDownload v-else :size="14" />
-            <span>{{ syncingProvider === item.provider ? "拉取中…" : "一键拉取 JSON 账单" }}</span>
+            <span>{{ syncing[item.provider] ? "拉取中…" : "一键拉取 JSON 账单" }}</span>
           </button>
 
           <button
@@ -334,6 +336,16 @@ async function handleSync(item: OfficialApiConnectionOut) {
             </span>
           </div>
           <p class="api-receipt-msg">{{ receipts[item.provider]?.message }}</p>
+          <div v-if="receipts[item.provider]?.status === 'needs_review'" class="api-review" role="status">
+            <RouterLink
+              v-if="receipts[item.provider]?.batch_id"
+              :to="`/import/${encodeURIComponent(receipts[item.provider]?.batch_id ?? '')}`"
+              class="primary-btn compact-btn"
+            >
+              去核对 {{ receipts[item.provider]?.needs_review_count }} 笔
+            </RouterLink>
+            <span v-else>未返回批次编号，请刷新后查看「同步与导入历史」。</span>
+          </div>
           <ul v-if="receipts[item.provider]?.sample_records.length" class="api-sample-list">
             <li
               v-for="(rec, idx) in receipts[item.provider]?.sample_records"
@@ -677,6 +689,10 @@ async function handleSync(item: OfficialApiConnectionOut) {
 .api-receipt-msg {
   margin: 0 0 6px;
   color: #1e293b;
+}
+
+.api-review {
+  margin: 6px 0;
 }
 
 .api-sample-list {

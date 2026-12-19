@@ -57,6 +57,7 @@ export interface SyncRunCreateInput {
   source: Source;
   require_review?: boolean;
   target_month?: string | null;
+  account_id?: string;
 }
 
 export interface SyncRunItem {
@@ -65,6 +66,7 @@ export interface SyncRunItem {
   trigger_type: SyncTriggerType;
   browser_upload?: boolean;
   target_month: string | null;
+  account_id?: string | null;
   status: SyncRunStatus;
   import_batch_id: string | null;
   fetched_count: number;

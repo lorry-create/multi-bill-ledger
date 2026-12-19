@@ -160,6 +160,7 @@ def run_all_drills(report_path: Path | None = None) -> dict[str, Any]:
     standby_url = f"sqlite+pysqlite:///{standby_db_path.as_posix()}"
 
     session_secret = secrets.token_urlsafe(32)
+    ops_metrics_token = secrets.token_urlsafe(32)
     data_key = secrets.token_hex(32)
     backup_key = secrets.token_hex(32)  # 独立于 data_key 保管
 
@@ -173,6 +174,7 @@ def run_all_drills(report_path: Path | None = None) -> dict[str, Any]:
             "APP_ENV": "development",
             "DATABASE_URL": primary_url,
             "SESSION_SECRET": session_secret,
+            "OPS_METRICS_TOKEN": ops_metrics_token,
             "DATA_ENCRYPTION_KEY": data_key,
             "COOKIE_SECURE": "0",
             "INTELLIGENCE_PROVIDER": "fallback-rules",
@@ -408,7 +410,10 @@ def run_all_drills(report_path: Path | None = None) -> dict[str, Any]:
         assert rep_body["totals"]["gross_expense_fen"] == 5050  # 18.00 + 32.50
         assert failover_sec < 60.0
 
-        st_metrics, _, metrics_body = _http_json(opener, "GET", f"{api2_url}/ops/metrics")
+        st_metrics, _, metrics_body = _http_json(
+            opener, "GET", f"{api2_url}/ops/metrics",
+            headers={"Authorization": f"Bearer {ops_metrics_token}"},
+        )
         assert st_metrics == 200
 
         results["drills"]["drill_1_api_failover"] = {

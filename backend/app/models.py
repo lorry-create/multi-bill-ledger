@@ -287,6 +287,9 @@ class SyncRun(Base):
     source: Mapped[str] = mapped_column(String(16), index=True)
     trigger_type: Mapped[str] = mapped_column(String(16), default="manual", nullable=False)
     target_month: Mapped[str | None] = mapped_column(String(7), nullable=True)
+    account_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("accounts.id", ondelete="SET NULL"), nullable=True
+    )
     status: Mapped[str] = mapped_column(String(24), default="queued", index=True)
     auto_confirm: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     import_batch_id: Mapped[str | None] = mapped_column(

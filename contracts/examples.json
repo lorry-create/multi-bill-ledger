@@ -507,7 +507,11 @@
           "import_batch_id": "batch_demo_01",
           "classification_source": "manual",
           "classification_reason": "用户手动修正分类",
-          "status": "confirmed"
+          "status": "confirmed",
+          "remember_rule_result": {
+            "status": "saved",
+            "rule_id": "rule-a01"
+          }
         }
       }
     },
@@ -869,7 +873,13 @@
               "remaining_fen": 300,
               "over_fen": 0
             }
-          ]
+          ],
+          "net_expense_evidence": {
+            "raw_net_expense_fen": 3700,
+            "adjustment_fen": 0,
+            "final_net_expense_fen": 3700,
+            "adjustments": []
+          }
         }
       }
     },
@@ -1410,6 +1420,56 @@
         }
       },
       "request_valid": false
+    },
+    {
+      "case_id": "getMonthlyReport_incomplete",
+      "operation_id": "getMonthlyReport",
+      "method": "GET",
+      "path_template": "/api/reports/monthly",
+      "request": {
+        "query": {
+          "month": "2026-11"
+        }
+      },
+      "response": {
+        "status": 503,
+        "headers": {
+          "Content-Type": "application/json",
+          "X-Contract-Version": "0.2.0"
+        },
+        "body": {
+          "error": {
+            "code": "MONTHLY_REPORT_INCOMPLETE",
+            "message": "本月部分账单或预算无法读取，暂不能生成月报或导出 PDF。请联系管理员检查存储密钥和备份。",
+            "details": {}
+          }
+        }
+      }
+    },
+    {
+      "case_id": "exportMonthlyPdf_incomplete",
+      "operation_id": "exportMonthlyPdf",
+      "method": "GET",
+      "path_template": "/api/exports/monthly.pdf",
+      "request": {
+        "query": {
+          "month": "2026-11"
+        }
+      },
+      "response": {
+        "status": 503,
+        "headers": {
+          "Content-Type": "application/json",
+          "X-Contract-Version": "0.2.0"
+        },
+        "body": {
+          "error": {
+            "code": "MONTHLY_REPORT_INCOMPLETE",
+            "message": "本月部分账单或预算无法读取，暂不能生成月报或导出 PDF。请联系管理员检查存储密钥和备份。",
+            "details": {}
+          }
+        }
+      }
     }
   ]
 }

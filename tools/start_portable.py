@@ -93,19 +93,10 @@ def install(env: dict[str, str]) -> str:
     return npm
 
 
-def stage(site: Path, npm: str, env: dict[str, str]) -> str:
-    # 临时站点只带代码和公开静态资源。构建从上级 runtime/portable 解析 node_modules。
-    # 不复制 .env、旧 dist、local-data、个人助手配置、账单或用户自己的 node_modules。
-    print("[3/4] 正在检查类型并构建本地网页…")
-    web = site / "web"
-    web.mkdir()
+def source_files() -> list[Path]:
     # 即使禁用演示模式，vue-tsc 也需要检查 mock.ts 引用的合成契约样例。
-    (site / "contracts").mkdir()
-    shutil.copyfile(ROOT / "contracts/examples.json", site / "contracts/examples.json")
-    for name in ("index.html", "package.json", "vite.config.ts", "tsconfig.json"):
-        shutil.copyfile(WEB / name, web / name)
-    (site / "agent").mkdir()
-    shutil.copyfile(ROOT / "agent/requirements-direct.txt", site / "agent/requirements-direct.txt")
+    paths = [Path("contracts/examples.json"), Path("agent/requirements-direct.txt")]
+    paths.extend(Path("web") / name for name in ("index.html", "package.json", "vite.config.ts", "tsconfig.json"))
     for folder, extensions in (
         ("agent/bill_sync_agent", {".py"}),
         ("backend/app", {".py"}),
@@ -116,20 +107,61 @@ def stage(site: Path, npm: str, env: dict[str, str]) -> str:
             if path.suffix.lower() not in extensions or path.name.startswith(".env"):
                 continue
             if path.is_file() and not path.is_symlink():
-                dest = site / path.relative_to(ROOT)
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(path, dest)
-    # Fingerprint what was actually staged, including uncommitted source and exported ZIPs.
+                paths.append(path.relative_to(ROOT))
+    return sorted(paths)
+
+
+def code_version(folder: Path, paths: list[Path]) -> str:
     digest = hashlib.sha256()
-    for path in sorted(site.rglob("*")):
-        if path.is_file():
-            digest.update(path.relative_to(site).as_posix().encode("utf-8"))
-            digest.update(hashlib.sha256(path.read_bytes()).digest())
+    for path in paths:
+        digest.update(path.as_posix().encode("utf-8"))
+        digest.update(hashlib.sha256((folder / path).read_bytes()).digest())
     digest.update((WEB / "package-lock.json").read_bytes())
-    build_id = digest.hexdigest()[:12]
+    return digest.hexdigest()[:12]
+
+
+def stage(site: Path, npm: str, env: dict[str, str]) -> str:
+    # 只复制代码和公开资源。构建从上级 runtime/portable 解析 node_modules。
+    print("[3/4] 正在检查类型并构建本地网页…")
+    paths = source_files()
+    for path in paths:
+        dest = site / path
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / path, dest)
+    build_id = code_version(site, paths)
     print(f"本次运行的代码版本：{build_id}")
-    subprocess.run([npm, "run", "build"], cwd=web, env=env, check=True)
+    subprocess.run([npm, "run", "build"], cwd=site / "web", env=env, check=True)
     return build_id
+
+
+def instance_prefix(data: Path, build_id: str) -> str:
+    # 路径指纹用于区分同一电脑上的其他副本和 profile，避免打开错账本。
+    profile_id = hashlib.sha256(os.fsencode(os.path.normcase(str(data.resolve())))).hexdigest()[:16]
+    return f"{build_id}-{profile_id}-"
+
+
+def reopen_running(args, data: Path) -> bool:
+    if args.smoke or args.install_browser:
+        return False
+    url = f"http://{HOST}:{args.port}/sync"
+    ready_url = f"http://{HOST}:{args.port}/ready"
+    http = build_opener(ProxyHandler({}))
+    try:
+        with http.open(ready_url, timeout=2) as response:
+            if response.geturl() != ready_url:
+                return False
+            ready = json.loads(response.read(4096))
+        if not isinstance(ready, dict) or ready.get("status") != "ready" or ready.get("db") != "ok" or not ready.get("worker_embedded"):
+            return False
+        prefix = instance_prefix(data, code_version(ROOT, source_files()))
+        if not re.fullmatch(re.escape(prefix) + r"[0-9a-f]{16}", str(ready.get("instance_id", ""))):
+            return False
+    except (OSError, ValueError):
+        return False
+    print(f"当前账本和版本已在运行：{url}")
+    if not args.no_browser:
+        os.startfile(url)
+    return True
 
 
 def local_keys(data: Path) -> dict[str, str]:
@@ -191,7 +223,7 @@ def serve(site: Path, data: Path, port: int, env: dict[str, str], args, build_id
     env = env | local_keys(data) | {
         "PYTHONPATH": str(site / "agent"), "MBL_WEB_AGENT_ROOT": str(data / "desktop"),
         "APP_PORT": str(port), "APP_ENV": "portable", "CORS_ORIGINS": url,
-        "INSTANCE_ID": f"{build_id}-{secrets.token_hex(8)}",
+        "INSTANCE_ID": instance_prefix(data, build_id) + secrets.token_hex(8),
         "DATABASE_URL": "sqlite+pysqlite:///" + (data / "ledger.db").as_posix(),
         "SERVE_WEB_DIST": "1", "IMPORT_WORKER_ENABLED": "1",
     }
@@ -240,10 +272,13 @@ def main() -> None:
         parser.error("需要 Python 3.13.7 或更高的 3.13 系列版本。")
     if not 1024 <= args.port <= 65535 or not re.fullmatch(r"[A-Za-z0-9_-]{1,48}", args.profile):
         parser.error("端口范围 1024–65535；profile 限 1–48 个英文字符、数字、- 或 _。")
+    data = RUNTIME / "data" / args.profile
     with socket.socket() as sock:
         try:
             sock.bind((HOST, args.port))
         except OSError as e:
+            if reopen_running(args, data):
+                return
             raise RuntimeError(
                 f"端口 {args.port} 正在使用。更新代码后请先等任务完成，再到原启动窗口按 Ctrl+C 停止旧服务，"
                 "重新运行 start_all.bat。若端口被其他程序使用，请用 --port 指定空闲端口。"
@@ -259,7 +294,8 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix="site-", dir=RUNTIME) as folder:
         site = Path(folder)
         build_id = stage(site, npm, env)
-        data = site / "temporary-data" if args.smoke else RUNTIME / "data" / args.profile
+        if args.smoke:
+            data = site / "temporary-data"
         serve(site, data, args.port, env, args, build_id)
 
 

@@ -31,10 +31,10 @@ from ..contracts import (
     TransactionInput,
 )
 from ..crypto import CryptoError, decrypt_json, encrypt_bytes, encrypt_json, file_digest
-from ..db import as_utc, utcnow
+from ..db import as_utc, begin_sqlite_write, utcnow
 from ..deps import SyncAuthContext
 from ..errors import ApiError
-from ..intelligence.bank_parser import decrypt_pdf_in_memory
+from ..intelligence.bank_parser import decrypt_pdf_in_memory, parse_bank_rows
 from ..intelligence.base import (
     ISSUE_DUPLICATE_EXISTING,
     IntelligenceFailure,
@@ -293,6 +293,7 @@ def _to_run_item(
         trigger_type=SyncTriggerType(row.trigger_type),
         browser_upload=row.token_id is None and (row.idempotency_key or "").startswith(_BROWSER_INGEST_PREFIX),
         target_month=row.target_month,
+        account_id=row.account_id,
         status=status,
         import_batch_id=row.import_batch_id,
         fetched_count=row.fetched_count,
@@ -486,11 +487,37 @@ def patch_connector(
 # ---------------------------------------------------------------- Web 同步任务管理
 
 
+def _pingan_card_tail(db: Session, user_id: str, account_id: str | None, key: str) -> str:
+    problem = ApiError("PINGAN_ACCOUNT_INVALID", 422, "请选择已启用且填写卡尾号的平安借记卡。")
+    if not account_id:
+        raise problem
+    account = accounts_service.load_owned_account(db, user_id, account_id)
+    if account.bank_code != "pingan" or account.account_type != "debit" or not account.enabled:
+        raise problem
+    try:
+        tail = decrypt_json(key, account.encrypted_payload).get("card_last4")
+    except CryptoError:
+        raise problem from None
+    if not isinstance(tail, str) or not re.fullmatch(r"[0-9]{4}", tail):
+        raise problem
+    return tail
+
+
 def create_run(
     db: Session, user_id: str, payload: SyncRunCreateInput, key: str
 ) -> SyncRunItem:
     _expire_sync_runs(db, user_id, key)
-    ensure_connectors(db, user_id)
+    bank = payload.source == Source.bank
+    if bank:
+        if not payload.target_month or not "1000-01" <= payload.target_month <= utcnow().astimezone(CST).strftime("%Y-%m"):
+            raise ApiError("PINGAN_PERIOD_INVALID", 422, "请选择当前月或更早的平安银行账期。")
+        begin_sqlite_write(db)
+        db.execute(select(models.User.id).where(models.User.id == user_id).with_for_update())
+        _pingan_card_tail(db, user_id, payload.account_id, key)
+    elif payload.account_id is not None:
+        raise ApiError("VALIDATION_ERROR", 422, "此平台不接受银行账户参数。")
+    else:
+        ensure_connectors(db, user_id)
     existing = db.scalars(
         select(models.SyncRun).where(
             models.SyncRun.user_id == user_id,
@@ -499,7 +526,7 @@ def create_run(
         )
     ).all()
     for row in existing:
-        if row.target_month == payload.target_month:
+        if bank or row.target_month == payload.target_month:
             raise ApiError(
                 "SYNC_RUN_IN_PROGRESS",
                 409,
@@ -512,8 +539,9 @@ def create_run(
         user_id=user_id,
         source=payload.source.value,
         trigger_type=SyncTriggerType.manual.value,
-        auto_confirm=not payload.require_review,
+        auto_confirm=not bank and not payload.require_review,
         target_month=payload.target_month,
+        account_id=payload.account_id,
         status=SyncRunStatus.queued.value,
         created_at=utcnow(),
     )
@@ -589,15 +617,20 @@ def agent_heartbeat(
     by_source = ensure_connectors(db, auth.user.id)
 
     for src, report in payload.connectors.items():
-        connector = by_source[src.value]
+        connector = by_source.get(src.value)
+        if connector is None:
+            continue
         connector.agent_status = report.status.value
         connector.updated_at = now
 
+    claim_sources = [source for source, connector in by_source.items() if connector.enabled]
+    if payload.can_collect_pingan:
+        claim_sources.append(Source.bank.value)
     queued_runs = db.scalars(
         select(models.SyncRun)
         .where(
             models.SyncRun.user_id == auth.user.id,
-            models.SyncRun.source.in_([source for source, connector in by_source.items() if connector.enabled]),
+            models.SyncRun.source.in_(claim_sources),
             models.SyncRun.status == SyncRunStatus.queued.value,
         )
         .order_by(models.SyncRun.created_at.asc())
@@ -606,9 +639,17 @@ def agent_heartbeat(
 
     pending: list[AgentPendingRun] = []
     for run in queued_runs:
-        connector = by_source[run.source]
-        if not connector.enabled:
-            continue
+        connector = by_source.get(run.source)
+        tail = None
+        if run.source == Source.bank.value:
+            try:
+                tail = _pingan_card_tail(db, auth.user.id, run.account_id, key)
+            except ApiError:
+                db.execute(update(models.SyncRun).where(
+                    models.SyncRun.id == run.id, models.SyncRun.status == SyncRunStatus.queued.value,
+                ).values(status=SyncRunStatus.failed.value, finished_at=now,
+                         encrypted_detail=_encode_detail(key, "PINGAN_ACCOUNT_INVALID", None)))
+                continue
         claimed = db.execute(
             update(models.SyncRun).where(
                 models.SyncRun.id == run.id, models.SyncRun.status == SyncRunStatus.queued.value,
@@ -621,7 +662,8 @@ def agent_heartbeat(
                 run_id=run.id,
                 source=Source(run.source),
                 target_month=run.target_month,
-                auto_confirm=bool(run.auto_confirm and connector.auto_confirm),
+                auto_confirm=bool(connector and run.auto_confirm and connector.auto_confirm),
+                account_last4=tail,
             )
         )
 
@@ -653,6 +695,8 @@ def agent_update_run(
     run = db.get(models.SyncRun, run_id)
     if run is None or run.user_id != auth.user.id:
         raise _not_found("同步任务不存在")
+    if run.source == Source.bank.value and run.token_id != auth.token.id:
+        raise _not_found("同步任务不存在")
 
     now = utcnow()
     by_source = ensure_connectors(db, auth.user.id)
@@ -669,12 +713,13 @@ def agent_update_run(
     if updated.rowcount != 1:
         raise _run_not_active()
 
-    connector = by_source[run.source]
-    if payload.status == SyncRunStatus.waiting_login:
-        connector.agent_status = SyncConnectorStatus.waiting_login.value
-    elif payload.status == SyncRunStatus.running or payload.status.value in _TERMINAL_RUN_STATUSES:
-        connector.agent_status = SyncConnectorStatus.online.value
-    connector.updated_at = now
+    connector = by_source.get(run.source)
+    if connector is not None:
+        if payload.status == SyncRunStatus.waiting_login:
+            connector.agent_status = SyncConnectorStatus.waiting_login.value
+        elif payload.status == SyncRunStatus.running or payload.status.value in _TERMINAL_RUN_STATUSES:
+            connector.agent_status = SyncConnectorStatus.online.value
+        connector.updated_at = now
 
     db.commit()
     return _to_run_item(run, key)
@@ -818,7 +863,9 @@ def finalize_sync_batch(
 
     contract_batch = imports.to_contract(batch, key, db=db)
     drafts = contract_batch.rows
-    if run.token_id is None and (run.idempotency_key or "").startswith(_BROWSER_INGEST_PREFIX):
+    if (run.token_id is None and (run.idempotency_key or "").startswith(_BROWSER_INGEST_PREFIX)) or (
+        (run.idempotency_key or "").startswith("pingan-desktop:")
+    ):
         # A manual confirmation may have completed while the worker was finalizing.
         db.execute(
             update(models.SyncRun)
@@ -922,10 +969,10 @@ def record_browser_confirmation(
         .where(
             models.SyncRun.user_id == batch.user_id,
             models.SyncRun.import_batch_id == batch.id,
-            models.SyncRun.token_id.is_(None),
             or_(
-                models.SyncRun.idempotency_key.startswith(_BROWSER_INGEST_PREFIX),
-                models.SyncRun.idempotency_key.startswith(_MAIL_INGEST_PREFIX),
+                models.SyncRun.idempotency_key.startswith(_BROWSER_INGEST_PREFIX) & models.SyncRun.token_id.is_(None),
+                models.SyncRun.idempotency_key.startswith(_MAIL_INGEST_PREFIX) & models.SyncRun.token_id.is_(None),
+                models.SyncRun.idempotency_key.startswith("pingan-desktop:"),
             ),
         )
         .values(
@@ -1062,8 +1109,13 @@ def agent_ingest_file(
     filename: str | None,
     file_stream,  # noqa: ANN001
     settings: Settings,
+    account_last4: str | None = None,
 ) -> AgentFileIngestResult:
     request_key = _require_idempotency_key(idempotency_key)
+    if source == Source.bank:
+        if not run_id:
+            raise ApiError("PINGAN_TASK_REQUIRED", 422, "请从平安银行采集任务上传账单。")
+        return _ingest_pingan_file(db, auth, run_id, target_month, account_last4, filename, file_stream, settings)
     key = settings.data_encryption_key
     bound_run = _get_ingest_run(db, auth, run_id, source, key) if run_id else None
     target = imports.resolve_target(IngestionMethod.file, filename, settings)
@@ -1165,6 +1217,67 @@ def agent_ingest_file(
     )
 
 
+def _ingest_pingan_file(
+    db: Session, auth: SyncAuthContext, run_id: str, target_month: str | None,
+    account_last4: str | None, filename: str | None, file_stream, settings: Settings,
+) -> AgentFileIngestResult:
+    if PurePath(filename or "").suffix.lower() not in {".csv", ".xlsx"}:
+        raise ApiError("PINGAN_FILE_UNSUPPORTED", 415, "本机采集支持 CSV 或 XLSX；旧版 XLS 请另存后手动导入。")
+    target = imports.resolve_target(IngestionMethod.file, filename, settings, source=Source.bank)
+    data = imports.read_limited(file_stream, target)
+    imports.check_content(target, data)
+    key = settings.data_encryption_key
+    _get_ingest_run(db, auth, run_id, Source.bank, key)
+    begin_sqlite_write(db)
+    model = models.SyncRun
+    run = db.scalar(select(model).where(
+        model.id == run_id, model.user_id == auth.user.id, model.token_id == auth.token.id,
+        model.source == Source.bank.value,
+    ).with_for_update().execution_options(populate_existing=True))
+    if run is None:
+        raise _not_found("同步任务不存在")
+    if run.target_month is None or target_month != run.target_month:
+        raise ApiError("PINGAN_PERIOD_INVALID", 422, "文件投递账期与本次任务不一致。")
+
+    if run.import_batch_id:
+        batch = imports.load_owned(db, auth.user.id, run.import_batch_id)
+        if imports.read_filename_meta(batch, key)["file_digest"] != file_digest(key, data):
+            raise ApiError("SYNC_RUN_ALREADY_BOUND", 409, "该任务已经接收过另一份账单。")
+        return _reuse_agent_file_run(db, auth, run, run.id, key)
+
+    if account_last4 != _pingan_card_tail(db, auth.user.id, run.account_id, key):
+        raise ApiError("PINGAN_ACCOUNT_MISMATCH", 422, "已核对的卡尾号与归账账户不一致。")
+    try:
+        parsed = parse_bank_rows(load_table(data, target.file_name))
+    except IntelligenceFailure as exc:
+        raise ApiError("PINGAN_FILE_UNREADABLE", 422, "未识别到银行交易明细，请核对 Excel 表头或手动导入。") from exc
+    if not parsed.rows:
+        raise ApiError("PINGAN_MONTH_EMPTY", 422, "所选文件中没有可录入交易。")
+    if len(parsed.rows) > imports.MAX_DRAFT_ROWS:
+        raise ApiError("PINGAN_FILE_TOO_MANY_ROWS", 422, "账单超过 500 笔，请拆分后手动导入。")
+    today = utcnow().astimezone(CST).date()
+    if any(
+        not row.occurred_at or month_index(row.occurred_at) != run.target_month
+        or row.occurred_at.astimezone(CST).date() > today
+        for row in parsed.rows
+    ):
+        raise ApiError("PINGAN_PERIOD_INVALID", 422, "文件含非所选月流水或无法确认日期，请按月重新导出。")
+
+    _reserve_ingest_run(db, run, auth)
+    batch = imports.create_batch(
+        db, user_id=auth.user.id, source=Source.bank, method=IngestionMethod.file, target=target,
+        data=data, settings=settings, account_id=run.account_id, commit=False,
+    )
+    run.idempotency_key = f"pingan-desktop:{run.id}"
+    run.auto_confirm = False
+    run.import_batch_id = batch.id
+    db.commit()
+    return AgentFileIngestResult(
+        run_id=run.id, batch_id=batch.id, batch_status=batch.status,
+        run_status=SyncRunStatus(run.status), poll_url=f"/api/sync/runs/{run.id}",
+    )
+
+
 def _reuse_agent_file_run(
     db: Session, auth: SyncAuthContext, existing: models.SyncRun,
     run_id: str | None, key: str,
@@ -1217,6 +1330,8 @@ def agent_ingest_records(
     settings: Settings,
 ) -> AgentRecordsIngestResult:
     """PC 微信支付通知卡片等结构化流水的批量投递、分类、判重与安全自动入账。"""
+    if payload.source == Source.bank:
+        raise ApiError("PINGAN_TASK_REQUIRED", 422, "银行卡只接受本机任务的文件投递。")
     idem = _require_idempotency_key(idempotency_key)
     key = settings.data_encryption_key
     bound_run = (
@@ -1327,7 +1442,12 @@ def agent_ingest_records(
         for res in results:
             issues.extend(res.issues)
 
-    # 3) 走现有精确 + 容错跨通道判重
+    # 3) 原样重投的通知原件可识别同一行。不同原件继续走交易号或疑似判重。
+    raw_evidence = json.dumps(
+        [item.model_dump(mode="json") for item in payload.records],
+        ensure_ascii=False,
+    ).encode("utf-8")
+    fingerprint = file_digest(key, raw_evidence)
     drafts = imports.mark_duplicates(
         db,
         user_id=auth.user.id,
@@ -1335,13 +1455,10 @@ def agent_ingest_records(
         drafts=drafts,
         key=key,
         issues=issues,
+        document_id=f"file:{fingerprint}",
     )
 
     # 4) 建审计批次（保留原始卡片 JSON 密文，完整可追溯）
-    raw_evidence = json.dumps(
-        [item.model_dump(mode="json") for item in payload.records],
-        ensure_ascii=False,
-    ).encode("utf-8")
     batch_name = f"{payload.source.value}_autosync_{now.strftime('%Y%m%d_%H%M%S')}.json"
     batch = models.ImportBatch(
         id=str(uuid.uuid4()),
@@ -1361,7 +1478,7 @@ def agent_ingest_records(
             {
                 "name": batch_name,
                 "media_type": "application/json",
-                "file_digest": None,
+                "file_digest": fingerprint,
                 "visual_fp": None,
                 "duplicate_match": None,
             },

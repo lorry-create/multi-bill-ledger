@@ -32,7 +32,7 @@ new Function("exports", ts.transpileModule(
 ).outputText)(syncText);
 
 const panels = new Map();
-function fixture({ component = "components/BrowserWatchPanel", secure = true, picker, saved, api = {}, demo = false, router, route, hostname = "127.0.0.1", runs = [] } = {}) {
+function fixture({ component = "components/BrowserWatchPanel", secure = true, picker, saved, api = {}, accounts = [], demo = false, router, route, hostname = "127.0.0.1", runs = [] } = {}) {
   if (!panels.has(component)) {
     const filename = require.resolve("../src/" + component + ".vue");
     const { descriptor } = parse(readFileSync(filename, "utf8"));
@@ -57,6 +57,7 @@ function fixture({ component = "components/BrowserWatchPanel", secure = true, pi
     "vue-router": { ...require("vue-router"), useRouter: () => router, useRoute: () => route },
     "./session": { auth },
     "../api": { ApiError, isDemo: demo },
+    "../api/accounts": { listAccounts: async () => ({ items: accounts }) },
     "../format": { sources: { alipay: "支付宝", wechat: "微信支付", bank: "银行账单" } },
     "../utils/syncRunText": syncText,
     "../api/sync": {
@@ -87,8 +88,10 @@ function fixture({ component = "components/BrowserWatchPanel", secure = true, pi
     app.component("UploadCloud", () => null);
     for (const name of ["LoaderCircle", "ArrowUpRight", "RefreshCw", "MonthlyReminderBanner",
       "Clock", "AlertTriangle", "CheckCircle2", "RotateCcw", "Wifi", "WifiOff", "Play", "KeyRound",
-      "ShieldCheck", "MailSyncPanel", "OfficialApiSyncPanel", "X", "Check", "Copy", "Trash2"])
+      "ShieldCheck", "X", "Check", "Copy", "Trash2"])
       app.component(name, () => null);
+    app.component("OfficialApiSyncPanel", () => "official-api-entry");
+    app.component("MailSyncPanel", () => "local-imap-entry");
     app.directive("reveal", {});
     app.component("DesktopSyncPanel", () => "desktop-entry");
     app.component("BrowserWatchPanel", () => "file-entry");
@@ -324,20 +327,53 @@ function desktop({ api, ...options } = {}) {
   return { ...ui, actions, submits, available, connectors };
 }
 
-test("sync landing: two desktop actions first, file fallback and advanced connectors collapsed", async () => {
+test("sync landing: desktop actions first, file fallback and advanced connectors collapsed", async () => {
   const page = fixture({ component: "pages/SyncCenter" });
   const html = await page.render();
   assert.match(html, /desktop-entry[\s\S]*备用方式[\s\S]*高级选项/);
   assert.doesNotMatch(html, /file-entry|生成新令牌|按高级设置采集/);
   page.state.toggleFallback({ currentTarget: { open: true } });
   assert.match(await page.render(), /file-entry/);
+  page.state.advanced.value = true;
+  const advancedHtml = await page.render();
+  assert.match(advancedHtml, /设备令牌/);
+  assert.doesNotMatch(advancedHtml, /官方 API|official-api-entry|local-imap-entry/);
+  page.state.localAgent.value = { available: true, running: false, log_tail: [] };
+  assert.match(await page.render(), /local-imap-entry/);
   const ui = desktop();
   const first = await ui.render();
   assert.match(first, /自动获取微信账单/);
   assert.match(first, /打开支付宝获取账单/);
+  assert.match(first, /打开平安网银获取流水/);
   assert.match(first, /账单流水文件/);
   assert.match(first, /下载验证/);
   assert.deepEqual(ui.actions, []);
+});
+
+test("Ping An desktop action sends the selected debit account and follows its own batch", async () => {
+  const accounts = [
+    { id: "pa-debit", bank_code: "pingan", account_type: "debit", enabled: true, alias: "平安测试卡", card_last4: "8842" },
+    { id: "pa-credit", bank_code: "pingan", account_type: "credit", enabled: true, alias: "平安信用卡", card_last4: "1234" },
+  ];
+  const ui = desktop({ accounts, api: { async getSyncRun(id) {
+    assert.equal(id, "current");
+    return { id, source: "bank", status: "needs_review", account_id: "pa-debit", import_batch_id: "pingan-review" };
+  } } });
+  await Promise.resolve();
+  const before = await ui.render();
+  assert.match(before, /平安测试卡 · 尾号 8842/);
+  assert.doesNotMatch(before, /平安信用卡/);
+  ui.state.months.bank = "2024-11";
+  await ui.state.acquire("bank");
+  assert.deepEqual(ui.submits, [{
+    source: "bank", target_month: "2024-11", require_review: true, account_id: "pa-debit",
+  }]);
+  await ui.poll();
+  assert.match(await ui.render(), /\/import\/pingan-review[\s\S]*去核对/);
+  const remote = desktop({ accounts, hostname: "example.invalid" });
+  assert.doesNotMatch(await remote.render(), /打开平安网银获取流水/);
+  await remote.state.acquire("bank");
+  assert.equal(remote.submits.length, 0);
 });
 
 test("first Windows WeChat click installs once, binds, waits for heartbeat and tracks only the accepted ID", async () => {

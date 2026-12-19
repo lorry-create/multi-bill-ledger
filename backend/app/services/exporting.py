@@ -87,9 +87,11 @@ def _safe_text(value: object) -> str:
 
 def _yuan(fen: object) -> str:
     try:
-        return f"{int(fen) / 100:.2f}"
+        value = int(fen)
     except (TypeError, ValueError):
         return "0.00"
+    yuan, cents = divmod(abs(value), 100)
+    return f"{'-' if value < 0 else ''}{yuan}.{cents:02d}"
 
 
 def build_transactions_csv(
@@ -190,6 +192,18 @@ def _unavailable(detail: str) -> ApiError:
     )
 
 
+def _adjustment_cause(relation_type: str, delta_fen: int) -> str:
+    """只解释已确认调整；转账等特殊场景以服务端实际带符号金额为准。"""
+    if delta_fen == 0:
+        return "本次不改变净支出"
+    if relation_type == "r4_refund_dedupe" and delta_fen > 0:
+        return "移除重复抵扣，净支出调增（不是新消费）"
+    if relation_type == "r1_same_expense" and delta_fen < 0:
+        return "移除重复消费，统计少计"
+    direction = "调增" if delta_fen > 0 else "调减"
+    return f"按对账结果调整，净支出{direction}"
+
+
 def _resolve_font(explicit_path: str = "") -> str:
     """注册并返回可用的中文字体名；找不到就抛 503，不返回 None 让上层踩空。"""
     if _font_state["name"] and _font_state["key"] == explicit_path:
@@ -231,6 +245,8 @@ def build_monthly_pdf(
     font_path: str = "",
 ) -> tuple[bytes, str]:
     """返回 (PDF 字节, 建议文件名)。数字全部来自 build_monthly_report。"""
+    # 与网页先检查相同的数据；即使渲染依赖也缺失，优先告知月报数据不可用。
+    report = reporting.build_monthly_report(db, user_id, month, key)
     font = _resolve_font(font_path)
 
     try:
@@ -240,7 +256,6 @@ def build_monthly_pdf(
     except ImportError:
         raise _unavailable("reportlab 未安装") from None
 
-    report = reporting.build_monthly_report(db, user_id, month, key)
     totals = report.totals
     year, mon = month.split("-")
 
@@ -316,6 +331,43 @@ def build_monthly_pdf(
         c.setFillColorRGB(0.05, 0.05, 0.05)
         c.drawString(x + 24 * mm, line_y, value)
     y -= (len(summary) + 1) // 2 * 6 * mm + 5 * mm
+
+    # ---- 净支出对账证据（与网页完全复用同一份 report，不重新查询账单）
+    evidence = report.net_expense_evidence
+    if evidence is None:
+        ensure_space(11 * mm)
+        c.setFont(font, 9)
+        c.setFillColorRGB(0.45, 0.45, 0.45)
+        c.drawString(margin, y, reporting.NET_EXPENSE_EVIDENCE_WARNING)
+        y -= 8 * mm
+    else:
+        ensure_space(18 * mm)
+        c.setFont(font, 11)
+        c.setFillColorRGB(0.05, 0.05, 0.05)
+        c.drawString(margin, y, "净支出对账拆解")
+        y -= 6 * mm
+        c.setFont(font, 9)
+        adjustment = evidence.adjustment_fen
+        c.drawString(
+            margin, y,
+            f"对账前 {_yuan(evidence.raw_net_expense_fen)}    "
+            f"已确认调整 {'+' if adjustment > 0 else ''}{_yuan(adjustment)}    "
+            f"正式净支出 {_yuan(evidence.final_net_expense_fen)}",
+        )
+        y -= 6 * mm
+        labels = {
+            "r1_same_expense": "重复支出", "r3_internal_transfer": "内部转账", "r4_refund_dedupe": "退款排重",
+        }
+        for item in evidence.adjustments:
+            ensure_space(6 * mm)
+            c.setFont(font, 9)
+            c.setFillColorRGB(0.45, 0.45, 0.45)
+            delta = item.adjustment_fen
+            signed = f"{'+' if delta > 0 else ''}{_yuan(delta)}"
+            cause = _adjustment_cause(item.relation_type, delta)
+            c.drawString(margin, y, f"{labels[item.relation_type]}：{signed}　{cause}")
+            y -= 5 * mm
+        y -= 3 * mm
 
     # ---- 分类构成（含横向条形，满足任务书"可视化"要求）
     ensure_space(16 * mm)

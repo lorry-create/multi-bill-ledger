@@ -18,6 +18,8 @@ import uuid
 from datetime import date
 from pathlib import Path
 
+from sqlalchemy import select
+
 from app import models
 from app.crypto import encrypt_json
 from app.db import Base, build_engine, build_session_factory
@@ -238,6 +240,112 @@ class ReportingTest(unittest.TestCase):
         self.assertEqual(dining.remaining_fen, -20000)
         self.assertEqual(dining.over_fen, 20000)
 
+    def test_cross_month_links_refund_and_repayment_manual_totals(self) -> None:
+        user = "m1-cross-month"
+        with self.factory() as db:
+            db.add(models.User(id=user, username=user, password_hash="x", is_active=True))
+            db.flush()
+            # 12 月主消费 80 元；11 月另有真实消费 20 元。
+            _tx(db, user, 1, 8000, "expense", "dining", "2026-12-01T00:01:00+08:00")
+            _tx(db, user, 2, 8000, "expense", "dining", "2026-11-30T23:59:00+08:00")
+            _tx(db, user, 3, 2000, "expense", "dining", "2026-11-29T12:00:00+08:00")
+            # 12 月退款 13 元只计一次，部分退款不当收入。
+            _tx(db, user, 4, 1300, "refund", "dining", "2026-12-04T12:00:00+08:00")
+            _tx(db, user, 5, 1300, "income", "other", "2026-12-04T12:01:00+08:00")
+            # 已关联的内部还款，两边都不计进收支。
+            _tx(db, user, 6, 15000, "expense", "other", "2026-12-05T12:00:00+08:00")
+            _tx(db, user, 7, 15000, "income", "other", "2026-12-05T12:01:00+08:00")
+            db.flush()
+            for first, second, relation in (
+                (1, 2, "r1_same_expense"),
+                (4, 5, "r4_refund_dedupe"),
+                (6, 7, "r3_internal_transfer"),
+            ):
+                db.add(models.ReconciliationLink(
+                    id=f"m1-link-{first}", user_id=user, primary_txn_id=f"tx-{user}-{first}",
+                    secondary_txn_id=f"tx-{user}-{second}", pair_key=f"m1-pair-{first}-{second}",
+                    relation_type=relation, status="confirmed", month_index="2026-12",
+                    encrypted_detail=encrypt_json(KEY, {}),
+                ))
+            db.flush()
+            # 已排除的记录不参与报表；它无法读取不应阻断其余可核实的数据。
+            db.get(models.Transaction, f"tx-{user}-2").encrypted_payload = "damaged-ciphertext"
+            november = build_monthly_report(db, user, "2026-11", KEY)
+            december = build_monthly_report(db, user, "2026-12", KEY)
+
+        self.assertEqual(november.totals.model_dump(), {
+            "income_fen": 0, "gross_expense_fen": 2000, "refund_fen": 0,
+            "net_expense_fen": 2000, "balance_fen": -2000,
+        })
+        self.assertIsNone(november.net_expense_evidence)
+        self.assertEqual("excluded_data_unreadable", november.net_expense_evidence_unavailable_reason)
+        self.assertIsNotNone(december.net_expense_evidence)
+        self.assertEqual(december.totals.model_dump(), {
+            "income_fen": 0, "gross_expense_fen": 8000, "refund_fen": 1300,
+            "net_expense_fen": 6700, "balance_fen": -6700,
+        })
+        self.assertEqual(sum(row.net_expense_fen for row in december.daily_trend), 6700)
+
+
+    def test_evidence_is_signed_owned_unique_and_cross_month_minimal(self) -> None:
+        user = "m2-evidence"
+        with self.factory() as db:
+            db.add(models.User(id=user, username=user, password_hash="x", is_active=True))
+            db.flush()
+            for seq, amount, flow, when in (
+                (1, 8000, "expense", "2026-11-05T12:00:00+08:00"),
+                (2, 8000, "expense", "2026-11-05T12:01:00+08:00"),
+                (3, 1300, "refund", "2026-11-09T00:00:00+08:00"),
+                (4, 1300, "refund", "2026-11-09T01:00:00+08:00"),
+                (5, 5500, "transfer", "2026-11-30T23:59:00+08:00"),
+                (6, 5500, "transfer", "2026-12-01T00:01:00+08:00"),
+                (7, 2000, "expense", "2026-11-15T12:00:00+08:00"),
+                (8, 350, "expense", "2026-11-16T12:00:00+08:00"),
+            ):
+                _tx(db, user, seq, amount, flow, "dining", when)
+            _tx(db, user, 9, 9999, "expense", "dining", "2026-11-01T12:00:00+08:00", status="draft")
+            db.flush()
+            own = lambda i: f"tx-{user}-{i}"
+            other_txn = db.scalar(select(models.Transaction.id).where(models.Transaction.user_id == OTHER).limit(1))
+            self.assertIsNotNone(other_txn)
+            for lid, first, second, relation, status in (
+                ("a-duplicate", own(1), own(2), "r1_same_expense", "confirmed"),
+                ("b-refund", own(3), own(4), "r4_refund_dedupe", "confirmed"),
+                ("c-transfer", own(5), own(6), "r3_internal_transfer", "confirmed"),
+                ("d-overlap", own(2), own(8), "r1_same_expense", "confirmed"),
+                ("e-pending", own(1), own(7), "r1_same_expense", "pending"),
+                ("f-invalid-tenant", other_txn, own(7), "r1_same_expense", "confirmed"),
+                ("g-reverted", own(1), own(7), "r1_same_expense", "reverted"),
+            ):
+                db.add(models.ReconciliationLink(
+                    id=lid, user_id=user, primary_txn_id=first, secondary_txn_id=second, pair_key=lid,
+                    relation_type=relation, status=status, month_index="2026-12",
+                    encrypted_detail=encrypt_json(KEY, {"reason": "synthetic, not evidence data"}),
+                ))
+            db.commit()
+            before = db.get(models.Transaction, own(2)).encrypted_payload
+            november = build_monthly_report(db, user, "2026-11", KEY)
+            december = build_monthly_report(db, user, "2026-12", KEY)
+            again = build_monthly_report(db, user, "2026-11", KEY)
+            self.assertTrue(before == db.get(models.Transaction, own(2)).encrypted_payload)
+            self.assertEqual(november, again)
+            evidence = november.net_expense_evidence
+            self.assertEqual((15750, -7050, 8700), (
+                evidence.raw_net_expense_fen, evidence.adjustment_fen, evidence.final_net_expense_fen,
+            ))
+            self.assertEqual(november.totals.net_expense_fen, evidence.final_net_expense_fen)
+            items = {i.link_id: i for i in evidence.adjustments}
+            self.assertEqual({"a-duplicate", "b-refund", "c-transfer", "d-overlap"}, set(items))
+            self.assertEqual(-8000, items["a-duplicate"].secondary.delta_fen)
+            self.assertEqual(1300, items["b-refund"].adjustment_fen)
+            self.assertEqual("already_accounted", items["d-overlap"].primary.disposition)
+            self.assertEqual(0, items["d-overlap"].primary.delta_fen)
+            self.assertEqual({"disposition": "outside_month", "delta_fen": 0},
+                             items["c-transfer"].secondary.model_dump(mode="json", exclude_unset=True))
+            self.assertEqual(0, items["c-transfer"].adjustment_fen)
+            self.assertEqual("outside_month", december.net_expense_evidence.adjustments[0].primary.disposition)
+            self.assertFalse(db.new or db.dirty or db.deleted)
+
     # ---- 空月份与边界 ----
 
     def test_empty_month(self) -> None:
@@ -247,6 +355,10 @@ class ReportingTest(unittest.TestCase):
         self.assertEqual(len(report.daily_trend), 31)
         self.assertEqual(report.expense_by_category, [])
         self.assertEqual(report.budgets, [])
+        self.assertEqual((0, 0, 0, []), (report.net_expense_evidence.raw_net_expense_fen,
+                                          report.net_expense_evidence.adjustment_fen,
+                                          report.net_expense_evidence.final_net_expense_fen,
+                                          report.net_expense_evidence.adjustments))
 
     def test_month_days_february_leap(self) -> None:
         self.assertEqual(len(month_days("2024-02")), 29)

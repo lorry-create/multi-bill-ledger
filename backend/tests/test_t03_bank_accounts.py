@@ -9,6 +9,7 @@ import tempfile
 import unittest
 import uuid
 from pathlib import Path
+from zipfile import ZipFile
 
 _TMP_DIR = tempfile.mkdtemp(prefix="mbl_bank_test_")
 os.environ.setdefault("APP_ENV", "test")
@@ -130,6 +131,33 @@ def _make_encrypted_pingan_pdf(password: str | None = "123456") -> bytes:
 
 
 class BankParserUnitTest(unittest.TestCase):
+    def test_pingan_web_xlsx_reads_all_columns_and_uses_explicit_transfer_direction(self) -> None:
+        book = Workbook()
+        sheet = book.active
+        sheet.append(["合成平安个人账户流水"])
+        sheet.append(["交易时间", "付款方姓名", "付款方账号", "收款方姓名", "收款方账号",
+                      "交易类型", "交易金额", "账户余额", "摘要", "备注", "交易流水号"])
+        sheet.append(["2026-11-01 12:15:00", "本人", "卡一", "合成商户", "卡二",
+                      "转出", "39.98", "90.02", "消费", "", "test-out"])
+        sheet.append(["2026-11-02 12:15:00", "合成工资方", "卡三", "本人", "卡一",
+                      "转入", "200.00", "290.02", "工资", "", "test-in"])
+        raw = io.BytesIO()
+        book.save(raw)
+        book.close()
+        exported = io.BytesIO()
+        with ZipFile(raw) as source, ZipFile(exported, "w") as target:
+            for name in source.namelist():
+                payload = source.read(name)
+                if name == "xl/worksheets/sheet1.xml":
+                    self.assertIn(b'A1:K4', payload)
+                    payload = payload.replace(b'A1:K4', b'A1:A4', 1)
+                target.writestr(name, payload)
+        result = parse_bank_rows(load_table(exported.getvalue(), "pingan-web.xlsx"))
+        self.assertEqual(
+            [("expense", 3998, "合成商户"), ("income", 20000, "合成工资方")],
+            [(row.flow_type.value, row.amount_fen, row.merchant) for row in result.rows],
+        )
+
     def test_parse_pingan_csv_signed_and_precision(self) -> None:
         rows = load_table(PINGAN_CSV, "pingan_202611.csv")
         result = parse_bank_rows(rows)

@@ -49,6 +49,23 @@ export interface ReconciliationItem {
   created_at: string;
   updated_at: string;
   decided_at: string | null;
+  ambiguity_group?: string | null;
+}
+
+export interface ReconciliationImpactAmount {
+  before_fen: number;
+  delta_fen: number;
+  after_fen: number;
+}
+
+export interface ReconciliationImpact {
+  link_id: string;
+  month: string;
+  relation_type: ReconciliationRelationType;
+  version: number;
+  net_expense: ReconciliationImpactAmount;
+  income: ReconciliationImpactAmount;
+  preview_token: string;
 }
 
 export interface ReconciliationCounts {
@@ -131,7 +148,7 @@ export function reconciliationBadgeText(status?: string | null): string {
 async function req<T>(
   method: "GET" | "POST",
   path: string,
-  options: { body?: unknown; csrfToken?: string } = {},
+  options: { body?: unknown; csrfToken?: string; signal?: AbortSignal } = {},
 ): Promise<T> {
   const headers: Record<string, string> = {};
   if (options.csrfToken) headers["X-CSRF-Token"] = options.csrfToken;
@@ -145,6 +162,7 @@ async function req<T>(
     headers,
     body,
     credentials: "include",
+    signal: options.signal,
   });
   if (!response.ok) {
     let payload: ApiErrorResponse = {
@@ -217,12 +235,30 @@ export function scanReconciliations(
   });
 }
 
+export function getReconciliationImpact(
+  linkId: string,
+  params: { month: string; expected_version: number; relation_type: ReconciliationRelationType },
+  signal: AbortSignal,
+): Promise<ReconciliationImpact> {
+  const query = new URLSearchParams({
+    month: params.month,
+    expected_version: String(params.expected_version),
+    relation_type: params.relation_type,
+  });
+  return req<ReconciliationImpact>(
+    "GET",
+    `/api/reconciliations/${encodeURIComponent(linkId)}/impact?${query}`,
+    { signal },
+  );
+}
+
 export function decideReconciliation(
   linkId: string,
   body: {
     action: "confirm" | "dismiss" | "revert";
     relation_type?: ReconciliationRelationType;
     expected_version?: number;
+    expected_preview?: { month: string; token: string };
     note?: string;
   },
   csrfToken: string,
@@ -234,13 +270,16 @@ export function decideReconciliation(
   );
 }
 
+export interface ManualReconciliationInput {
+  primary_txn_id: string;
+  secondary_txn_id: string;
+  relation_type: ReconciliationRelationType;
+  note?: string;
+  expected_versions?: { primary: number; secondary: number };
+}
+
 export function createManualReconciliation(
-  body: {
-    primary_txn_id: string;
-    secondary_txn_id: string;
-    relation_type: ReconciliationRelationType;
-    note?: string;
-  },
+  body: ManualReconciliationInput,
   csrfToken: string,
 ): Promise<ReconciliationItem> {
   return req<ReconciliationItem>("POST", "/api/reconciliations/manual", {

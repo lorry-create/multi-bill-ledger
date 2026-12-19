@@ -13,7 +13,6 @@ import {
   ChevronDown,
 } from "@lucide/vue";
 import { api, isDemo } from "../api";
-import { listReconciliations } from "../api/reconciliation";
 import type {
   BudgetStatus,
   Category,
@@ -27,6 +26,7 @@ import "../styles/monthly-statement.css";
 import AnimatedAmount from "../components/AnimatedAmount.vue";
 import RollingAmount from "../components/RollingAmount.vue";
 import MonthlyReminderBanner from "../components/MonthlyReminderBanner.vue";
+import NetExpenseEvidence from "../components/NetExpenseEvidence.vue";
 import { notify } from "../motion";
 
 const router = useRouter();
@@ -42,7 +42,6 @@ const vFlowInView: ObjectDirective<HTMLElement> = {
   unmounted(element) { flowObserver.unobserve(element); },
 };
 onUnmounted(() => flowObserver.disconnect());
-const dedupStats = ref<{ count: number; savedFen: number } | null>(null);
 const currentMonth = new Date()
   .toLocaleDateString("sv-SE", { timeZone: "Asia/Shanghai" })
   .slice(0, 7);
@@ -75,7 +74,10 @@ type IncomePart = {
 };
 const report = ref<MonthlyReport | null>(null),
   incomeParts = ref<IncomePart[]>([]),
-  confirmedActivity = ref(false),
+  confirmedActivity = ref<boolean | null>(null),
+  activityError = ref(false),
+  incomeLoading = ref(false),
+  incomeError = ref<"" | "unavailable" | "changed">(""),
   loading = ref(false),
   error = ref(""),
   budgetCategory = ref<ResolvedCategory>("dining"),
@@ -86,6 +88,7 @@ const report = ref<MonthlyReport | null>(null),
   exporting = ref(false),
   exportRetryable = ref(false);
 let reportRequest = 0;
+onUnmounted(() => { reportRequest++; });
 
 const budgetCategoryOptions = Object.entries(categories).filter(
   ([key]) => key !== "pending",
@@ -397,37 +400,39 @@ function changeTrendMode(mode: "daily" | "weekly") {
   activeTrendIndex.value = null;
   hideTooltip();
 }
-async function load() {
-  const request = ++reportRequest;
-  const requestedMonth = month.value;
-  loading.value = true;
-  activeIncome.value = null;
-  error.value = "";
-  exportRetryable.value = false;
+function monthDates(period: string) {
+  const [year, part] = period.split("-").map(Number);
+  return { date_from: `${period}-01`, date_to: `${period}-${new Date(year, part, 0).getDate()}` };
+}
+
+async function checkConfirmedActivity() {
+  if (!report.value || confirmedActivity.value !== null) return;
+  const request = reportRequest;
+  activityError.value = false;
   try {
-    const nextReport = await api.getMonthlyReport({
-      query: { month: requestedMonth },
+    const response = await api.listTransactions({
+      query: { ...monthDates(report.value.month), page: 1, page_size: 1 },
     });
+    if (request === reportRequest) confirmedActivity.value = response.total > 0;
+  } catch (e) {
     if (request !== reportRequest) return;
-    const [year, part] = requestedMonth.split("-").map(Number);
-    const date_to = `${requestedMonth}-${new Date(year, part, 0).getDate()}`;
-    const dates = { date_from: `${requestedMonth}-01`, date_to };
-    // 收入、支出均为零时，也可能已经确认了还款或转账。
-    const hasReportActivity =
-      nextReport.totals.income_fen > 0 ||
-      nextReport.totals.gross_expense_fen > 0 ||
-      nextReport.totals.refund_fen > 0;
-    const hasConfirmed =
-      hasReportActivity ||
-      (
-        await api.listTransactions({
-          query: { ...dates, page: 1, page_size: 1 },
-        })
-      ).total > 0;
-    if (request !== reportRequest) return;
+    errorText(e);
+    activityError.value = true;
+  }
+}
+
+async function loadIncomeDetails() {
+  const current = report.value;
+  if (!current || current.totals.income_fen <= 0 || incomeLoading.value) return;
+  const request = reportRequest;
+  incomeLoading.value = true;
+  incomeError.value = "";
+  incomeParts.value = [];
+  try {
+    const dates = monthDates(current.month);
     let page = 1;
     const totals = new Map<string, IncomePart>();
-    while (nextReport.totals.income_fen > 0) {
+    while (true) {
       const result = await api.listTransactions({
         query: {
           ...dates,
@@ -450,22 +455,48 @@ async function load() {
       page++;
     }
     if (request !== reportRequest) return;
-    confirmedActivity.value = hasConfirmed;
+    const parts = [...totals.values()];
+    if (parts.reduce((sum, part) => sum + part.amount_fen, 0) !== current.totals.income_fen) {
+      incomeError.value = "changed";
+      return;
+    }
+    incomeParts.value = parts.sort((a, b) => b.amount_fen - a.amount_fen);
+  } catch (e) {
+    if (request !== reportRequest) return;
+    errorText(e);
+    incomeError.value = "unavailable";
+  } finally {
+    if (request === reportRequest) incomeLoading.value = false;
+  }
+}
+
+async function load() {
+  const request = ++reportRequest;
+  const requestedMonth = month.value;
+  loading.value = true;
+  activeIncome.value = null;
+  incomeParts.value = [];
+  incomeLoading.value = false;
+  incomeError.value = "";
+  activityError.value = false;
+  confirmedActivity.value = null;
+  error.value = "";
+  exportRetryable.value = false;
+  try {
+    const nextReport = await api.getMonthlyReport({ query: { month: requestedMonth } });
+    if (request !== reportRequest) return;
+    if (nextReport.month !== requestedMonth) throw new Error("月报账期不匹配");
+    if (
+      nextReport.totals.income_fen > 0 ||
+      nextReport.totals.gross_expense_fen > 0 ||
+      nextReport.totals.refund_fen > 0 ||
+      nextReport.net_expense_evidence_unavailable_reason === "excluded_data_unreadable" ||
+      (nextReport.net_expense_evidence?.adjustments.length ?? 0) > 0
+    ) confirmedActivity.value = true;
     report.value = nextReport;
-    incomeParts.value = [...totals.values()]
-      .sort((a, b) => b.amount_fen - a.amount_fen);
-    void listReconciliations({ status: "confirmed", month: month.value })
-      .then((res) => {
-        if (request !== reportRequest) return;
-        let saved = 0;
-        for (const item of res.items) {
-          saved += item.primary_txn.amount_fen * (item.excluded_txn_ids.length || 1);
-        }
-        dedupStats.value = { count: res.items.length, savedFen: saved };
-      })
-      .catch(() => {
-        if (request === reportRequest) dedupStats.value = null;
-      });
+    // 正式月报和 PDF 独立于明细请求。有转账或还款时总额也可能为零。
+    if (confirmedActivity.value === null) void checkConfirmedActivity();
+    if (nextReport.totals.income_fen > 0) void loadIncomeDetails();
   } catch (e) {
     if (request === reportRequest) {
       report.value = null;
@@ -539,8 +570,15 @@ async function exportPdf() {
       status?: number;
       payload?: { error?: { code?: string } };
     };
-    exportRetryable.value =
-      err?.payload?.error?.code === "EXPORT_UNAVAILABLE" || err?.status === 503;
+    if (month.value !== exportedMonth) return;
+    if (err?.payload?.error?.code === "MONTHLY_REPORT_INCOMPLETE") {
+      // 导出时可能发现页面加载后新增的数据异常：不再展示旧数字。
+      report.value = null;
+          exportRetryable.value = false;
+    } else {
+      exportRetryable.value =
+        err?.payload?.error?.code === "EXPORT_UNAVAILABLE" || err?.status === 503;
+    }
     error.value = errorText(e);
   } finally {
     exporting.value = false;
@@ -611,18 +649,7 @@ function goCategory(category: Category, flow_type?: "income" | "expense") {
     <div v-if="loading" class="empty-state" role="status">正在读取月报…</div>
     <template v-else-if="report">
       <MonthlyReminderBanner v-if="!isDemo" :month="month" />
-      <div
-        v-if="dedupStats && dedupStats.count > 0"
-        style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding:10px 14px;margin-bottom:14px;border-radius:10px;border:1px solid #bbf7d0;background:#f0fdf4;color:#166534;font-size:13px;"
-        role="status"
-      >
-        <span>
-          跨源去重已生效：本月已剔除 <strong>{{ dedupStats.count }}</strong> 组跨来源重复/互转，避免重复计账
-          <strong>{{ yuan(dedupStats.savedFen) }}</strong>
-        </span>
-        <RouterLink to="/reconciliation" style="color:#15803d;font-weight:600;">查看对账明细 →</RouterLink>
-      </div>
-      <div v-if="!confirmedActivity" class="statement-empty">
+      <div v-if="confirmedActivity === false" class="statement-empty">
         <div>
           <h2>本月还没有已确认的账单</h2>
           <p>导入账单文件或截图，核对后即可查看当月收支。</p>
@@ -631,7 +658,13 @@ function goCategory(category: Category, flow_type?: "income" | "expense") {
           ><Plus :size="16" /> 导入账单</RouterLink
         >
       </div>
-      <template v-if="confirmedActivity">
+      <template v-else>
+        <div v-if="activityError" class="alert info" role="status">
+          暂时无法核对本月明细。
+          <button type="button" class="text-btn" @click="checkConfirmedActivity">重试明细</button>
+        </div>
+        <NetExpenseEvidence :key="month" :month="month" :final-fen="report.totals.net_expense_fen"
+          :evidence="report.net_expense_evidence" :unavailable-reason="report.net_expense_evidence_unavailable_reason" />
         <div class="statement-spread">
           <section class="statement-balance" aria-label="月度收支汇总">
             <h2>本月收支差额</h2>
@@ -1240,11 +1273,18 @@ function goCategory(category: Category, flow_type?: "income" | "expense") {
                 </button>
               </div>
             </div>
+            <div v-else-if="incomeLoading" class="empty-state" role="status">正在读取收入明细…</div>
+            <div v-else-if="incomeError" class="empty-state" role="status">
+              <strong>{{ incomeError === "changed" ? "收入明细与本次汇总不一致" : "暂时无法读取收入明细" }}</strong>
+              <button type="button" class="text-btn" @click="incomeError === 'changed' ? load() : loadIncomeDetails()">
+                {{ incomeError === "changed" ? "刷新月报" : "重试收入明细" }}
+              </button>
+            </div>
             <div v-else class="empty-state">
               <strong>本月没有收入明细</strong
               ><span>收入账单确认后会在这里展示来源。</span>
             </div>
-            <p v-if="incomeSlices.length" class="statement-income-total">
+            <p v-if="report.totals.income_fen > 0" class="statement-income-total">
               <span>收入合计</span
               ><strong>{{ yuan(report.totals.income_fen) }}</strong>
             </p>

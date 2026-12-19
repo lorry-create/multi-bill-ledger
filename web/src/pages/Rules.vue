@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from "vue";
+import { computed, nextTick, reactive, ref, watch } from "vue";
+import { useRoute } from "vue-router";
 import { api } from "../api";
 import type { ClassificationRule, ResolvedCategory, Source } from "../api";
 import { categories, sources } from "../format";
@@ -7,6 +8,10 @@ import { errorText, withCsrfRetry } from "../session";
 import { ArrowRight, Plus, X } from "@lucide/vue";
 import PlatformLogo from "../components/PlatformLogo.vue";
 import { notify } from "../motion";
+
+const route = useRoute();
+const ruleFromReceipt = computed(() => typeof route.query.rule === "string" &&
+  /^[A-Za-z0-9_-]{1,128}$/.test(route.query.rule) ? route.query.rule : "");
 
 const resolvedCategories = Object.entries(categories).filter(([k]) => k !== "pending") as [
   ResolvedCategory,
@@ -94,7 +99,16 @@ async function load() {
     loading.value = false;
   }
 }
-onMounted(load);
+watch(ruleFromReceipt, async (id) => {
+  if (rules.value.length === 0) await load();
+  await nextTick();
+  if (!id || id !== ruleFromReceipt.value) return;
+  const row = document.getElementById("classification-rule-" + id);
+  if (row) {
+    row.focus({ preventScroll: true });
+    row.scrollIntoView({ block: "nearest" });
+  }
+}, { immediate: true });
 async function change(
   rule: ClassificationRule,
   patch: { enabled?: boolean; category?: ResolvedCategory },
@@ -125,7 +139,7 @@ async function change(
     <header class="page-head">
       <div>
         <h1>分类规则</h1>
-        <p>同一平台再次出现这个商户时，自动使用你选的类别。</p>
+        <p>同一平台再次导入这个商户时，优先使用你选的类别。启用或停用只影响之后导入，不改历史账单。</p>
       </div>
       <div class="rule-head-actions">
         <span v-if="!loading && !error" class="rule-count">{{ rules.length }} 条规则</span>
@@ -152,11 +166,15 @@ async function change(
         </div>
       </div>
       <template v-else>
+        <p v-if="ruleFromReceipt && !rules.some((rule) => rule.id === ruleFromReceipt)" role="status">
+          未找到该规则，可在下方查看现有规则。
+        </p>
         <div class="index-head" aria-hidden="true">
           <span>商户与平台</span><span>归入类别</span><span>启用</span>
         </div>
         <ul class="rule-list">
-          <li v-for="rule in rules" :key="rule.id" class="rule-row">
+          <li v-for="rule in rules" :key="rule.id" :id="'classification-rule-' + rule.id"
+            class="rule-row" :class="{ 'is-linked': rule.id === ruleFromReceipt }" tabindex="-1">
             <PlatformLogo :source="rule.source" :size="32" />
             <div class="rule-name">
               <strong>{{ rule.merchant_normalized }}</strong
@@ -321,7 +339,8 @@ async function change(
 .rule-index .page-head { align-items: baseline; gap: 12px; }
 .rule-count { flex: none; font-size: 12px; color: #54708b; }
 .index-body { border-block: 1px solid #cddceb; }
-.index-head, .rule-index .rule-row {
+.index-head, .rule-index .rule-row.is-linked { outline: 2px solid #5284c3; outline-offset: 2px; }
+.rule-row {
   display: grid;
   grid-template-columns: 32px minmax(0, 1fr) 18px minmax(90px, 160px) 46px;
   align-items: center;

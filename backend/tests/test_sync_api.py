@@ -261,6 +261,65 @@ class SyncApiTest(unittest.TestCase):
         finally:
             client.close()
 
+    def test_pingan_desktop_uses_bound_debit_card_and_only_confirms_on_review(self) -> None:
+        user = f"pingan_{uuid.uuid4().hex[:8]}"
+        self._ensure_user(user)
+        client, csrf = self._login(user)
+        self.addCleanup(client.close)
+        headers = {"X-CSRF-Token": csrf}
+        account = client.post("/api/accounts", json={
+            "bank_code": "pingan", "alias": "合成平安卡", "card_last4": "8842", "account_type": "debit",
+        }, headers=headers).json()
+        token = self._create_token(client, csrf)["plain_token"]
+        agent = SyncApiClient("http://testserver", token, client=client)
+        month = "2024-11"
+        run_input = {"source": "bank", "target_month": month, "account_id": account["id"], "require_review": False}
+        self.assertEqual(422, client.post("/api/sync/runs", json={
+            "source": "bank", "target_month": month,
+        }, headers=headers).status_code)
+        response = client.post("/api/sync/runs", json=run_input, headers=headers)
+        self.assertEqual(202, response.status_code, response.text)
+        run = response.json()
+        run_id = run["id"]
+        self.assertEqual(account["id"], run["account_id"])
+        self.assertEqual(409, client.post("/api/sync/runs", json=run_input, headers=headers).status_code)
+        self.assertEqual([], agent.heartbeat()["pending_runs"])
+        pending, = agent.heartbeat(can_collect_pingan=True)["pending_runs"]
+        self.assertEqual(run_id, pending["run_id"])
+        self.assertEqual("8842", pending["account_last4"])
+        self.assertFalse(pending["auto_confirm"])
+
+        data = ("平安银行合成流水\n交易时间,交易金额,对方户名,摘要,交易流水号\n"
+                "2024-11-07 12:00:00,-80.00,合成小店,微信支付,PA-001\n").encode("utf-8-sig")
+        def upload(raw, tail="8842", name="平安流水.csv", bearer=token):
+            return client.post("/api/sync/agent/ingest/file", data={
+                "source": "bank", "run_id": run_id, "target_month": month, "account_last4": tail, "auto_confirm": "true",
+            }, files={"file": (name, raw, "text/csv")},
+                headers={"Authorization": f"Bearer {bearer}", "Idempotency-Key": "pingan-synthetic-file"})
+
+        another_token = self._create_token(client, csrf, "非本次助手")["plain_token"]
+        self.assertEqual(404, upload(data, bearer=another_token).status_code)
+        self.assertEqual("PINGAN_ACCOUNT_MISMATCH", upload(data, tail="1234").json()["error"]["code"])
+        self.assertEqual("PINGAN_PERIOD_INVALID", upload(data.replace(b"2024-11-07", b"2024-10-07")).json()["error"]["code"])
+        self.assertEqual("PINGAN_FILE_UNSUPPORTED", upload(data, name="平安流水.xls").json()["error"]["code"])
+        self.assertIsNone(agent.get_run(run_id)["import_batch_id"])
+        accepted = upload(data)
+        self.assertEqual(202, accepted.status_code, accepted.text)
+        batch_id = accepted.json()["batch_id"]
+        self.assertEqual(batch_id, upload(data).json()["batch_id"])
+        self.assertEqual(409, upload(data.replace(b"80.00", b"81.00")).status_code)
+        self.assertTrue(self.worker.tick())
+        batch = client.get(f"/api/imports/{batch_id}").json()
+        self.assertEqual(account["id"], batch["account_id"])
+        self.assertEqual("needs_review", agent.get_run(run_id)["status"])
+        def net():
+            return client.get("/api/reports/monthly", params={"month": month}).json()["totals"]["net_expense_fen"]
+        self.assertEqual(0, net())
+        self._confirm_first_draft(client, csrf, batch_id)
+        self.assertEqual(8000, net())
+        self.assertEqual("completed", agent.get_run(run_id)["status"])
+        self.assertEqual(1, agent.get_run(run_id)["imported_count"])
+
     def test_wechat_monthly_sync_rejects_other_months_before_batch_creation(self) -> None:
         self._ensure_user("period_test_user")
         client, csrf = self._login("period_test_user")

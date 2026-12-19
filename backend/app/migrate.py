@@ -25,8 +25,8 @@ from . import models  # noqa: F401  导入以注册全部表
 from .config import load_settings
 from .db import Base, build_engine, build_session_factory, session_scope
 
-VERSION = "010"
-NAME = "official_api_bill_connections"
+VERSION = "011"
+NAME = "desktop_bank_run_account"
 
 
 def _ensure_incremental_columns(engine) -> None:  # noqa: ANN001
@@ -58,6 +58,8 @@ def _ensure_incremental_columns(engine) -> None:  # noqa: ANN001
             alters.append("ALTER TABLE transactions ADD COLUMN account_id VARCHAR(36)")
     if "sync_runs" in tables:
         cols = {col["name"] for col in inspector.get_columns("sync_runs")}
+        if "account_id" not in cols:
+            alters.append("ALTER TABLE sync_runs ADD COLUMN account_id VARCHAR(36) REFERENCES accounts(id) ON DELETE SET NULL")
         if "auto_confirm" not in cols:
             alters.append(
                 "ALTER TABLE sync_runs ADD COLUMN auto_confirm BOOLEAN NOT NULL DEFAULT 1"

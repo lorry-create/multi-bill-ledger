@@ -41,6 +41,7 @@ _OPTIONAL_TXN_KEYS = (
     "reconciliation_relation_type",
     "reconciliation_link_id",
     "excluded_from_stats",
+    "remember_rule_result",
 )
 
 
@@ -49,6 +50,10 @@ def _strip_optional_none(item: dict) -> dict:
     for key in _OPTIONAL_TXN_KEYS:
         if item.get(key) is None:
             item.pop(key, None)
+    if isinstance(item.get("remember_rule_result"), dict):
+        item["remember_rule_result"] = {
+            k: v for k, v in item["remember_rule_result"].items() if v is not None
+        }
     return item
 
 

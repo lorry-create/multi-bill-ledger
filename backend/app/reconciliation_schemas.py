@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 ReconciliationRelationType = Literal[
     "r1_same_expense",
@@ -52,6 +52,7 @@ class ReconciliationItem(BaseModel):
     created_at: datetime
     updated_at: datetime
     decided_at: datetime | None = None
+    ambiguity_group: str | None = None
 
 
 class ReconciliationCounts(BaseModel):
@@ -75,8 +76,8 @@ class ReconciliationScanRequest(BaseModel):
         description="可选：限定扫描该月及相邻边界日的交易，空则扫描全部已确认交易",
     )
     use_ai: bool = Field(
-        default=True,
-        description="是否在规则召回后调用 DeepSeek 进行语义复核（未配置密钥时自动降级为纯规则）",
+        default=False,
+        description="兼容旧客户端；对账始终使用本地规则，True 不会发送账单。",
     )
 
 
@@ -90,11 +91,48 @@ class ReconciliationScanResponse(BaseModel):
     counts: ReconciliationCounts = Field(default_factory=ReconciliationCounts)
 
 
+class ReconciliationImpactMetric(BaseModel):
+    before_fen: int
+    delta_fen: int
+    after_fen: int
+
+
+class ReconciliationImpact(BaseModel):
+    link_id: str
+    month: str
+    relation_type: ReconciliationRelationType
+    version: int
+    net_expense: ReconciliationImpactMetric
+    income: ReconciliationImpactMetric
+    preview_token: str
+
+
+class ExpectedReconciliationPreview(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    month: str = Field(pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
+    token: str = Field(pattern=r"^v1\.[0-9a-f]{64}$")
+
+
 class ReconciliationDecisionRequest(BaseModel):
     action: Literal["confirm", "dismiss", "revert"]
     relation_type: ReconciliationRelationType | None = None
     expected_version: int | None = Field(default=None, ge=1)
     note: str | None = Field(default=None, max_length=200)
+    expected_preview: ExpectedReconciliationPreview | None = None
+
+    @model_validator(mode="after")
+    def require_preview_context(self):
+        if self.expected_preview is not None and (
+            self.action != "confirm" or self.expected_version is None or self.relation_type is None
+        ):
+            raise ValueError("使用影响预览确认时须同时提交确认动作、原版本及对账类型")
+        return self
+
+
+class ExpectedManualTransactionVersions(BaseModel):
+    primary: int = Field(ge=1)
+    secondary: int = Field(ge=1)
 
 
 class ReconciliationManualLinkRequest(BaseModel):
@@ -102,6 +140,7 @@ class ReconciliationManualLinkRequest(BaseModel):
     secondary_txn_id: str
     relation_type: ReconciliationRelationType
     note: str | None = Field(default=None, max_length=200)
+    expected_versions: ExpectedManualTransactionVersions | None = None
 
 
 class ReconciliationAuditItem(BaseModel):

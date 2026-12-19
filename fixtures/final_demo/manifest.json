@@ -1,0 +1,204 @@
+{
+  "synthetic": true,
+  "month": "2026-11",
+  "timezone": "Asia/Shanghai",
+  "files": {
+    "seed_wechat": {
+      "file": "01_wechat_seed.csv",
+      "source": "wechat",
+      "method": "file"
+    },
+    "platform_alipay": {
+      "file": "02_alipay_refund.csv",
+      "source": "alipay",
+      "method": "file"
+    },
+    "bank": {
+      "file": "03_bank_overlap.csv",
+      "source": "bank",
+      "method": "file"
+    },
+    "screenshot": {
+      "file": "04_wechat_missing_year.png",
+      "source": "wechat",
+      "method": "screenshot"
+    },
+    "rule_on": {
+      "file": "05_wechat_rule_on.csv",
+      "source": "wechat",
+      "method": "file"
+    },
+    "rule_off": {
+      "file": "06_wechat_rule_off.csv",
+      "source": "wechat",
+      "method": "file"
+    }
+  },
+  "bank_account": {
+    "bank_code": "other",
+    "alias": "青屿演示卡",
+    "account_type": "debit"
+  },
+  "events": {
+    "seed_wechat": [
+      {
+        "id": "WX-DEMO-001",
+        "amount_fen": 8000,
+        "flow": "expense",
+        "merchant": "青屿三号窗口",
+        "at": "2026-11-06 12:05:00"
+      }
+    ],
+    "platform_alipay": [
+      {
+        "id": "ALI-DEMO-001",
+        "amount_fen": 2000,
+        "flow": "expense",
+        "merchant": "青屿文具摊",
+        "at": "2026-11-05 18:20:00"
+      },
+      {
+        "id": "ALI-DEMO-002",
+        "amount_fen": 1300,
+        "flow": "refund",
+        "merchant": "青屿文具摊",
+        "at": "2026-11-07 10:17:00"
+      }
+    ],
+    "bank": [
+      {
+        "id": "BANK-DEMO-001",
+        "amount_fen": 8000,
+        "flow": "expense",
+        "merchant": "青屿三号窗口",
+        "at": "2026-11-06 12:06:00"
+      },
+      {
+        "id": "BANK-DEMO-002",
+        "amount_fen": 1300,
+        "flow": "income",
+        "merchant": "青屿文具摊",
+        "at": "2026-11-07 10:18:00"
+      }
+    ],
+    "rule_on": [
+      {
+        "id": "WX-DEMO-101",
+        "amount_fen": 1800,
+        "flow": "expense",
+        "merchant": "青屿三号窗口",
+        "at": "2026-11-10 12:08:00"
+      },
+      {
+        "id": "WX-DEMO-102",
+        "amount_fen": 1900,
+        "flow": "expense",
+        "merchant": "青屿三号窗口",
+        "at": "2026-11-11 12:11:00"
+      },
+      {
+        "id": "WX-DEMO-103",
+        "amount_fen": 2200,
+        "flow": "expense",
+        "merchant": "云芽工作室",
+        "at": "2026-11-12 15:38:00"
+      }
+    ],
+    "rule_off": [
+      {
+        "id": "WX-DEMO-201",
+        "amount_fen": 1200,
+        "flow": "expense",
+        "merchant": "青屿三号窗口",
+        "at": "2026-11-13 12:09:00"
+      },
+      {
+        "id": "WX-DEMO-202",
+        "amount_fen": 1400,
+        "flow": "expense",
+        "merchant": "青屿三号窗口",
+        "at": "2026-11-14 12:18:00"
+      },
+      {
+        "id": "WX-DEMO-203",
+        "amount_fen": 1600,
+        "flow": "expense",
+        "merchant": "云芽工作室",
+        "at": "2026-11-15 15:32:00"
+      }
+    ]
+  },
+  "reconciliation": [
+    {
+      "relation_type": "r1_same_expense",
+      "platform_event": "WX-DEMO-001",
+      "bank_event": "BANK-DEMO-001"
+    },
+    {
+      "relation_type": "r4_refund_dedupe",
+      "platform_event": "ALI-DEMO-002",
+      "bank_event": "BANK-DEMO-002"
+    }
+  ],
+  "ocr": {
+    "merchant": "青屿地铁",
+    "flow": "expense",
+    "amount_fen": 1234,
+    "missing_fields": [
+      "occurred_at"
+    ],
+    "confirmed_at": "2026-11-08T12:30:00+08:00",
+    "resolve_instruction": "2026"
+  },
+  "rule": {
+    "source": "wechat",
+    "normalized_merchant": "青屿三号窗口",
+    "category": "dining",
+    "seed_event": "WX-DEMO-001",
+    "enabled_hit_ids": [
+      "WX-DEMO-101",
+      "WX-DEMO-102"
+    ],
+    "enabled_nonhit_ids": [
+      "WX-DEMO-103"
+    ],
+    "disabled_hit_ids": [],
+    "disabled_nonhit_ids": [
+      "WX-DEMO-201",
+      "WX-DEMO-202",
+      "WX-DEMO-203"
+    ]
+  },
+  "expected_fen": {
+    "before_reconciliation": {
+      "gross_expense_fen": 18000,
+      "refund_fen": 1300,
+      "income_fen": 1300,
+      "net_expense_fen": 16700
+    },
+    "after_reconciliation": {
+      "gross_expense_fen": 10000,
+      "refund_fen": 1300,
+      "income_fen": 0,
+      "net_expense_fen": 8700
+    },
+    "after_ocr": {
+      "gross_expense_fen": 11234,
+      "refund_fen": 1300,
+      "income_fen": 0,
+      "net_expense_fen": 9934
+    },
+    "after_rule_on": {
+      "gross_expense_fen": 17134,
+      "refund_fen": 1300,
+      "income_fen": 0,
+      "net_expense_fen": 15834
+    },
+    "after_rule_off_confirmed": {
+      "gross_expense_fen": 21334,
+      "refund_fen": 1300,
+      "income_fen": 0,
+      "net_expense_fen": 20034
+    }
+  }
+}

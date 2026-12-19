@@ -74,6 +74,7 @@ class SyncApiClient:
         connector_statuses: dict[str, str] | None = None,
         hostname: str | None = None,
         claim_limit: int | None = None,
+        can_collect_pingan: bool = False,
     ) -> dict[str, Any]:
         connectors = {
             src: {"status": status}
@@ -86,6 +87,8 @@ class SyncApiClient:
         }
         if claim_limit is not None:
             payload["claim_limit"] = claim_limit
+        if can_collect_pingan:
+            payload["can_collect_pingan"] = True
         resp = self._client.post(
             "/api/sync/agent/heartbeat",
             json=payload,
@@ -132,6 +135,7 @@ class SyncApiClient:
         run_id: str | None = None,
         auto_confirm: bool | None = None,
         idempotency_key: str | None = None,
+        account_last4: str | None = None,
     ) -> dict[str, Any]:
         raw = file_path.read_bytes()
         digest = hashlib.sha256(raw).hexdigest()[:24]
@@ -144,6 +148,8 @@ class SyncApiClient:
             data["run_id"] = run_id
         if auto_confirm is not None:
             data["auto_confirm"] = "true" if auto_confirm else "false"
+        if account_last4 is not None:
+            data["account_last4"] = account_last4
 
         mime = mimetypes.guess_type(file_path.name)[0] or "application/octet-stream"
         files = {"file": (file_path.name, raw, mime)}

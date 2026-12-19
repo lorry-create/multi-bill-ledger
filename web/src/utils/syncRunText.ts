@@ -38,6 +38,20 @@ const hints = new Map(Object.entries({
   ALIPAY_DOWNLOAD_TIMEOUT: "未收到下载文件。请留意支付宝页面是否需要补充验证。",
   ALIPAY_DOWNLOAD_INCOMPLETE: "支付宝下载已开始，但浏览器未完成保存。请查看浏览器下载记录。",
   ALIPAY_EXPORT_FAILED: "没能导出支付宝账单。请检查官方页面提示后重试，或使用备用文件导入。",
+  PINGAN_ACCOUNT_INVALID: "请选择已启用且填写尾号的平安借记卡。",
+  PINGAN_ACCOUNT_MISMATCH: "卡尾号与归账账户不一致。请选定同一张卡后重试。",
+  PINGAN_PERIOD_INVALID: "无法核对账期或流水日期。请在网银按所选月份重新查询。",
+  PINGAN_RESULT_NOT_VERIFIED: "未能核对银行页面的卡尾号和查询账期。可从官方页面保存文件后手动导入。",
+  PINGAN_DOWNLOAD_TIMEOUT: "未等到文件。请在官方网银完成验证或点击下载。",
+  PINGAN_WINDOW_CLOSED: "平安网银窗口已关闭。",
+  PINGAN_BROWSER_MISSING: "未找到浏览器，请安装 Edge 或 Chrome。",
+  PINGAN_BROWSER_FAILED: "未能打开平安网银窗口，请检查浏览器和网络。",
+  PINGAN_FILE_UNSUPPORTED: "本机采集支持 CSV 或 XLSX。旧版 XLS 可另存后手动导入。",
+  PINGAN_FILE_UNREADABLE: "无法读取交易明细表，请核对文件后重试或手动导入。",
+  PINGAN_FILE_TOO_MANY_ROWS: "文件超过 500 笔，请分段导出后手动导入。",
+  PINGAN_MONTH_EMPTY: "该文件没有可入账交易。",
+  PINGAN_DOWNLOAD_FAILED: "下载未完整保存，请检查官方网银下载提示。",
+  PINGAN_CANCELLED: "本机助手已停止，采集已取消。",
   UNSUPPORTED_TEMPLATE: "未能识别账单表头或文件格式。请查看批次中的格式提示。",
   INVALID_FILE: "无法读取账单文件。请查看批次中的编码或文件格式提示。",
   TOO_MANY_ROWS: "单次最多处理 500 笔交易。请按较短日期范围分别导出，再分批导入。",
@@ -96,6 +110,16 @@ function alipayWaitText(task: SyncRunItem) {
   return "等待你在支付宝官方页面扫码或验证，完成后将继续采集。";
 }
 
+const pinganStages = new Set([
+  "已登录，正在打开账户菜单。",
+  "正在打开交易明细。",
+  "已选择上月，正在核对起止日期。",
+  "已触发网银查询，等待所选月的交易明细。",
+  "已核对网银结果中的卡片、日期区间和交易日期。",
+  "已自动点击网银下载，正在接收文件。",
+  "已选择模板 1 并自动确认下载。",
+]);
+
 export function syncRunText(task?: SyncRunItem) {
   if (!task) return "";
   switch (task.status) {
@@ -104,11 +128,14 @@ export function syncRunText(task?: SyncRunItem) {
       return task.source === "wechat"
         ? "已提交，等待桌面助手接收。现在请切回电脑微信，保持「微信支付」聊天窗口可见。"
         : "已提交，等待桌面助手接收。";
-    case "waiting_login": return task.source === "alipay"
-      ? alipayWaitText(task)
-      : "请在电脑微信中完成登录或验证。";
+    case "waiting_login":
+      if (task.source === "bank") {
+        return task.message && pinganStages.has(task.message) ? task.message : "请在平安官方窗口登录并完成身份验证。";
+      }
+      return task.source === "alipay" ? alipayWaitText(task) : "请在电脑微信中完成登录或验证。";
     case "running":
-      if (task.browser_upload || task.source === "bank") return "正在处理账单文件。";
+      if (task.browser_upload || (task.source === "bank" && task.import_batch_id)) return "正在处理账单文件。";
+      if (task.source === "bank") return "正在打开平安网银窗口。";
       if (task.source === "alipay") return "正在获取支付宝账单。如页面要求扫码或下载验证，请本人完成。";
       return task.message && wechatStages.has(task.message) ? task.message : "微信采集进行中，请保持微信窗口可见。";
     case "failed":

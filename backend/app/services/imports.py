@@ -66,7 +66,7 @@ from ..crypto import (
     encrypt_json,
     file_digest,
 )
-from ..db import as_utc, utcnow
+from ..db import as_utc, begin_sqlite_write, utcnow
 from ..errors import ApiError
 from ..intelligence import resolve_missing_deterministic
 from ..intelligence.base import (
@@ -560,6 +560,31 @@ def to_contract(
         for issue in issues
         if issue.code not in {ISSUE_DUPLICATE_FILE, ISSUE_SIMILAR_IMAGE}
     ]
+    if db is not None and batch.status == STATUS_PENDING_REVIEW:
+        # 旧草稿可能已把无单号的内容相似项标成明确重复。回读时按现行规则重判。
+        legacy_rows = [
+            row for row in rows
+            if row.duplicate_status == "duplicate" and not (row.source_transaction_id or "").strip()
+        ]
+        if legacy_rows:
+            row_ids = {row.row_id for row in legacy_rows}
+            filtered_issues = [
+                issue for issue in filtered_issues
+                if issue.row_id not in row_ids or issue.code != ISSUE_DUPLICATE_EXISTING
+            ]
+            corrected = mark_duplicates(
+                db, user_id=batch.user_id, source=batch.source, key=key, issues=filtered_issues,
+                document_id=_row_document_id(batch, key), account_id=batch.account_id,
+                drafts=[
+                    row.model_copy(update={
+                        "duplicate_status": "unique",
+                        "issues": [issue for issue in row.issues if issue.code != ISSUE_DUPLICATE_EXISTING],
+                    })
+                    for row in legacy_rows
+                ],
+            )
+            corrected_by_id = {row.row_id: row for row in corrected}
+            rows = [corrected_by_id.get(row.row_id, row) for row in rows]
     if dup_match is not None:
         filtered_issues = [_batch_duplicate_issue(dup_match), *filtered_issues]
     return Batch(
@@ -588,6 +613,25 @@ def load_owned(db: Session, user_id: str, batch_id: str) -> models.ImportBatch:
     if batch is None or batch.user_id != user_id:
         raise ApiError("RESOURCE_NOT_FOUND", 404, "资源不存在", details=ErrorDetails())
     return batch
+
+
+def _lock_import_batch(db: Session, batch: models.ImportBatch) -> models.ImportBatch:
+    begin_sqlite_write(db)
+    locked = db.scalar(
+        select(models.ImportBatch)
+        .where(models.ImportBatch.id == batch.id, models.ImportBatch.user_id == batch.user_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if locked is None:
+        raise ApiError("RESOURCE_NOT_FOUND", 404, "资源不存在", details=ErrorDetails())
+    return locked
+
+
+def _row_document_id(batch: models.ImportBatch, key: str) -> str:
+    """跨批次只复用完全相同原件的行身份，其他来源限制在当前批次。"""
+    fingerprint = read_filename_meta(batch, key)["file_digest"]
+    return f"file:{fingerprint}" if fingerprint else f"batch:{batch.id}"
 
 
 def is_expired(batch: models.ImportBatch) -> bool:
@@ -677,6 +721,8 @@ def mark_duplicates(
     drafts: list[TransactionDraft],
     key: str,
     issues: list[Issue],
+    document_id: str | None = None,
+    account_id: str | None = None,
 ) -> list[TransactionDraft]:
     """拿每行的精确与容错摘要去比对已入账交易，分别标 duplicate 或 suspected。
 
@@ -698,7 +744,8 @@ def mark_duplicates(
     ]
     evals = (
         evaluate_rows_duplicates(
-            db, user_id=user_id, source=source, rows=probes, key=key
+            db, user_id=user_id, source=source, rows=probes, key=key,
+            document_id=document_id, account_id=account_id,
         )
         if probes
         else {}
@@ -806,6 +853,7 @@ def _save_review_parts(
     # 原件只保存一份。子批次查看原件时需再次核验原批次的归属。
     child_meta = encrypt_json(key, {
         "name": meta["name"], "media_type": meta["media_type"],
+        "file_digest": meta["file_digest"],
         "duplicate_match": meta.get("duplicate_match"), "original_batch_id": batch.id,
     })
     for size, encrypted in parts[1:]:
@@ -974,7 +1022,8 @@ def _prepare_review(
             drafts = merged
 
         drafts = mark_duplicates(
-            db, user_id=batch.user_id, source=batch.source, drafts=drafts, key=key, issues=issues
+            db, user_id=batch.user_id, source=batch.source, drafts=drafts, key=key, issues=issues,
+            document_id=_row_document_id(batch, key), account_id=batch.account_id,
         )
     else:
         issues.append(
@@ -1028,6 +1077,8 @@ def confirm_batch(
     """
     key = settings.data_encryption_key
     digest = body_digest(payload)
+    # 先锁定并重读，等待上一笔提交后才能判断幂等、状态与版本。
+    batch = _lock_import_batch(db, batch)
 
     # 1) 幂等重放：同 request_id + 同请求体 → 原样返回当时的响应
     if batch.confirmation_request_id:
@@ -1069,6 +1120,7 @@ def confirm_batch(
 
     drafts, _issues = load_drafts(batch, key)
     by_row = {draft.row_id: draft for draft in drafts}
+    document_id = _row_document_id(batch, key)
 
     # 4) 逐行重校验。任何一行不合法就整体 422，绝不部分入账
     errors = _validate_rows(
@@ -1078,6 +1130,8 @@ def confirm_batch(
         user_id=batch.user_id,
         source=batch.source,
         key=key,
+        document_id=document_id,
+        account_id=batch.account_id,
     )
     if errors:
         raise ApiError(
@@ -1097,18 +1151,16 @@ def confirm_batch(
             source=batch.source,
             flow_type=txn.flow_type,
             source_transaction_id=txn.source_transaction_id,
-            occurred_at=txn.occurred_at,
-            amount_fen=txn.amount_fen,
-            merchant=txn.merchant,
-            description=txn.description,
+            row_id=item.row_id,
+            document_id=document_id,
+            account_id=batch.account_id,
         )
-        existing = db.scalar(
-            select(models.Transaction.id).where(
-                models.Transaction.user_id == batch.user_id,
-                models.Transaction.dedupe_digest == row_token,
-            )
+        assert row_token is not None
+        existing_stmt = select(models.Transaction.id).where(
+            models.Transaction.user_id == batch.user_id,
+            models.Transaction.dedupe_digest == row_token,
         )
-        if existing is not None:
+        if db.scalar(existing_stmt) is not None:
             duplicates += 1
             continue
 
@@ -1144,13 +1196,14 @@ def confirm_batch(
             dedupe_digest=row_token,
             encrypted_payload=encrypt_json(key, stored),
         )
-        # savepoint：同一次请求里两行内容相同会撞唯一约束，只回滚这一行，
-        # 不能把整个确认事务连坐（外层事务要继续写批次状态）
+        # 与其他批次竞争时，只把确实已经提交的同一交易计为重复。
         try:
             with db.begin_nested():
                 db.add(record)
                 db.flush()
         except IntegrityError:
+            if db.scalar(existing_stmt) is None:
+                raise
             duplicates += 1
             continue
         created_ids.append(record.id)
@@ -1201,6 +1254,8 @@ def _validate_rows(
     user_id: str | None = None,
     source: str | None = None,
     key: str | None = None,
+    document_id: str | None = None,
+    account_id: str | None = None,
 ) -> list[FieldError]:
     errors: list[FieldError] = []
     tolerant_evals = {}
@@ -1223,7 +1278,8 @@ def _validate_rows(
         ]
         if probes:
             tolerant_evals = evaluate_rows_duplicates(
-                db, user_id=user_id, source=source, rows=probes, key=key
+                db, user_id=user_id, source=source, rows=probes, key=key,
+                document_id=document_id, account_id=account_id,
             )
 
     for index, item in enumerate(payload.rows):
@@ -1260,6 +1316,8 @@ def _validate_rows(
                 )
             )
         tol = tolerant_evals.get(item.row_id)
+        if tol is not None and tol.duplicate_status == "duplicate":
+            continue
         if draft.duplicate_status == "suspected" and not item.allow_suspected_duplicate:
             # 疑似重复必须用户显式选择。静默跳过会让用户以为记上了，静默入账
             # 则会凭空多一笔，两种都比"让用户点一下"差
@@ -1303,7 +1361,6 @@ def resolve_missing_batch(
     batch: models.ImportBatch,
     payload: ResolveMissingInput,
     settings: Settings,
-    provider: IntelligenceProvider,
 ) -> Batch:
     """根据用户确认的年份或自然语言说明补全缺失字段，重跑确定性判重并返回最新 Batch。"""
     if batch.status != STATUS_PENDING_REVIEW:
@@ -1357,22 +1414,10 @@ def resolve_missing_batch(
 
     batch_level_issues = [issue for issue in existing_issues if issue.row_id is None]
 
-    try:
-        resolver = getattr(provider, "resolve_missing_fields", None)
-        if callable(resolver):
-            updated_drafts = resolver(
-                drafts,
-                default_year=payload.default_year,
-                instruction=instruction,
-            )
-        else:
-            updated_drafts = resolve_missing_deterministic(
-                drafts,
-                default_year=payload.default_year,
-                instruction=instruction,
-            )
-    except IntelligenceFailure as exc:
-        raise ApiError("SERVICE_UNAVAILABLE", 503, exc.message) from exc
+    # Resolve privately regardless of the configured classification provider.
+    updated_drafts = resolve_missing_deterministic(
+        drafts, default_year=payload.default_year, instruction=instruction
+    )
 
     cleaned_drafts: list[TransactionDraft] = []
     collected_issues: list[Issue] = list(batch_level_issues)
@@ -1403,6 +1448,8 @@ def resolve_missing_batch(
         drafts=cleaned_drafts,
         key=key,
         issues=collected_issues,
+        document_id=_row_document_id(batch, key),
+        account_id=batch.account_id,
     )
     final_drafts = [
         draft.model_copy(update={"issues": _dedupe_issues(draft.issues)})
@@ -1415,6 +1462,13 @@ def resolve_missing_batch(
         ]
     )
 
+    # 识别补充可能耗时，写回前才取锁，并检查期间是否已确认或修改。
+    batch = _lock_import_batch(db, batch)
+    if batch.status != STATUS_PENDING_REVIEW or batch.version != payload.expected_version or is_expired(batch):
+        raise ApiError(
+            "VERSION_CONFLICT", 409, "批次已变化，请刷新后重试",
+            details=ErrorDetails(current_version=batch.version),
+        )
     batch.encrypted_rows = encrypt_json(
         key,
         {
@@ -1504,6 +1558,8 @@ def check_import_duplicates(
         source=batch.source,
         rows=probes,
         key=key,
+        document_id=_row_document_id(batch, key),
+        account_id=batch.account_id,
     )
 
     out_rows: list[DuplicateRowMatch] = []

@@ -45,7 +45,6 @@ import MonthlyReminderBanner from "../components/MonthlyReminderBanner.vue";
 import MailSyncPanel from "../components/MailSyncPanel.vue";
 import BrowserWatchPanel from "../components/BrowserWatchPanel.vue";
 import DesktopSyncPanel from "../components/DesktopSyncPanel.vue";
-import OfficialApiSyncPanel from "../components/OfficialApiSyncPanel.vue";
 import { sources } from "../format";
 import { notify } from "../motion";
 import { auth, errorText, withCsrfRetry } from "../session";
@@ -460,8 +459,8 @@ async function handleStopLocalAgent() {
   <section class="sync-center">
     <header class="page-head">
       <div>
-        <h1>微信与支付宝账单同步</h1>
-        <p>选择账期，一键从电脑微信或支付宝获取账单。核对后再入账。</p>
+        <h1>账单同步</h1>
+        <p>选择账期，从电脑微信、支付宝或平安网银获取账单。核对后再入账。</p>
       </div>
     </header>
 
@@ -582,7 +581,7 @@ async function handleStopLocalAgent() {
               查看批次 <ArrowUpRight :size="15" />
             </RouterLink>
             <button
-              v-if="run.status === 'failed' && !run.browser_upload && advanced && agentOnline"
+              v-if="run.status === 'failed' && run.source !== 'bank' && !run.browser_upload && advanced && agentOnline"
               type="button"
               class="secondary-btn compact-btn"
               :disabled="desktopBusy || triggering === run.source"
@@ -599,7 +598,7 @@ async function handleStopLocalAgent() {
     <details class="experimental-desktop-section" @toggle="toggleAdvanced">
       <summary class="experimental-summary">
         <div>
-          <strong>高级选项 · 桌面助手、邮箱与官方 API</strong>
+          <strong>高级选项 · 桌面助手</strong>
           <small class="muted">管理助手和连接器。下方高级采集按连接器设置入账，不影响上方按钮的人工核对。</small>
         </div>
         <span>{{ advanced ? "收起" : "展开" }}</span>
@@ -800,8 +799,7 @@ async function handleStopLocalAgent() {
             <pre>{{ localAgent.log_tail.join("\n") }}</pre>
           </div>
         </details>
-        <MailSyncPanel @fetched="loadHistory(true)" />
-        <OfficialApiSyncPanel @synced="loadHistory(true)" />
+        <MailSyncPanel v-if="localAgent?.available" @fetched="loadHistory(true)" />
       </div>
     </details>
   </section>

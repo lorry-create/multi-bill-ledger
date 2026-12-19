@@ -235,16 +235,16 @@ class _Base(unittest.TestCase):
 
     # 导入链路
 
-    def _upload(self, data: bytes, csrf: str | None = None):
+    def _upload(self, data: bytes, csrf: str | None = None, *, source: str = "wechat"):
         return self.client.post(
             "/api/imports",
-            data={"source": "wechat", "ingestion_method": "file"},
-            files={"file": ("wechat.csv", data, "application/octet-stream")},
+            data={"source": source, "ingestion_method": "file"},
+            files={"file": (f"{source}.csv", data, "application/octet-stream")},
             headers={"X-CSRF-Token": csrf or self.csrf},
         )
 
-    def _pending_batch(self, data: bytes) -> dict:
-        created = self._upload(data)
+    def _pending_batch(self, data: bytes, *, source: str = "wechat") -> dict:
+        created = self._upload(data, source=source)
         self.assertEqual(202, created.status_code, created.text)
         batch_id = created.json()["id"]
         deadline = time.monotonic() + 20
@@ -525,14 +525,31 @@ class FeedbackLoopTest(_Base):
         self.assertEqual("transport", rules[0]["category"])
         self.assertTrue(rules[0]["enabled"])
 
-        # ---- 第三步：再导入一笔同商户的新交易，必须命中个人规则
-        second = self._pending_batch(
-            _wechat_csv([("2026-11-18 19:20:00", "瑞幸咖啡", "ORDER-A-002")])
-        )
+        self.assertEqual({"status": "saved", "rule_id": rules[0]["id"]}, patched.json()["remember_rule_result"])
+        # 一批仅一个平台：两条同商户命中，一条异商户对照不命中。
+        second = self._pending_batch(_wechat_csv([
+            ("2026-11-18 19:20:00", "瑞幸咖啡", "ORDER-A-002"),
+            ("2026-11-18 20:40:00", "瑞幸咖啡", "ORDER-A-004"),
+            ("2026-11-18 21:00:00", "星巴克咖啡", "ORDER-A-005"),
+        ]))
         self.assertEqual("pending_review", second["status"], second.get("issues"))
-        self.assertEqual("transport", second["rows"][0]["category"])
-        self.assertEqual("user_rule", second["rows"][0]["classification_source"])
+        self.assertEqual(
+            [("transport", "user_rule"), ("transport", "user_rule"), ("dining", "general_rule")],
+            [(row["category"], row["classification_source"]) for row in second["rows"]],
+        )
         self._confirm_all(second)
+
+        # 相同商户另走支付宝真实 CSV 解析，确认个人规则不会串平台。
+        alipay = (
+            "支付宝交易记录明细查询\n"
+            "---------------------------------交易记录明细列表------------------------------------\n"
+            "交易号,商家订单号,交易创建时间,付款时间,最近修改时间,交易来源地,类型,交易对方,商品名称,金额（元）,收/支,交易状态,服务费（元）,成功退款（元）,备注,资金状态,\n"
+            "ALI-A-006,M006,2026-11-18 19:20:00,2026-11-18 19:20:00,2026-11-18 19:20:00,其他,即时到账交易,瑞幸咖啡,咖啡,35.00,支出,交易成功,0.00,0.00,,已支出,\n"
+        ).encode("utf-8-sig")
+        cross = self._pending_batch(alipay, source="alipay")
+        self.assertEqual("pending_review", cross["status"], cross.get("issues"))
+        self.assertEqual("dining", cross["rows"][0]["category"])
+        self.assertNotEqual("user_rule", cross["rows"][0]["classification_source"])
 
         # ---- 第四步：停用规则，第三笔应退回通用规则（dining 而不是 transport）
         rule_id = self._rules()[0]["id"]
@@ -549,12 +566,28 @@ class FeedbackLoopTest(_Base):
         self.assertEqual("general_rule", third["rows"][0]["classification_source"])
         self._confirm_all(third)
 
-        # 三笔都已入账：第一笔被用户改成 transport，第二笔命中规则成 transport，
-        # 第三笔在停用后按通用规则成 dining。停用不回溯改前两笔——这就是
-        # 契约"停用不重写历史交易"的实际含义。
+        # 停用后的新交易不命中；停用不会改写前几笔。
         page = self.client.get("/api/transactions").json()
         categories = sorted(item["category"] for item in page["items"])
-        self.assertEqual(["dining", "transport", "transport"], categories)
+        self.assertEqual(["dining", "dining", "transport", "transport", "transport"], categories)
+        self.assertTrue(all("remember_rule_result" not in item for item in page["items"]))
+
+
+    def test_remember_rule_returns_skipped_for_pending_category_without_writing(self) -> None:
+        txn = self._insert_txn(
+            occurred_at="2026-11-04T12:00:00+08:00", amount_fen=1000,
+            merchant="不应保存的合成商户", category="pending",
+        )
+        response = self.client.patch(
+            f"/api/transactions/{txn}",
+            json={"expected_version": 1, "changes": {}, "remember_rule": True},
+            headers={"X-CSRF-Token": self.csrf},
+        )
+        self.assertEqual(200, response.status_code, response.text)
+        self.assertEqual({"status": "skipped", "reason": "category_pending"},
+                         response.json()["remember_rule_result"])
+        self.assertEqual(1, response.json()["version"])
+        self.assertEqual([], self._rules())
 
 
 class ExportCsvTest(_Base):
@@ -676,6 +709,155 @@ class ExportCsvTest(_Base):
 
 
 class ExportPdfTest(_Base):
+
+    def test_monthly_evidence_pdf_matches_before_revert_and_degrades_safely(self) -> None:
+        import io
+        from pypdf import PdfReader
+        from app.services.reporting import NET_EXPENSE_EVIDENCE_WARNING
+
+        params = {"month": "2026-11"}
+        first = self._insert_txn(occurred_at="2026-11-05T12:00:00+08:00", amount_fen=8000,
+                                 source="wechat", merchant="neither-source-leaks")
+        second = self._insert_txn(occurred_at="2026-11-05T12:01:00+08:00", amount_fen=8000,
+                                  source="bank", merchant="neither-source-leaks")
+        link_id = uuid.uuid4().hex
+        with app.state.session_factory() as db:
+            db.add(models.ReconciliationLink(
+                id=link_id, user_id=self._user_id(), primary_txn_id=first, secondary_txn_id=second,
+                pair_key=f"m2-evidence-{link_id}", relation_type="r1_same_expense", status="confirmed",
+                month_index="2026-11", encrypted_detail=encrypt_json(_key(), {}),
+            ))
+            db.commit()
+
+        def read_report():
+            response = self.client.get("/api/reports/monthly", params=params)
+            self.assertEqual(200, response.status_code, response.text)
+            self.assertNotIn("neither-source-leaks", response.text)
+            self.assertNotIn(first, response.text)
+            self.assertNotIn(second, response.text)
+            return response.json()
+
+        def read_pdf():
+            response = self.client.get("/api/exports/monthly.pdf", params=params)
+            self.assertEqual(200, response.status_code, response.text)
+            self.assertTrue(response.content.startswith(b"%PDF-"))
+            return " ".join(page.extract_text() for page in PdfReader(io.BytesIO(response.content)).pages)
+
+        report = read_report()
+        evidence = report["net_expense_evidence"]
+        self.assertEqual((16000, -8000, 8000), tuple(evidence[key] for key in
+                         ("raw_net_expense_fen", "adjustment_fen", "final_net_expense_fen")))
+        self.assertEqual(link_id, evidence["adjustments"][0]["link_id"])
+        pdf = read_pdf()
+        compact = "".join(pdf.split())
+        self.assertIn("对账前160.00已确认调整-80.00正式净支出80.00", compact)
+        self.assertNotIn("neither-source-leaks", pdf)
+        self.assertNotIn(link_id, pdf)
+
+        # 不可读且已排除：保留正式净支出，但不伪造原始/调整。
+        with app.state.session_factory() as db:
+            row = db.get(models.Transaction, second)
+            original = row.encrypted_payload
+            row.encrypted_payload = "synthetic-corrupt-excluded"
+            db.commit()
+        degraded = read_report()
+        self.assertEqual(8000, degraded["totals"]["net_expense_fen"])
+        self.assertIsNone(degraded["net_expense_evidence"])
+        self.assertEqual("excluded_data_unreadable", degraded["net_expense_evidence_unavailable_reason"])
+        degraded_pdf = "".join(read_pdf().split())
+        self.assertIn("".join(NET_EXPENSE_EVIDENCE_WARNING.split()), degraded_pdf)
+        self.assertNotIn("对账前160.00", degraded_pdf)
+        with app.state.session_factory() as db:
+            db.get(models.Transaction, second).encrypted_payload = original
+            db.commit()
+
+        undo = self.client.post(
+            f"/api/reconciliations/{link_id}/decision", json={"action": "revert", "expected_version": 1},
+            headers={"X-CSRF-Token": self.csrf},
+        )
+        self.assertEqual(200, undo.status_code, undo.text)
+        after = read_report()
+        self.assertEqual(16000, after["totals"]["net_expense_fen"])
+        self.assertEqual([], after["net_expense_evidence"]["adjustments"])
+        self.assertIn("对账前160.00已确认调整0.00正式净支出160.00", "".join(read_pdf().split()))
+
+
+    def test_pdf_explains_signed_adjustments_from_confirmed_ledger(self) -> None:
+        import io
+        from pypdf import PdfReader
+
+        owner = self._user_id()
+        params = {"month": "2026-11"}
+        pairs = (
+            ("r1_same_expense", "expense", "expense", 8000),
+            ("r4_refund_dedupe", "refund", "refund", 2000),
+            ("r3_internal_transfer", "transfer", "transfer", 3500),
+            ("r3_internal_transfer", "expense", "income", 1200),
+        )
+        for offset, (relation, first_flow, second_flow, amount) in enumerate(pairs, start=5):
+            first = self._insert_txn(
+                occurred_at=f"2026-11-{offset:02d}T12:00:00+08:00",
+                amount_fen=amount, source="wechat", flow_type=first_flow,
+            )
+            second = self._insert_txn(
+                occurred_at=f"2026-11-{offset:02d}T12:01:00+08:00",
+                amount_fen=amount, source="bank", flow_type=second_flow,
+            )
+            link_id = uuid.uuid4().hex
+            with app.state.session_factory() as db:
+                db.add(models.ReconciliationLink(
+                    id=link_id, user_id=owner, primary_txn_id=first, secondary_txn_id=second,
+                    pair_key=f"m2-waterfall-{link_id}", relation_type=relation, status="confirmed",
+                    month_index=params["month"], encrypted_detail=encrypt_json(_key(), {}),
+                ))
+                db.commit()
+
+        monthly = self.client.get("/api/reports/monthly", params=params)
+        self.assertEqual(200, monthly.status_code, monthly.text)
+        self.assertEqual([-8000, -1200, 0, 2000], sorted(
+            row["adjustment_fen"] for row in monthly.json()["net_expense_evidence"]["adjustments"]
+        ))
+        response = self.client.get("/api/exports/monthly.pdf", params=params)
+        self.assertEqual(200, response.status_code, response.text)
+        self.assertIn(b"FontFile2", response.content)
+        text = "".join(" ".join(page.extract_text() for page in
+                               PdfReader(io.BytesIO(response.content)).pages).split())
+        self.assertIn("对账前132.00已确认调整-72.00正式净支出60.00", text)
+        self.assertIn("退款排重：+20.00移除重复抵扣，净支出调增（不是新消费）", text)
+        self.assertIn("重复支出：-80.00移除重复消费，统计少计", text)
+        self.assertIn("内部转账：0.00本次不改变净支出", text)
+        self.assertIn("内部转账：-12.00按对账结果调整，净支出调减", text)
+        self.assertNotIn("省钱", text)
+
+    def test_incomplete_report_blocks_json_and_pdf_with_same_error(self) -> None:
+        healthy_month = {"month": "2026-10"}
+        broken_tx = {"month": "2026-11"}
+        broken_budget = {"month": "2026-12"}
+        txn_id = self._insert_txn(occurred_at="2026-11-05T12:00:00+08:00", amount_fen=9750)
+        self._insert_txn(occurred_at="2026-10-05T12:00:00+08:00", amount_fen=5000)
+        with app.state.session_factory() as db:
+            db.get(models.Transaction, txn_id).encrypted_payload = "synthetic-corrupt-transaction"
+            db.add(models.Budget(
+                id=str(uuid.uuid4()), user_id=self._user_id(), month="2026-12",
+                category="dining", encrypted_payload="synthetic-corrupt-budget",
+            ))
+            db.commit()
+        for month in (broken_tx, broken_budget):
+            with self.subTest(month=month):
+                # 不依赖字体也应报告同一个数据完整性错误，不能返回残缺 PDF。
+                with patch.object(exporting, "_resolve_font", side_effect=AssertionError("render must not start")):
+                    report = self.client.get("/api/reports/monthly", params=month)
+                    pdf = self.client.get("/api/exports/monthly.pdf", params=month)
+                self.assertEqual((report.status_code, pdf.status_code), (503, 503))
+                self.assertEqual(report.json(), pdf.json())
+                self.assertEqual(report.json()["error"]["code"], "MONTHLY_REPORT_INCOMPLETE")
+                self.assertNotIn("synthetic-corrupt", report.text)
+                self.assertNotIn(txn_id, report.text)
+                self.assertNotIn("Content-Disposition", pdf.headers)
+        healthy = self.client.get("/api/reports/monthly", params=healthy_month)
+        self.assertEqual(healthy.status_code, 200)
+        self.assertEqual(healthy.json()["totals"]["net_expense_fen"], 5000)
+
     def test_export_pdf_bytes(self) -> None:
         self._insert_txn(
             occurred_at="2026-11-05T12:00:00+08:00", amount_fen=3500, category="dining"

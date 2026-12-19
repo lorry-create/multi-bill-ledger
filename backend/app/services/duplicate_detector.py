@@ -387,33 +387,33 @@ def evaluate_rows_duplicates(
     source: str,
     rows: list[DuplicateRowProbe],
     key: str,
+    document_id: str | None = None,
+    account_id: str | None = None,
 ) -> dict[str, DuplicateEval]:
     """统一判重：先查精确 dedupe_digest，再按同日同金额+商户容错查疑似跨形式重复。"""
     results: dict[str, DuplicateEval] = {}
     need_months: set[str] = set()
-    prepared: list[tuple[DuplicateRowProbe, str]] = []
+    prepared: list[DuplicateRowProbe] = []
 
     for row in rows:
         if row.occurred_at is None or row.amount_fen is None or row.flow_type is None:
             results[row.row_id] = DuplicateEval("unique", "", "")
             continue
-        ft = row.flow_type if isinstance(row.flow_type, FlowType) else FlowType(str(row.flow_type))
         dig = row_digest(
             key,
             source=source,
-            flow_type=ft,
+            flow_type=row.flow_type,
             source_transaction_id=row.source_transaction_id,
-            occurred_at=row.occurred_at,
-            amount_fen=row.amount_fen,
-            merchant=row.merchant,
-            description=row.description,
+            row_id=row.row_id,
+            document_id=document_id,
+            account_id=account_id,
         )
         hit = db.scalar(
             select(models.Transaction).where(
                 models.Transaction.user_id == user_id,
                 models.Transaction.dedupe_digest == dig,
             )
-        )
+        ) if dig is not None else None
         if hit is not None:
             summary = ""
             try:
@@ -422,13 +422,13 @@ def evaluate_rows_duplicates(
                 summary = ""
             results[row.row_id] = DuplicateEval(
                 "duplicate",
-                "与已入账记录精确匹配（同平台同时间同金额/单号）",
+                "与已入账记录的交易单号或同一原件行精确匹配",
                 summary,
             )
             continue
 
         need_months.add(month_index(row.occurred_at))
-        prepared.append((row, dig))
+        prepared.append(row)
 
     if not prepared:
         return results
@@ -465,7 +465,7 @@ def evaluate_rows_duplicates(
         bucket_key = (rec.month_index, rec.flow_type)
         candidates_by_bucket.setdefault(bucket_key, []).append(payload)
 
-    for row, _ in prepared:
+    for row in prepared:
         assert row.occurred_at is not None and row.amount_fen is not None and row.flow_type is not None
         r_month = month_index(row.occurred_at)
         r_day = day_key(row.occurred_at)

@@ -13,6 +13,7 @@ from typing import Any
 
 from .api_client import SyncApiClient, SyncApiError
 from .collectors.alipay_playwright import AlipayPlaywrightCollector, previous_month
+from .collectors.pingan_playwright import PinganPlaywrightCollector
 from .collectors.inbox_watchdog import InboxWatcher
 from .collectors.wechat_bill_file_downloader import WeChatBillFileDownloader
 from .collectors.wechat_pc_uia import WeChatPcUiaCollector, discover_wechat_file_dirs
@@ -107,6 +108,35 @@ class SyncEngine:
                 last_resp = self._api.wait_for_run(resp["run_id"], timeout=60.0)
                 self._notify_run_result("支付宝", month, last_resp)
             return last_resp
+
+    def run_pingan_sync(self, *, target_month: str, run_id: str, account_last4: str) -> None:
+        def waiting(message: str) -> None:
+            try:
+                self._api.update_run(run_id, status="waiting_login", error_code="PINGAN_WAITING", message=message)
+            except (SyncApiError, HTTPError):
+                pass
+
+        with self._sync_lock:
+            self._config.download_dir.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix="pingan-run-", dir=self._config.download_dir) as tmp:
+                result = PinganPlaywrightCollector().collect(
+                    month=target_month, account_last4=account_last4, directory=Path(tmp),
+                    stop=self._stop, on_waiting=waiting,
+                )
+                if result.error_code:
+                    self._api.update_run(run_id, status="failed", error_code=result.error_code)
+                    return
+                try:
+                    receipt = self._api.ingest_file(
+                        source="bank", file_path=result.files[0], target_month=target_month,
+                        run_id=run_id, auto_confirm=False, account_last4=account_last4,
+                    )
+                except SyncApiError as exc:
+                    if exc.status_code in {413, 415, 422}:
+                        self._api.update_run(run_id, status="failed", error_code=exc.code)
+                        return
+                    raise
+                self._api.wait_for_run(receipt["run_id"], timeout=60.0)
 
     def run_wechat_bill_download_sync(
         self,
@@ -339,7 +369,9 @@ class SyncEngine:
                 }
                 if self._requested_only:
                     busy = self._active_task is not None and self._active_task.is_alive()
-                    hb = self._api.heartbeat(connector_statuses=statuses, claim_limit=int(not busy))
+                    hb = self._api.heartbeat(
+                        connector_statuses=statuses, claim_limit=int(not busy), can_collect_pingan=True,
+                    )
                 else:
                     hb = self._api.heartbeat(connector_statuses=statuses)
                 tasks = hb.get("pending_runs", [])
@@ -377,6 +409,11 @@ class SyncEngine:
                     self.run_wechat_sync(
                         target_month=task.get("target_month"), run_id=job_id, auto_confirm=task.get("auto_confirm"),
                         trigger_type="manual",
+                    )
+                elif src == "bank" and self._requested_only:
+                    self.run_pingan_sync(
+                        target_month=task.get("target_month") or "",
+                        run_id=job_id, account_last4=task.get("account_last4") or "",
                     )
             except Exception as exc:
                 logger.warning("%s 同步任务异常：%s", src, type(exc).__name__)

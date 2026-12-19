@@ -12,8 +12,10 @@ import sys
 import tempfile
 import unittest
 import uuid
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 _TMP_DIR = tempfile.mkdtemp(prefix="mbl_ha_test_")
 os.environ.setdefault("APP_ENV", "test")
@@ -114,7 +116,9 @@ class HaProbesAndWorkerLeaseTest(unittest.TestCase):
         self.assertEqual("ok", body["db"])
         self.assertEqual(app.state.settings.instance_id, body["instance_id"])
 
-        metrics = client.get("/ops/metrics")
+        token = secrets.token_urlsafe(32)
+        with patch.object(app.state, "settings", replace(app.state.settings, ops_metrics_token=token)):
+            metrics = client.get("/ops/metrics", headers={"Authorization": f"Bearer {token}"})
         self.assertEqual(200, metrics.status_code, metrics.text)
         m = metrics.json()
         self.assertGreaterEqual(m["requests_total"], 2)

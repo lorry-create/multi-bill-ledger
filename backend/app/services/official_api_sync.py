@@ -53,6 +53,8 @@ from ..crypto import CryptoError, decrypt_json, encrypt_bytes, encrypt_json
 from ..db import as_utc, utcnow
 from ..errors import ApiError
 from ..intelligence.base import (
+    ISSUE_INVALID_TIME,
+    ISSUE_TIME_MISSING,
     IntelligenceFailure,
     IntelligenceProvider,
     assert_one_result_per_row,
@@ -564,6 +566,31 @@ def _parse_yuan_fen(raw: Any) -> int:
     return int(abs((dec * 100).quantize(Decimal("1"))))
 
 
+def _official_time(
+    provider: OfficialApiProvider, raw: Any, row_id: str
+) -> tuple[datetime | None, list[Issue]]:
+    """原始时间缺失或无效时保留草稿，不能用同步时刻替代交易时间。"""
+    value = "" if raw is None else str(raw).strip()
+    try:
+        if provider == "alipay_openapi":
+            return datetime.strptime(value, "%Y-%m-%d %H:%M:%S").replace(tzinfo=CST), []
+        if provider == "plaid_sandbox":
+            return datetime.strptime(value, "%Y-%m-%d").replace(hour=12, tzinfo=CST), []
+        # Stripe 的 created 为 Unix 秒；不要把布尔值、小数或毫秒值截成有效时间。
+        if not value.isascii() or not value.isdigit() or int(value) <= 0:
+            raise ValueError("Invalid Stripe timestamp")
+        return datetime.fromtimestamp(int(value), tz=CST), []
+    except (ValueError, OverflowError, OSError):
+        return None, [
+            Issue(
+                row_id=row_id,
+                field="occurred_at",
+                code=ISSUE_INVALID_TIME if value else ISSUE_TIME_MISSING,
+                message="交易时间无法识别，请核对后补齐" if value else "交易时间缺失，请核对后补齐",
+            )
+        ]
+
+
 def _parse_alipay_records(data: dict[str, Any]) -> list[TransactionDraft]:
     body = data.get("alipay_data_bill_accountlog_query_response") or data
     details = body.get("detail_list") or []
@@ -587,11 +614,8 @@ def _parse_alipay_records(data: dict[str, Any]) -> list[TransactionDraft]:
         else:
             flow = FlowType.expense
 
-        dt_str = str(item.get("trans_dt") or "").strip()
-        try:
-            occ = datetime.strptime(dt_str, "%Y-%m-%d %H:%M:%S").replace(tzinfo=CST)
-        except ValueError:
-            occ = datetime.now(CST)
+        row_id = f"alipay-api-{idx}"
+        occ, time_issues = _official_time("alipay_openapi", item.get("trans_dt"), row_id)
 
         tx_id = str(item.get("account_log_id") or item.get("alipay_order_no") or "").strip() or None
         merchant = str(item.get("other_account") or item.get("merchant_order_no") or biz_type or "支付宝开放平台交易").strip()[:500]
@@ -599,7 +623,7 @@ def _parse_alipay_records(data: dict[str, Any]) -> list[TransactionDraft]:
         desc_parts = [p for p in (biz_type, memo, "[支付宝开放平台 API]") if p]
         drafts.append(
             TransactionDraft(
-                row_id=f"alipay-api-{idx}",
+                row_id=row_id,
                 source_transaction_id=tx_id,
                 occurred_at=occ,
                 amount_fen=amount_fen,
@@ -611,7 +635,7 @@ def _parse_alipay_records(data: dict[str, Any]) -> list[TransactionDraft]:
                 classification_source=ClassificationSource.pending,
                 classification_reason="",
                 duplicate_status="unique",
-                issues=[],
+                issues=time_issues,
                 time_precision="datetime",
             )
         )
@@ -721,11 +745,8 @@ def _parse_plaid_records(
         else:
             flow = FlowType.income
 
-        date_str = str(item.get("date") or "").strip()
-        try:
-            occ = datetime.strptime(date_str, "%Y-%m-%d").replace(hour=12, tzinfo=CST)
-        except ValueError:
-            occ = datetime.now(CST)
+        row_id = f"plaid-api-{idx}"
+        occ, time_issues = _official_time("plaid_sandbox", item.get("date"), row_id)
 
         acct_label = accounts_map.get(str(item.get("account_id") or ""), "Bank Account")
         tx_id = str(item.get("transaction_id") or "").strip()
@@ -737,7 +758,7 @@ def _parse_plaid_records(
 
         drafts.append(
             TransactionDraft(
-                row_id=f"plaid-api-{idx}",
+                row_id=row_id,
                 source_transaction_id=src_id,
                 occurred_at=occ,
                 amount_fen=amount_fen,
@@ -749,7 +770,7 @@ def _parse_plaid_records(
                 classification_source=ClassificationSource.pending,
                 classification_reason="",
                 duplicate_status="unique",
-                issues=[],
+                issues=time_issues,
                 time_precision="date",
             )
         )
@@ -816,8 +837,8 @@ def _parse_stripe_records(data: dict[str, Any], fx_usd_to_cny: float) -> list[Tr
         else:
             flow = FlowType.expense
 
-        created_ts = int(item.get("created") or time.time())
-        occ = datetime.fromtimestamp(created_ts, tz=CST)
+        row_id = f"stripe-api-{idx}"
+        occ, time_issues = _official_time("stripe_api", item.get("created"), row_id)
         tx_id = str(item.get("id") or "").strip() or None
         raw_desc = str(item.get("description") or "").strip()
         merchant = raw_desc or f"Stripe {tx_type}"
@@ -828,7 +849,7 @@ def _parse_stripe_records(data: dict[str, Any], fx_usd_to_cny: float) -> list[Tr
 
         drafts.append(
             TransactionDraft(
-                row_id=f"stripe-api-{idx}",
+                row_id=row_id,
                 source_transaction_id=tx_id,
                 occurred_at=occ,
                 amount_fen=amount_fen,
@@ -840,7 +861,7 @@ def _parse_stripe_records(data: dict[str, Any], fx_usd_to_cny: float) -> list[Tr
                 classification_source=ClassificationSource.pending,
                 classification_reason="",
                 duplicate_status="unique",
-                issues=[],
+                issues=time_issues,
                 time_precision="datetime",
             )
         )
@@ -1123,7 +1144,7 @@ def sync_official_api(
             message="官方 API 连通正常，本次账期暂无新增 JSON 交易流水",
         )
 
-    issues: list[Issue] = []
+    issues: list[Issue] = [issue for draft in drafts for issue in draft.issues]
     intel = intelligence_provider or build_intelligence("fallback-rules")
     rules = imports_service.load_rules(db, user_id, meta.source.value, key)
     try:

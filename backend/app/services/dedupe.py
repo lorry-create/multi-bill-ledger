@@ -8,8 +8,7 @@
 两条纪律（来自 docs/13、docs/02）：
 1. 摘要必须包含**事件性质**（flow_type）。同一订单号既可能是支出也可能是退款，
    只用订单号会把其中一条误删。
-2. 没有可靠事件号时不冒充唯一事件号：退化为内容指纹，同类订单的多条记录
-   仍然可能撞在一起，这时由解析侧标 `suspected` 交给用户决定，不在这里猜。
+2. 没有可靠事件号时只识别同一原件的同一行，跨原件的相似交易交给用户核对。
 """
 
 from __future__ import annotations
@@ -17,7 +16,6 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 from ..crypto import dedupe_digest
-from ..intelligence.normalize import normalize_merchant
 
 CST = timezone(timedelta(hours=8))
 
@@ -60,32 +58,16 @@ def row_digest(
     source: object,
     flow_type: object,
     source_transaction_id: str | None,
-    occurred_at: datetime,
-    amount_fen: int,
-    merchant: str,
-    description: str,
-) -> str:
-    """单笔交易的去重摘要。
-
-    调用方必须传**最终**字段（用户在确认页改过的金额/类别/时间），否则
-    确认阶段算出的摘要与批次处理阶段算出的不一致，重复判断就失效了。
-    """
-    source_value = str(getattr(source, "value", source))
-    event = flow_value(flow_type)
-
+    row_id: str,
+    document_id: str | None = None,
+    account_id: str | None = None,
+) -> str | None:
+    """仅为有可靠事件号，或可定位到同一原件行的记录返回精确判重键。"""
+    platform = str(getattr(source, "value", source))
     order_id = (source_transaction_id or "").strip()
     if order_id:
-        parts = (_DIGEST_VERSION, "order", source_value, event, order_id)
-    else:
-        # 内容指纹：同平台 + 同方向 + 同一天 + 同金额 + 同商户 + 同说明
-        parts = (
-            _DIGEST_VERSION,
-            "content",
-            source_value,
-            event,
-            day_key(occurred_at),
-            str(amount_fen),
-            normalize_merchant(merchant),
-            " ".join((description or "").split()),
-        )
-    return dedupe_digest(master, *parts)
+        # 保持历史有单号记录的摘要兼容。
+        return dedupe_digest(master, _DIGEST_VERSION, "order", platform, flow_value(flow_type), order_id)
+    if document_id is None:
+        return None
+    return dedupe_digest(master, _DIGEST_VERSION, "document_row", platform, account_id or "", document_id, row_id)

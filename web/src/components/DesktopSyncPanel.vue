@@ -4,6 +4,7 @@ import { RouterLink } from "vue-router";
 import { ArrowUpRight, LoaderCircle } from "@lucide/vue";
 import PlatformLogo from "./PlatformLogo.vue";
 import { ApiError, isDemo } from "../api";
+import { listAccounts, type AccountItem } from "../api/accounts";
 import {
   bindAndStartLocalAgent, createSyncRun, getLocalAgentStatus, getSyncRun,
   installLocalAgentDeps, listSyncConnectors, listSyncRuns,
@@ -14,18 +15,25 @@ import { syncErrorHint, syncRunText } from "../utils/syncRunText";
 
 const props = defineProps<{ runs: SyncRunItem[]; busy?: boolean }>();
 const emit = defineEmits<{ changed: []; busy: [value: boolean] }>();
-const platforms = ["wechat", "alipay"] as const;
+const platforms = ["wechat", "alipay", "bank"] as const;
 type Platform = (typeof platforms)[number];
 const local = ["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname);
+const shownPlatforms = local ? platforms : platforms.filter((source) => source !== "bank");
+const labels = { wechat: "电脑微信", alipay: "支付宝", bank: "平安银行" };
+const monthLabels = { wechat: "微信账期", alipay: "支付宝账期", bank: "平安账期" };
+const actions = { wechat: "自动获取微信账单", alipay: "打开支付宝获取账单", bank: "打开平安网银获取流水" };
 
 function month(offset = 0) {
-  const now = new Date();
-  const day = new Date(now.getFullYear(), now.getMonth() + offset, 1);
+  const [year, current] = new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Shanghai" }).split("-").map(Number);
+  const day = new Date(year, current - 1 + offset, 1);
   return `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, "0")}`;
 }
-const months = reactive({ wechat: month(), alipay: month(-1) });
-const progress = reactive({ wechat: "", alipay: "" });
-const errors = reactive({ wechat: "", alipay: "" });
+const months = reactive({ wechat: month(), alipay: month(-1), bank: month(-1) });
+const progress = reactive({ wechat: "", alipay: "", bank: "" });
+const errors = reactive({ wechat: "", alipay: "", bank: "" });
+const bankAccounts = ref<AccountItem[]>([]);
+const bankAccount = ref("");
+const bankAccountsUnavailable = ref(false);
 const tasks = reactive<Partial<Record<Platform, SyncRunItem>>>({});
 const preparing = ref<Platform>();
 const timers = new Map<Platform, number>();
@@ -56,16 +64,39 @@ function stop() {
   }
 }
 
+async function refreshBankAccounts(signal: AbortSignal) {
+  if (!local || isDemo || !auth.session) return;
+  bankAccountsUnavailable.value = false;
+  try {
+    const result = await listAccounts(false);
+    if (signal.aborted) return;
+    bankAccounts.value = result.items.filter((account) =>
+      account.enabled && account.bank_code === "pingan" && account.account_type === "debit" &&
+      !!account.card_last4 && /^[0-9]{4}$/.test(account.card_last4));
+    if (!bankAccounts.value.some((account) => account.id === bankAccount.value)) {
+      bankAccount.value = bankAccounts.value.length === 1 ? (bankAccounts.value[0]?.id ?? "") : "";
+    }
+  } catch (cause) {
+    if (signal.aborted) return;
+    bankAccountsUnavailable.value = true;
+    if (cause instanceof ApiError && cause.status === 401) errorText(cause);
+  }
+}
+
 watch(() => auth.session?.user.id, () => {
   stop();
   session = new AbortController();
   months.wechat = month();
   months.alipay = month(-1);
-}, { flush: "sync" });
+  months.bank = month(-1);
+  bankAccounts.value = [];
+  bankAccount.value = "";
+  void refreshBankAccounts(session.signal);
+}, { flush: "sync", immediate: true });
 onBeforeUnmount(stop);
 
 function connected(data: SyncConnectorList, source: Platform) {
-  if (!data.items.find((item) => item.source === source)?.enabled)
+  if (source !== "bank" && !data.items.find((item) => item.source === source)?.enabled)
     throw new SetupIssue("此平台未启用，请在「高级选项」开启该平台的自动同步。");
   return data.agent_online;
 }
@@ -87,6 +118,7 @@ function wait(signal: AbortSignal) {
 }
 
 async function prepare(source: Platform, signal: AbortSignal) {
+  if (source === "bank" && !local) throw new SetupIssue("请在本机打开归账后获取平安银行流水。");
   const online = connected(await listSyncConnectors(signal), source);
   check(signal);
   if (!local) {
@@ -106,7 +138,7 @@ async function prepare(source: Platform, signal: AbortSignal) {
     check(signal);
     if (device.missing_deps?.length) throw new SetupIssue("组件尚未安装完成。请检查网络并重新运行 start_all.bat。");
   }
-  if (source === "alipay" && device.browser_ready === false) throw new SetupIssue(syncErrorHint("ALIPAY_BROWSER_MISSING"));
+  if (source !== "wechat" && device.browser_ready === false) throw new SetupIssue(syncErrorHint("ALIPAY_BROWSER_MISSING"));
   if (device.running && online) return;
   if (!device.running) {
     progress[source] = "正在绑定并启动本机助手…";
@@ -182,14 +214,15 @@ function track(source: Platform, task: SyncRunItem) {
 }
 
 function desktopRun(run: SyncRunItem, source: Platform) {
-  return run.source === source && run.trigger_type === "manual" && !run.browser_upload && !!run.target_month;
+  return run.source === source && run.trigger_type === "manual" && !run.browser_upload &&
+    !!run.target_month && (source !== "bank" || !!run.account_id);
 }
 
 // Do not adopt a filtered/irrelevant row as the result of an accepted run.
 // A confirmed review can advance to completed, but not the other way around.
 function mergeHistory(runs: SyncRunItem[]) {
   if (isDemo || !auth.session || session.signal.aborted) return;
-  for (const source of platforms) {
+  for (const source of shownPlatforms) {
     const previous = tasks[source];
     if (previous) {
       const terminal = runs.find((row) => row.id === previous.id && row.source === source && !active(row));
@@ -201,6 +234,7 @@ function mergeHistory(runs: SyncRunItem[]) {
     const pending = runs.find((row) => desktopRun(row, source) && active(row) && row.id !== lastTerminal[source]);
     if (pending?.target_month) {
       months[source] = pending.target_month;
+      if (source === "bank" && pending.account_id) bankAccount.value = pending.account_id;
       track(source, pending);
       if (unknownSubmission.value === source) unknownSubmission.value = undefined;
     }
@@ -222,6 +256,7 @@ async function recoverSubmission(source: Platform) {
     const pending = latest.items.find((run) => desktopRun(run, source) && active(run));
     if (pending?.target_month) {
       months[source] = pending.target_month;
+      if (source === "bank" && pending.account_id) bankAccount.value = pending.account_id;
       track(source, pending);
     } else {
       errors[source] = "服务端没有返回该平台正在进行的任务。请确认同步历史有无新的批次，再决定是否重新获取。";
@@ -241,9 +276,14 @@ async function recoverSubmission(source: Platform) {
 async function acquire(source: Platform) {
   if (isDemo || !auth.session || props.busy || occupied.value) return;
   const chosen = months[source];
+  const account = bankAccount.value;
   const signal = session.signal;
   delete tasks[source];
   errors[source] = "";
+  if (source === "bank" && (!local || !bankAccounts.value.some((row) => row.id === account))) {
+    errors[source] = syncErrorHint("PINGAN_ACCOUNT_INVALID") || "";
+    return;
+  }
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(chosen) || chosen > month()) {
     errors[source] = "请选择当前月或更早的账期。";
     return;
@@ -258,10 +298,13 @@ async function acquire(source: Platform) {
     const run = await withCsrfRetry((token) => {
       check(signal);
       submitted = true;
-      return createSyncRun({ source, target_month: chosen, require_review: true }, token, signal);
+      return createSyncRun({
+        source, target_month: chosen, require_review: true, ...(source === "bank" ? { account_id: account } : {}),
+      }, token, signal);
     });
     check(signal);
-    if (!run?.id || run.source !== source || run.target_month !== chosen) throw new Error("未收到匹配的任务回执。");
+    if (!run?.id || run.source !== source || run.target_month !== chosen ||
+        (source === "bank" && run.account_id !== account)) throw new Error("未收到匹配的任务回执。");
     track(source, run);
   } catch (cause) {
     if (signal.aborted) return;
@@ -298,20 +341,33 @@ async function acquire(source: Platform) {
       远程网页不能操作你当前的电脑。任务只会发给此账号已绑定的在线助手，请在对应电脑完成登录。首次使用请在 Windows 本机运行 start_all.bat。
     </p>
     <div class="platform-grid">
-      <article v-for="source in platforms" :key="source" :aria-busy="preparing === source || active(tasks[source])">
-        <h2><PlatformLogo :source="source" :size="34" /> {{ source === "wechat" ? "电脑微信" : "支付宝" }}</h2>
+      <article v-for="source in shownPlatforms" :key="source" :aria-busy="preparing === source || active(tasks[source])">
+        <h2><PlatformLogo :source="source" :size="34" /> {{ labels[source] }}</h2>
         <p v-if="source === 'wechat'">请先登录电脑微信，在「微信支付」里打开「账单流水文件」卡片所在的会话，让账单范围和「查看详情」可见。跨月文件在本机筛选，只上传所选月份的交易。</p>
-        <p v-else>请在支付宝官方窗口扫码并完成下载验证。若仍显示「最近一周」，请选「自定义」，设置所选月份的起止日期后点「搜索」。</p>
+        <p v-else-if="source === 'alipay'">请在支付宝官方窗口扫码并完成下载验证。若仍显示「最近一周」，请选「自定义」，设置所选月份的起止日期后点「搜索」。</p>
+        <p v-else>请在平安官方窗口登录并完成身份验证。助手会进入交易明细，核对卡片和账期后查询、下载。账单进入归账待核对。</p>
+        <template v-if="source === 'bank'">
+          <label class="bank-account">平安借记卡
+            <select v-model="bankAccount" :disabled="occupied || busy || isDemo">
+              <option value="">选择平安借记卡</option>
+              <option v-for="account in bankAccounts" :key="account.id" :value="account.id">
+                {{ account.alias }} · 尾号 {{ account.card_last4 }}
+              </option>
+            </select>
+          </label>
+          <button v-if="bankAccountsUnavailable" type="button" class="text-btn" @click="refreshBankAccounts(session.signal)">重试读取账户</button>
+          <RouterLink v-else-if="!bankAccounts.length && !isDemo" to="/accounts">添加平安借记卡和尾号</RouterLink>
+        </template>
         <div class="controls">
           <label>账期
             <input type="month" v-model="months[source]" :max="month()"
-              :aria-label="source === 'wechat' ? '微信账期' : '支付宝账期'"
+              :aria-label="monthLabels[source]"
               :disabled="occupied || busy || isDemo" @change="delete tasks[source]; errors[source] = ''" />
           </label>
           <button type="button" class="primary-btn"
-            :disabled="isDemo || !auth.session || occupied || busy" @click="acquire(source)">
+            :disabled="isDemo || !auth.session || occupied || busy || (source === 'bank' && !bankAccount)" @click="acquire(source)">
             <LoaderCircle v-if="preparing === source || active(tasks[source])" :size="16" class="spinning" />
-            {{ preparing === source ? "准备中…" : active(tasks[source]) ? "获取中…" : source === "wechat" ? "自动获取微信账单" : "打开支付宝获取账单" }}
+            {{ preparing === source ? "准备中…" : active(tasks[source]) ? "获取中…" : actions[source] }}
           </button>
         </div>
         <div class="feedback" role="status" aria-live="polite">
@@ -349,6 +405,8 @@ h2 { margin: 0; font-size: 1.1rem; }
 .controls { margin-top: auto; align-items: flex-end; flex-wrap: wrap; }
 .controls label { flex: 1 1 145px; display: grid; gap: .25rem; color: #48617b; font-size: .82rem; }
 .controls input { min-width: 0; width: 100%; height: 42px; border: 1px solid #c9daec; border-radius: 10px; background: white; color: #17304a; padding-inline: .5rem; }
+.bank-account { display: grid; gap: .25rem; color: #48617b; font-size: .82rem; }
+.bank-account select { width: 100%; min-height: 42px; padding-inline: .5rem; color: #17304a; border: 1px solid #c9daec; border-radius: 10px; background: white; }
 .controls button { min-height: 42px; flex: 1 1 155px; }
 .feedback:empty { display: none; }
 .feedback p { color: #184e86; overflow-wrap: anywhere; }
