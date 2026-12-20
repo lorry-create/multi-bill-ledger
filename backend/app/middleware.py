@@ -81,6 +81,8 @@ class ContractVersionMiddleware:
                     headers["X-Contract-Version"] = self.version
                 if "x-instance-id" not in headers:
                     headers["X-Instance-Id"] = self.instance_id
+                if scope["path"].startswith("/api/assistant/"):
+                    headers["Cache-Control"] = "private, no-store"
                 if self.metrics is not None:
                     self.metrics.record(int(message.get("status", 200)))
             await send(message)

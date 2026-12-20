@@ -23,6 +23,7 @@ import logging
 import uuid
 from datetime import date, datetime
 from enum import Enum
+from unicodedata import normalize
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -194,6 +195,7 @@ def filtered_rows(
     account_id: str | None = None,
     flow_type: object = None,
     exclude_reconciled: bool = False,
+    keyword: str | None = None,
 ) -> list[tuple[models.Transaction, dict, datetime]]:
     """筛选 + 解密 + 倒序。**列表页与 CSV 导出共用这一份实现。**
 
@@ -203,6 +205,9 @@ def filtered_rows(
     """
     if date_from and date_to and date_from > date_to:
         raise _unprocessable("date_from", "DATE_RANGE_REVERSED", "date_from 不能晚于 date_to")
+    terms = normalize("NFKC", keyword).casefold().split() if keyword is not None else []
+    if keyword is not None and (len(keyword) > 120 or not terms):
+        raise _unprocessable("keyword", "KEYWORD_INVALID", "请输入 1 至 120 个字符的关键词。")
 
     decoded = _decoded_rows(
         db,
@@ -232,6 +237,11 @@ def filtered_rows(
             continue
         if upper and local_day > upper:
             continue
+        if terms:
+            fields = [normalize("NFKC", value).casefold() for field in ("merchant", "description", "source_transaction_id")
+                      if isinstance(value := payload.get(field), str)]
+            if not all(any(term in value for value in fields) for term in terms):
+                continue
         kept.append((record, payload, occurred))
 
     # 契约：occurred_at 倒序，再 id 倒序。id 兜底是为了同一秒的多笔记录顺序稳定
@@ -251,6 +261,7 @@ def list_transactions(
     account_id: str | None = None,
     flow_type: object = None,
     exclude_reconciled: bool = False,
+    keyword: str | None = None,
     page: int = 1,
     page_size: int = 50,
 ) -> TransactionPage:
@@ -266,6 +277,7 @@ def list_transactions(
         account_id=account_id,
         flow_type=flow_type,
         exclude_reconciled=exclude_reconciled,
+        keyword=keyword,
     )
 
     total = len(kept)

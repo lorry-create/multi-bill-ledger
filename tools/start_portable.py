@@ -40,6 +40,45 @@ def clean_env() -> dict[str, str]:
     }
 
 
+ASSISTANT_ENV_NAMES = frozenset({
+    "ASSISTANT_DEEPSEEK_ENABLED", "ASSISTANT_DEEPSEEK_API_KEY", "ASSISTANT_DEEPSEEK_MODEL",
+})
+
+
+def assistant_api_env(smoke: bool) -> dict[str, str]:
+    # Read only these literal dotenv settings; never evaluate/interpolate or forward other variables.
+    # Only Uvicorn receives the result. Smoke does not open the real configuration file.
+    if smoke:
+        return {}
+    values: dict[str, str] = {}
+    dotenv = ROOT / ".env"
+    try:
+        if dotenv.is_file() and not dotenv.is_symlink():
+            with dotenv.open(encoding="utf-8-sig") as stream:
+                for line in stream:
+                    name, sep, raw = line.partition("=")
+                    name = name.strip().removeprefix("export ").strip()
+                    if not sep or name not in ASSISTANT_ENV_NAMES:
+                        continue
+                    raw = raw.strip()
+                    if raw.startswith(("'", '"')):
+                        quote = raw[0]
+                        value, close, tail = raw[1:].partition(quote)
+                        if not close or (tail.strip() and not tail.lstrip().startswith("#")):
+                            raise ValueError("invalid quoted value")
+                    else:
+                        value = re.split(r"\s+#", raw, maxsplit=1)[0].rstrip()
+                        if value.startswith("#"):
+                            value = ""
+                    if "\x00" in value:
+                        raise ValueError("invalid value")
+                    values[name] = value
+    except (OSError, ValueError):
+        # Never print file content, malformed assignments, or their values.
+        raise RuntimeError("无法读取项目 .env 中的助手配置：请使用 UTF-8 并检查引号。") from None
+    return values | {name: os.environ[name] for name in ASSISTANT_ENV_NAMES if name in os.environ}
+
+
 def install(env: dict[str, str]) -> str:
     node, npm = shutil.which("node.exe"), shutil.which("npm.cmd")
     if not node or not npm:
@@ -96,6 +135,14 @@ def install(env: dict[str, str]) -> str:
 def source_files() -> list[Path]:
     # 即使禁用演示模式，vue-tsc 也需要检查 mock.ts 引用的合成契约样例。
     paths = [Path("contracts/examples.json"), Path("agent/requirements-direct.txt")]
+    # The assistant loads this public resource at import time. Keep the allowlist exact:
+    # runtime configuration and other JSON files must not be staged.
+    if (ROOT / "backend/app/assistant/knowledge.py").is_file():
+        catalog = Path("backend/app/assistant/kb/catalog.json")
+        src = ROOT / catalog
+        if not src.is_file() or src.resolve() != ROOT.resolve() / catalog:
+            raise RuntimeError(f"助手知识库文件缺失或不是项目内的普通文件：{catalog.as_posix()}。请恢复源码文件后重试。")
+        paths.append(catalog)
     paths.extend(Path("web") / name for name in ("index.html", "package.json", "vite.config.ts", "tsconfig.json"))
     for folder, extensions in (
         ("agent/bill_sync_agent", {".py"}),
@@ -234,9 +281,14 @@ def serve(site: Path, data: Path, port: int, env: dict[str, str], args, build_id
             cwd=backend, env=env, check=True,
         )
     subprocess.run([PYTHON, "-m", "app.migrate"], cwd=backend, env=env, check=True)
+    assistant_env = assistant_api_env(args.smoke)
+    if not args.smoke and assistant_env.get("ASSISTANT_DEEPSEEK_ENABLED", "").strip().lower() in {"1", "true"}:
+        print("[助手] 已加载 DeepSeek 配置（尚未验证服务连接）。" if
+              assistant_env.get("ASSISTANT_DEEPSEEK_API_KEY", "").strip() else
+              "[助手] DeepSeek 已开启，但没有配置 Key；将使用本地回答。")
     proc = subprocess.Popen(
         [PYTHON, "-m", "uvicorn", "app.main:app", "--host", HOST, "--port", str(port)],
-        cwd=backend, env=env,
+        cwd=backend, env=env | assistant_env,
     )
     try:
         wait_ready(proc, url, env["INSTANCE_ID"], args.smoke)

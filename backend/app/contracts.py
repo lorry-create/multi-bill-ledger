@@ -74,6 +74,36 @@ __all__ = [
     "RuleSuggestionApplyInput",
     "RuleSuggestionReceipt",
     "RuleSuggestionApplyResult",
+    "AssistantOpenInput",
+    "AssistantRulePreview",
+    "AssistantRulePending",
+    "AssistantSyncPreview",
+    "AssistantSyncPending",
+    "AssistantConversation",
+    "AssistantTextInput",
+    "AssistantPublicTopicInput",
+    "AssistantOptionInput",
+    "AssistantMessageInput",
+    "AssistantDecisionInput",
+    "AssistantProcessing",
+    "AssistantSyncParams",
+    "AssistantClientAction",
+    "AssistantChartPoint",
+    "AssistantPeriod",
+    "AssistantChart",
+    "AssistantOption",
+    "AssistantClarification",
+    "AssistantSource",
+    "AssistantDegradation",
+    "AssistantLedgerAnalysis",
+    "AssistantMessage",
+    "AssistantReply",
+    "AssistantHistoryEntry",
+    "AssistantHistoryPage",
+    "AssistantHistoryResume",
+    "AssistantHistoryThread",
+    "AssistantHistoryList",
+    "TransactionKeywordSearch",
 ]
 
 class Source(str, Enum):
@@ -642,6 +672,233 @@ class RuleSuggestionApplyResult(BaseModel):
     duplicate_request_count: int = Field(..., ge=0, description="本次请求内去重的提交项数。")
     items: list[RuleSuggestionReceipt] = Field(..., min_length=1, max_length=100, description="按提交顺序返回逐项回执。")
 
+class AssistantOpenInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+class AssistantRulePreview(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source: Source = Field(...)
+    merchant: str = Field(..., min_length=1, max_length=120)
+    category: ResolvedCategory = Field(...)
+    effect: str = Field(..., min_length=1, max_length=200)
+
+class AssistantRulePending(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action_id: str = Field(..., pattern="^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
+    kind: Literal["create_rule"] = Field(...)
+    expires_at: _datetime = Field(...)
+    preview: AssistantRulePreview = Field(...)
+
+class AssistantSyncPreview(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source: Source = Field(...)
+    account_display: Optional[str] = Field(...)
+    start_month: str = Field(..., pattern="^[0-9]{4}-(0[1-9]|1[0-2])$")
+    end_month: str = Field(..., pattern="^[0-9]{4}-(0[1-9]|1[0-2])$")
+    verification: str = Field(..., min_length=1, max_length=200)
+    review_required: Literal[True] = Field(...)
+
+class AssistantSyncPending(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action_id: str = Field(..., pattern="^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
+    kind: Literal["sync_statement"] = Field(...)
+    expires_at: _datetime = Field(...)
+    preview: AssistantSyncPreview = Field(...)
+
+class AssistantConversation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    conversation_id: str = Field(..., pattern="^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
+    revision: int = Field(..., ge=0)
+    expires_at: _datetime = Field(...)
+    pending_action: AssistantSyncPending | AssistantRulePending | None = Field(...)
+
+class AssistantTextInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["user_text"] = Field(...)
+    text: str = Field(..., min_length=1, max_length=500)
+    allow_cloud: Optional[bool] = Field(default=False, strict=True, description="本轮可用 DeepSeek 判断意图；通用问题可发送原文，私人账单仅发送抽象线索。")
+    allow_ledger_analysis: Optional[bool] = Field(default=False, strict=True, description="仅 allow_cloud=true；本轮可发送最少匿名查询结果摘要供 DeepSeek 解读，默认关闭。")
+
+class AssistantPublicTopicInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["public_topic"] = Field(...)
+    topic: Literal["budgeting", "spending_habits", "saving", "emergency_fund", "reconciliation", "import_workflow", "categorization"] = Field(..., description="明确选择的公共帮助主题。只发送服务端固定问题，不接受其他文字。")
+
+class AssistantOptionInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["select_option"] = Field(...)
+    question_id: str = Field(..., pattern="^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
+    option_id: str = Field(..., pattern="^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
+
+class AssistantMessageInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    request_id: str = Field(..., pattern="^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
+    expected_revision: int = Field(..., ge=0)
+    input: AssistantTextInput | AssistantOptionInput | AssistantPublicTopicInput = Field(...)
+
+class AssistantDecisionInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    request_id: str = Field(..., pattern="^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
+    expected_revision: int = Field(..., ge=0)
+    decision: Literal["confirm", "cancel"] = Field(...)
+
+class AssistantProcessing(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["processing"] = Field(...)
+    request_id: str = Field(..., pattern="^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
+    revision: int = Field(..., ge=0)
+
+class AssistantSyncParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source: Source = Field(...)
+    start_month: str = Field(..., pattern="^[0-9]{4}-(0[1-9]|1[0-2])$")
+    end_month: str = Field(..., pattern="^[0-9]{4}-(0[1-9]|1[0-2])$")
+    account_id: Optional[str] = Field(...)
+    require_review: Literal[True] = Field(...)
+
+class AssistantClientAction(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action_id: str = Field(..., pattern="^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
+    kind: Literal["start_sync"] = Field(...)
+    route: Literal["/auto-sync"] = Field(...)
+    expires_at: _datetime = Field(...)
+    request_id: str = Field(..., pattern="^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
+    params: AssistantSyncParams = Field(...)
+
+class AssistantChartPoint(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    key: str = Field(..., min_length=1, max_length=64)
+    label: str = Field(..., min_length=1, max_length=120)
+    value_fen: StrictInt = Field(..., ge=-9007199254740991, le=9007199254740991)
+
+class AssistantPeriod(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    start_month: str = Field(..., pattern="^[0-9]{4}-(0[1-9]|1[0-2])$")
+    end_month: str = Field(..., pattern="^[0-9]{4}-(0[1-9]|1[0-2])$")
+
+class AssistantChart(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version: Literal[1] = Field(...)
+    kind: Literal["bar", "donut", "line"] = Field(...)
+    title: str = Field(..., min_length=1, max_length=120)
+    unit: Literal["fen"] = Field(...)
+    metric: Literal["net_expense", "gross_expense", "income", "refund", "balance", "expense_amount"] = Field(...)
+    period: AssistantPeriod = Field(...)
+    points: list[AssistantChartPoint] = Field(..., max_length=31)
+
+class AssistantOption(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(..., pattern="^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
+    label: str = Field(..., min_length=1, max_length=200)
+
+class AssistantClarification(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    question_id: str = Field(..., pattern="^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
+    options: list[AssistantOption] = Field(..., max_length=12)
+
+class AssistantSource(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(..., min_length=1, max_length=60)
+    label: str = Field(..., min_length=1, max_length=120)
+
+class AssistantDegradation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    code: str = Field(..., min_length=1, max_length=80)
+    message: str = Field(..., min_length=1, max_length=200)
+
+class AssistantLedgerAnalysis(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["answered", "unavailable"] = Field(...)
+    text: Optional[str] = Field(..., min_length=1, max_length=360)
+    code: Optional[Literal["MODEL_TIMEOUT", "MODEL_RATE_LIMITED", "MODEL_UNAVAILABLE", "MODEL_INVALID_RESPONSE", "MODEL_AUTH_FAILED", "MODEL_NOT_CONFIGURED", "MODEL_DISABLED"]] = Field(default=None)
+
+class AssistantMessage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(..., pattern="^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
+    kind: Literal["answer", "clarification", "confirmation", "notice"] = Field(...)
+    text: str = Field(..., min_length=1, max_length=3600)
+    chart: Optional[AssistantChart] = Field(...)
+    pending_action: AssistantSyncPending | AssistantRulePending | None = Field(...)
+    client_action: Optional[AssistantClientAction] = Field(...)
+    clarification: Optional[AssistantClarification] = Field(...)
+    sources: list[AssistantSource] = Field(..., max_length=3)
+    ledger_analysis: Optional[AssistantLedgerAnalysis] = Field(default=None)
+
+class AssistantReply(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    conversation_id: str = Field(..., pattern="^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
+    request_id: str = Field(..., pattern="^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
+    revision: int = Field(..., ge=0)
+    mode: Literal["local", "hybrid_public", "cloud_public"] = Field(...)
+    degradation: Optional[AssistantDegradation] = Field(...)
+    message: AssistantMessage = Field(...)
+
+class AssistantHistoryEntry(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(..., min_length=1, max_length=80)
+    role: Literal["user", "assistant"] = Field(...)
+    text: str = Field(..., min_length=1, max_length=3600)
+    chart: Optional[AssistantChart] = Field(...)
+    mode: Literal["local", "hybrid_public", "cloud_public"] = Field(...)
+    degradation: Optional[AssistantDegradation] = Field(...)
+    sources: list[AssistantSource] = Field(..., max_length=3)
+    created_at: _datetime = Field(...)
+    ledger_analysis: Optional[AssistantLedgerAnalysis] = Field(default=None)
+
+class AssistantHistoryPage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    conversation: Optional[AssistantConversation] = Field(...)
+    entries: list[AssistantHistoryEntry] = Field(..., max_length=120)
+    next_before: Optional[int] = Field(...)
+
+class AssistantHistoryResume(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    conversation: Optional[AssistantConversation] = Field(...)
+
+class AssistantHistoryThread(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    conversation_id: str = Field(..., pattern="^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
+    created_at: _datetime = Field(...)
+    updated_at: _datetime = Field(...)
+    closed_at: Optional[_datetime] = Field(...)
+
+class AssistantHistoryList(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    threads: list[AssistantHistoryThread] = Field(..., max_length=50)
+
+class TransactionKeywordSearch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    keyword: str = Field(..., min_length=1, max_length=120, description="商户、交易摘要或原平台订单号片段。只接受非空白文本。")
+
 # 兜底：确保跨模型引用在运行时完成解析
 _MODELS = (
     FieldError,
@@ -696,6 +953,36 @@ _MODELS = (
     RuleSuggestionApplyInput,
     RuleSuggestionReceipt,
     RuleSuggestionApplyResult,
+    AssistantOpenInput,
+    AssistantRulePreview,
+    AssistantRulePending,
+    AssistantSyncPreview,
+    AssistantSyncPending,
+    AssistantConversation,
+    AssistantTextInput,
+    AssistantPublicTopicInput,
+    AssistantOptionInput,
+    AssistantMessageInput,
+    AssistantDecisionInput,
+    AssistantProcessing,
+    AssistantSyncParams,
+    AssistantClientAction,
+    AssistantChartPoint,
+    AssistantPeriod,
+    AssistantChart,
+    AssistantOption,
+    AssistantClarification,
+    AssistantSource,
+    AssistantDegradation,
+    AssistantLedgerAnalysis,
+    AssistantMessage,
+    AssistantReply,
+    AssistantHistoryEntry,
+    AssistantHistoryPage,
+    AssistantHistoryResume,
+    AssistantHistoryThread,
+    AssistantHistoryList,
+    TransactionKeywordSearch,
 )
 for _model in _MODELS:
     _model.model_rebuild()

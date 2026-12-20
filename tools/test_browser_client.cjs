@@ -16,6 +16,28 @@ test('query values are encoded and cookies requested',async()=>{
   const result=await sdk.listTransactions({query:{date_from:'2026-11-01',page:2,page_size:50}});
   assert.equal(result.page,2);
 });
+test('search and matching CSV keep private keywords in the body and send CSRF', async () => {
+  const controller = new AbortController();
+  const keyword = '合成商户#订单';
+  const args = { query: { source: 'alipay' }, body: { keyword } };
+  const paths = [];
+  globalThis.fetch = async (url, init) => {
+    paths.push(url);
+    assert.equal(url.includes(encodeURIComponent(keyword)), false);
+    assert.equal(init.method, 'POST');
+    assert.equal(init.credentials, 'include');
+    assert.equal(init.headers['X-CSRF-Token'], 'synthetic-csrf');
+    assert.deepEqual(JSON.parse(init.body), { keyword });
+    if (url.startsWith('/api/transactions/search')) {
+      assert.equal(init.signal, controller.signal);
+      return json({ items: [], total: 0, page: 1, page_size: 50 });
+    }
+    return new Response('synthetic,csv', { headers: { 'Content-Type': 'text/csv' } });
+  };
+  assert.equal((await sdk.searchTransactions(args, 'synthetic-csrf', controller.signal)).total, 0);
+  assert.equal(await (await sdk.exportSearchedTransactions(args, 'synthetic-csrf')).text(), 'synthetic,csv');
+  assert.deepEqual(paths, ['/api/transactions/search?source=alipay', '/api/exports/transactions.csv?source=alipay']);
+});
 test('mutating call requires CSRF before a network request',async()=>{
   globalThis.fetch=async()=>{throw new Error('must not call fetch');};
   await assert.rejects(()=>sdk.logout({}),/CSRF token required/);

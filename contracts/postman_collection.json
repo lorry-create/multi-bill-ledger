@@ -531,6 +531,31 @@
       ]
     },
     {
+      "name": "DELETE /api/classification-rules/{id} [deleteRule]",
+      "request": {
+        "method": "DELETE",
+        "header": [
+          {
+            "key": "X-CSRF-Token",
+            "value": "{{csrfToken}}"
+          }
+        ],
+        "url": "{{baseUrl}}/api/classification-rules/{{ruleId}}?expected_version=1",
+        "description": "按当前规则版本删除本人分类规则。\n请求中的版本、row_id和字段必须按实际返回核对。"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"成功HTTP状态\", () => pm.response.to.have.status(204));"
+            ]
+          }
+        }
+      ]
+    },
+    {
       "name": "GET /api/reports/monthly [getMonthlyReport]",
       "request": {
         "method": "GET",
@@ -595,6 +620,44 @@
         "header": [],
         "url": "{{baseUrl}}/api/exports/transactions.csv?date_from=2026-11-01&date_to=2026-11-30&source=wechat",
         "description": "导出所有筛选结果，不限当前分页，不接受page/page_size。UTF-8 CSV，文本单元格防公式注入，金额字段明确amount_fen。\n请求中的版本、row_id和字段必须按实际返回核对。"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"成功HTTP状态\", () => pm.response.to.have.status(200));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "POST /api/exports/transactions.csv [exportSearchedTransactions]",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "X-CSRF-Token",
+            "value": "{{csrfToken}}"
+          }
+        ],
+        "url": "{{baseUrl}}/api/exports/transactions.csv?date_from=2026-11-01&date_to=2026-11-30&source=wechat",
+        "description": "导出关键词搜索结果 CSV\n请求中的版本、row_id和字段必须按实际返回核对。",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"keyword\": \"合成\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
       },
       "event": [
         {
@@ -685,6 +748,359 @@
         "body": {
           "mode": "raw",
           "raw": "{\n  \"items\": [\n    {\n      \"candidate_token\": \"v1.synthetic-rule-suggestion\",\n      \"category\": \"dining\"\n    }\n  ]\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"成功HTTP状态\", () => pm.response.to.have.status(200));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "POST /api/assistant/conversations [openAssistantConversation]",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "X-CSRF-Token",
+            "value": "{{csrfToken}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{baseUrl}}/api/assistant/conversations",
+        "description": "创建助手会话\n请求中的版本、row_id和字段必须按实际返回核对。",
+        "body": {
+          "mode": "raw",
+          "raw": "{}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"成功HTTP状态\", () => pm.response.to.have.status(201));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "GET /api/assistant/conversations/{conversation_id} [getAssistantConversation]",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/api/assistant/conversations/{conversation_id}",
+        "description": "查询助手会话\n请求中的版本、row_id和字段必须按实际返回核对。"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"成功HTTP状态\", () => pm.response.to.have.status(200));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "DELETE /api/assistant/conversations/{conversation_id} [closeAssistantConversation]",
+      "request": {
+        "method": "DELETE",
+        "header": [
+          {
+            "key": "X-CSRF-Token",
+            "value": "{{csrfToken}}"
+          }
+        ],
+        "url": "{{baseUrl}}/api/assistant/conversations/{conversation_id}",
+        "description": "清除助手会话\n请求中的版本、row_id和字段必须按实际返回核对。"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"成功HTTP状态\", () => pm.response.to.have.status(204));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "POST /api/assistant/conversations/{conversation_id}/messages [sendAssistantMessage]",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "X-CSRF-Token",
+            "value": "{{csrfToken}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{baseUrl}}/api/assistant/conversations/{conversation_id}/messages",
+        "description": "发送助手消息\n请求中的版本、row_id和字段必须按实际返回核对。",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"request_id\": \"27306f22-9076-4bae-9bc8-d03c7bc8f6d2\",\n  \"expected_revision\": 0,\n  \"input\": {\n    \"kind\": \"user_text\",\n    \"text\": \"日常消费怎么控制？\",\n    \"allow_cloud\": true\n  }\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"成功HTTP状态\", () => pm.response.to.have.status(200));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "POST /api/assistant/conversations/{conversation_id}/actions/{action_id}/decision [decideAssistantAction]",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "X-CSRF-Token",
+            "value": "{{csrfToken}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{baseUrl}}/api/assistant/conversations/{conversation_id}/actions/{action_id}/decision",
+        "description": "审阅助手动作\n请求中的版本、row_id和字段必须按实际返回核对。",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"request_id\": \"660bd068-67d7-41ad-9506-bae275ac4794\",\n  \"expected_revision\": 2,\n  \"decision\": \"confirm\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"成功HTTP状态\", () => pm.response.to.have.status(200));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "GET /api/assistant/conversations/{conversation_id}/requests/{request_id} [getAssistantReceipt]",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/api/assistant/conversations/{conversation_id}/requests/{request_id}",
+        "description": "查询助手回执\n请求中的版本、row_id和字段必须按实际返回核对。"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"成功HTTP状态\", () => pm.response.to.have.status(200));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "GET /api/assistant/conversations/active/history [getAssistantActiveHistory]",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/api/assistant/conversations/active/history",
+        "description": "读取当前助手历史\n请求中的版本、row_id和字段必须按实际返回核对。"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"成功HTTP状态\", () => pm.response.to.have.status(200));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "POST /api/assistant/conversations/active/resume [resumeAssistantConversation]",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "X-CSRF-Token",
+            "value": "{{csrfToken}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{baseUrl}}/api/assistant/conversations/active/resume",
+        "description": "恢复当前助手会话\n请求中的版本、row_id和字段必须按实际返回核对。",
+        "body": {
+          "mode": "raw",
+          "raw": "{}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"成功HTTP状态\", () => pm.response.to.have.status(200));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "GET /api/assistant/conversations/history [listAssistantHistory]",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/api/assistant/conversations/history",
+        "description": "列出本人助手会话\n请求中的版本、row_id和字段必须按实际返回核对。"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"成功HTTP状态\", () => pm.response.to.have.status(200));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "GET /api/assistant/conversations/{conversation_id}/history [getAssistantHistory]",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/api/assistant/conversations/{conversation_id}/history",
+        "description": "读取指定历史会话\n请求中的版本、row_id和字段必须按实际返回核对。"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"成功HTTP状态\", () => pm.response.to.have.status(200));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "POST /api/assistant/conversations/{conversation_id}/context/clear [clearAssistantCloudContext]",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "X-CSRF-Token",
+            "value": "{{csrfToken}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{baseUrl}}/api/assistant/conversations/{conversation_id}/context/clear",
+        "description": "撤回历史模型上下文\n请求中的版本、row_id和字段必须按实际返回核对。",
+        "body": {
+          "mode": "raw",
+          "raw": "{}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"成功HTTP状态\", () => pm.response.to.have.status(204));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "POST /api/transactions/search [searchTransactions]",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "X-CSRF-Token",
+            "value": "{{csrfToken}}"
+          }
+        ],
+        "url": "{{baseUrl}}/api/transactions/search?date_from=2026-11-01&date_to=2026-11-30&source=wechat&page=1&page_size=50",
+        "description": "按关键词搜索已确认账单\n请求中的版本、row_id和字段必须按实际返回核对。",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"keyword\": \"合成\"\n}",
           "options": {
             "raw": {
               "language": "json"

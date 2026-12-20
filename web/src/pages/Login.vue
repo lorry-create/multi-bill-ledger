@@ -74,7 +74,7 @@ async function submit() {
     await signIn(username.value, password.value);
     const next = route.query.next;
     const target = typeof next === "string" ? router.resolve(next) : null;
-    if (target?.path === "/sync") router.replace("/sync");
+    if (target?.path === "/sync" || target?.path === "/auto-sync") router.replace("/sync");
     else if (target?.path === "/transactions") router.replace(target.fullPath);
     else router.push("/report");
   } catch (e) {

@@ -32,12 +32,26 @@
 | API14 | `GET /api/classification-rules` | `listRules` | 个人规则页：读取本人规则 | T05/T07 |
 | API15 | `POST /api/classification-rules` | `createRule` | 个人规则页：新增或更新规则 | T05/T07 |
 | API16 | `PATCH /api/classification-rules/{id}` | `patchRule` | 个人规则页：修改类别或停用 | T05/T07 |
-| API17 | `GET /api/reports/monthly` | `getMonthlyReport` | 月报页：选月份、修改后刷新 | T08/T09 |
-| API18 | `PUT /api/budgets` | `putBudget` | 预算弹窗：保存分类月预算 | T08/T09 |
-| API19 | `GET /api/exports/transactions.csv` | `exportTransactions` | 账单页：导出当前筛选结果 | T08/T09 |
-| API20 | `GET /api/exports/monthly.pdf` | `exportMonthlyPdf` | 月报页：导出当前月报 | T08/T09 |
-| API21 | `POST /api/classification-rules/suggestions/scan` | `scanRuleSuggestions` | 个人规则页：生成分类规则建议 | T05 |
-| API22 | `POST /api/classification-rules/suggestions/apply` | `applyRuleSuggestions` | 个人规则页：批量采纳分类规则建议 | T05 |
+| API17 | `DELETE /api/classification-rules/{id}` | `deleteRule` | 个人规则页：删除单条规则 | T05/T07 |
+| API18 | `GET /api/reports/monthly` | `getMonthlyReport` | 月报页：选月份、修改后刷新 | T08/T09 |
+| API19 | `PUT /api/budgets` | `putBudget` | 预算弹窗：保存分类月预算 | T08/T09 |
+| API20 | `GET /api/exports/transactions.csv` | `exportTransactions` | 账单页：导出当前筛选结果 | T08/T09 |
+| API21 | `POST /api/exports/transactions.csv` | `exportSearchedTransactions` | 账单页：导出关键词搜索结果 CSV | T08/T09 |
+| API22 | `GET /api/exports/monthly.pdf` | `exportMonthlyPdf` | 月报页：导出当前月报 | T08/T09 |
+| API23 | `POST /api/classification-rules/suggestions/scan` | `scanRuleSuggestions` | 个人规则页：生成分类规则建议 | T05 |
+| API24 | `POST /api/classification-rules/suggestions/apply` | `applyRuleSuggestions` | 个人规则页：批量采纳分类规则建议 | T05 |
+| API25 | `POST /api/assistant/conversations` | `openAssistantConversation` | 助手抽屉：创建助手会话 | AI-01 |
+| API26 | `GET /api/assistant/conversations/{conversation_id}` | `getAssistantConversation` | 助手抽屉：查询助手会话 | AI-01 |
+| API27 | `DELETE /api/assistant/conversations/{conversation_id}` | `closeAssistantConversation` | 助手抽屉：清除助手会话 | AI-01 |
+| API28 | `POST /api/assistant/conversations/{conversation_id}/messages` | `sendAssistantMessage` | 助手抽屉：发送助手消息 | AI-01 |
+| API29 | `POST /api/assistant/conversations/{conversation_id}/actions/{action_id}/decision` | `decideAssistantAction` | 助手抽屉：审阅助手动作 | AI-01 |
+| API30 | `GET /api/assistant/conversations/{conversation_id}/requests/{request_id}` | `getAssistantReceipt` | 助手抽屉：查询助手回执 | AI-01 |
+| API31 | `GET /api/assistant/conversations/active/history` | `getAssistantActiveHistory` | 助手抽屉：读取当前助手历史 | AI-01 |
+| API32 | `POST /api/assistant/conversations/active/resume` | `resumeAssistantConversation` | 助手抽屉：恢复当前助手会话 | AI-01 |
+| API33 | `GET /api/assistant/conversations/history` | `listAssistantHistory` | 助手抽屉：列出本人助手会话 | AI-01 |
+| API34 | `GET /api/assistant/conversations/{conversation_id}/history` | `getAssistantHistory` | 助手抽屉：读取指定历史会话 | AI-01 |
+| API35 | `POST /api/assistant/conversations/{conversation_id}/context/clear` | `clearAssistantCloudContext` | 助手抽屉：撤回历史模型上下文 | AI-01 |
+| API36 | `POST /api/transactions/search` | `searchTransactions` | 账单页：按关键词搜索已确认账单 | T02/T03 |
 
 ## API01 必要依赖健康检查
 
@@ -1368,7 +1382,55 @@ Content-Type: application/json
 | 409 | VERSION_CONFLICT | 按error.code区分版本、幂等或状态冲突；重新读取后由用户确认。 |
 | 422 | VALIDATION_ERROR | 映射details.fields至对应字段，修正后提交。 |
 
-## API17 按上海时区汇总月份并返回预算情况
+## API17 删除本人分类规则
+
+`DELETE /api/classification-rules/{id}`
+
+按当前规则版本删除本人分类规则。
+
+前端导出函数：`deleteRule`。后端负责人H；智能处理由D模块提供，前端负责人F。对应任务：T05/T07。
+
+认证：本人会话Cookie。写请求必须CSRF。
+
+### 路径和查询参数
+
+| 参数 | 位置 | 类型 | 必填 | 含义 |
+| --- | --- | --- | --- | --- |
+| `id` | path | `string` | 是 | 从列表或创建结果取得的资源ID。 |
+| `expected_version` | query | `integer` | 是 | 确认删除时看到的规则版本。 |
+
+请求体：无。
+
+### 请求示例
+
+```http
+DELETE /api/classification-rules/rule_demo_01?expected_version=1 HTTP/1.1
+Host: 127.0.0.1:8000
+Cookie: bill_session=<浏览器自动携带的会话>
+X-CSRF-Token: synthetic-csrf-token
+```
+
+### 成功响应
+
+HTTP状态：`204`。
+
+```http
+X-Contract-Version: 0.2.0
+```
+
+响应无正文；SDK返回undefined。
+
+### 失败和前端处理
+
+| HTTP | 错误代码或含义 | 前端动作 |
+| --- | --- | --- |
+| 401 | AUTH_REQUIRED | 回登录或展示登录失败，不循环重试。 |
+| 403 | CSRF_INVALID | 刷新会话/CSRF或提示拒绝，不自动重放修改。 |
+| 404 | RESOURCE_NOT_FOUND | 提示资源不可用，不泄露别的用户资源。 |
+| 409 | VERSION_CONFLICT | 按error.code区分版本、幂等或状态冲突；重新读取后由用户确认。 |
+| 422 | VALIDATION_ERROR | 映射details.fields至对应字段，修正后提交。 |
+
+## API18 按上海时区汇总月份并返回预算情况
 
 `GET /api/reports/monthly`
 
@@ -1682,7 +1744,7 @@ Content-Type: application/json
 }
 ```
 
-## API18 按本人月份类别设置或更新预算
+## API19 按本人月份类别设置或更新预算
 
 `PUT /api/budgets`
 
@@ -1750,7 +1812,7 @@ Content-Type: application/json
 | 403 | CSRF_INVALID | 刷新会话/CSRF或提示拒绝，不自动重放修改。 |
 | 422 | VALIDATION_ERROR | 映射details.fields至对应字段，修正后提交。 |
 
-## API19 导出与筛选范围一致的本人账单CSV
+## API20 导出与筛选范围一致的本人账单CSV
 
 `GET /api/exports/transactions.csv`
 
@@ -1809,7 +1871,83 @@ wechat,2300,expense,dining
 | 422 | VALIDATION_ERROR | 映射details.fields至对应字段，修正后提交。 |
 | 503 | SERVICE_UNAVAILABLE | 保留用户输入并提示稍后手动重试。 |
 
-## API20 导出与月报同口径的中文PDF
+## API21 导出关键词搜索结果 CSV
+
+`POST /api/exports/transactions.csv`
+
+导出关键词搜索结果 CSV
+
+前端导出函数：`exportSearchedTransactions`。后端负责人H；智能处理由D模块提供，前端负责人F。对应任务：T08/T09。
+
+认证：本人会话Cookie。写请求必须CSRF。
+
+### 路径和查询参数
+
+| 参数 | 位置 | 类型 | 必填 | 含义 |
+| --- | --- | --- | --- | --- |
+| `date_from` | query | `string` | 否 | 包含该上海自然日，需与date_to保持先后顺序。 |
+| `date_to` | query | `string` | 否 | 包含该上海自然日，服务端按下一日零点开区间计算。 |
+| `category` | query | `Category` | 否 | 可选类别代码。 |
+| `source` | query | `Source` | 否 | 可选平台代码。 |
+| `account_id` | query | `string` | 否 | 可选：按个人银行账户 ID 筛选。 |
+| `flow_type` | query | `FlowType` | 否 | 可选资金事件性质。 |
+| `exclude_reconciled` | query | `boolean` | 否 | 可选：是否按统计口径剔除已确认对账中的重复扣款或内部转账记录 |
+
+### 请求体
+
+媒体类型：`application/json`。
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `keyword` | `string` | 是 | minLength=1; maxLength=120。商户、交易摘要或原平台订单号片段。只接受非空白文本。 |
+
+### 请求示例
+
+```http
+POST /api/exports/transactions.csv?date_from=2026-11-01&date_to=2026-11-30&source=wechat HTTP/1.1
+Host: 127.0.0.1:8000
+Cookie: bill_session=<浏览器自动携带的会话>
+Content-Type: application/json
+X-CSRF-Token: synthetic-csrf-token
+```
+
+JSON请求正文：
+
+```json
+{
+  "keyword": "合成"
+}
+```
+
+### 成功响应
+
+HTTP状态：`200`。
+
+```http
+X-Contract-Version: 0.2.0
+Content-Type: text/csv
+Content-Disposition: attachment; filename="ledger.csv"
+```
+
+```text
+source,amount_fen,flow_type,category
+wechat,2300,expense,dining
+
+```
+以上仅说明文件载荷，不能据此声称文件已生成。
+
+响应模型：`string`。逐字段见文末共享模型。
+
+### 失败和前端处理
+
+| HTTP | 错误代码或含义 | 前端动作 |
+| --- | --- | --- |
+| 401 | AUTH_REQUIRED | 回登录或展示登录失败，不循环重试。 |
+| 422 | VALIDATION_ERROR | 映射details.fields至对应字段，修正后提交。 |
+| 503 | SERVICE_UNAVAILABLE | 保留用户输入并提示稍后手动重试。 |
+| 403 | CSRF_INVALID | 刷新会话/CSRF或提示拒绝，不自动重放修改。 |
+
+## API22 导出与月报同口径的中文PDF
 
 `GET /api/exports/monthly.pdf`
 
@@ -1884,7 +2022,7 @@ Content-Disposition: attachment; filename="ledger-2026-11.pdf"
 }
 ```
 
-## API21 生成分类规则建议
+## API23 生成分类规则建议
 
 `POST /api/classification-rules/suggestions/scan`
 
@@ -1977,7 +2115,7 @@ Cache-Control: no-store
 | 422 | VALIDATION_ERROR | 映射details.fields至对应字段，修正后提交。 |
 | 503 | RULE_SUGGESTIONS_RULES_UNAVAILABLE | 保留用户输入并提示稍后手动重试。 |
 
-## API22 批量采纳分类规则建议
+## API24 批量采纳分类规则建议
 
 `POST /api/classification-rules/suggestions/apply`
 
@@ -2067,6 +2205,870 @@ Cache-Control: no-store
   }
 }
 ```
+
+## API25 创建助手会话
+
+`POST /api/assistant/conversations`
+
+创建助手会话
+
+前端导出函数：`openAssistantConversation`。后端负责人H；智能处理由D模块提供，前端负责人F。对应任务：AI-01。
+
+认证：本人会话Cookie。写请求必须CSRF。
+
+### 请求体
+
+媒体类型：`application/json`。
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+
+### 请求示例
+
+```http
+POST /api/assistant/conversations HTTP/1.1
+Host: 127.0.0.1:8000
+Cookie: bill_session=<浏览器自动携带的会话>
+X-CSRF-Token: csrf_synthetic
+Content-Type: application/json
+```
+
+JSON请求正文：
+
+```json
+{}
+```
+
+### 成功响应
+
+HTTP状态：`201`。
+
+```http
+X-Contract-Version: 0.2.0
+Cache-Control: private, no-store
+Content-Type: application/json
+```
+
+```json
+{
+  "conversation_id": "3ca0ca27-1d04-420d-9ae6-81a4dd1e904a",
+  "revision": 0,
+  "expires_at": "2026-12-19T16:30:00+08:00",
+  "pending_action": null
+}
+```
+
+响应模型：`AssistantConversation`。逐字段见文末共享模型。
+
+### 失败和前端处理
+
+| HTTP | 错误代码或含义 | 前端动作 |
+| --- | --- | --- |
+| 401 | AUTH_REQUIRED | 回登录或展示登录失败，不循环重试。 |
+| 403 | CSRF_INVALID | 刷新会话/CSRF或提示拒绝，不自动重放修改。 |
+| 404 | RESOURCE_NOT_FOUND | 提示资源不可用，不泄露别的用户资源。 |
+| 409 | ASSISTANT_REVISION_CONFLICT, ASSISTANT_ACTION_PENDING, ASSISTANT_RULE_CHANGED | 按error.code区分版本、幂等或状态冲突；重新读取后由用户确认。 |
+| 410 | ASSISTANT_EXPIRED | 展示错误。 |
+| 422 | VALIDATION_ERROR | 映射details.fields至对应字段，修正后提交。 |
+| 429 | ASSISTANT_RATE_LIMITED | 按Retry-After或details重试等待，限制次数。 |
+| 503 | SERVICE_UNAVAILABLE, MONTHLY_REPORT_INCOMPLETE | 保留用户输入并提示稍后手动重试。 |
+
+## API26 查询助手会话
+
+`GET /api/assistant/conversations/{conversation_id}`
+
+查询助手会话
+
+前端导出函数：`getAssistantConversation`。后端负责人H；智能处理由D模块提供，前端负责人F。对应任务：AI-01。
+
+认证：本人会话Cookie。
+
+### 路径和查询参数
+
+| 参数 | 位置 | 类型 | 必填 | 含义 |
+| --- | --- | --- | --- | --- |
+| `conversation_id` | path | `string` | 是 |  |
+
+请求体：无。
+
+### 请求示例
+
+```http
+GET /api/assistant/conversations/3ca0ca27-1d04-420d-9ae6-81a4dd1e904a HTTP/1.1
+Host: 127.0.0.1:8000
+Cookie: bill_session=<浏览器自动携带的会话>
+```
+
+### 成功响应
+
+HTTP状态：`200`。
+
+```http
+X-Contract-Version: 0.2.0
+Cache-Control: private, no-store
+Content-Type: application/json
+```
+
+```json
+{
+  "conversation_id": "3ca0ca27-1d04-420d-9ae6-81a4dd1e904a",
+  "revision": 0,
+  "expires_at": "2026-12-19T16:30:00+08:00",
+  "pending_action": null
+}
+```
+
+响应模型：`AssistantConversation`。逐字段见文末共享模型。
+
+### 失败和前端处理
+
+| HTTP | 错误代码或含义 | 前端动作 |
+| --- | --- | --- |
+| 401 | AUTH_REQUIRED | 回登录或展示登录失败，不循环重试。 |
+| 404 | RESOURCE_NOT_FOUND | 提示资源不可用，不泄露别的用户资源。 |
+| 410 | ASSISTANT_EXPIRED | 展示错误。 |
+| 422 | VALIDATION_ERROR | 映射details.fields至对应字段，修正后提交。 |
+| 503 | SERVICE_UNAVAILABLE, MONTHLY_REPORT_INCOMPLETE | 保留用户输入并提示稍后手动重试。 |
+
+## API27 清除助手会话
+
+`DELETE /api/assistant/conversations/{conversation_id}`
+
+清除助手会话
+
+前端导出函数：`closeAssistantConversation`。后端负责人H；智能处理由D模块提供，前端负责人F。对应任务：AI-01。
+
+认证：本人会话Cookie。写请求必须CSRF。
+
+### 路径和查询参数
+
+| 参数 | 位置 | 类型 | 必填 | 含义 |
+| --- | --- | --- | --- | --- |
+| `conversation_id` | path | `string` | 是 |  |
+
+请求体：无。
+
+### 请求示例
+
+```http
+DELETE /api/assistant/conversations/3ca0ca27-1d04-420d-9ae6-81a4dd1e904a HTTP/1.1
+Host: 127.0.0.1:8000
+Cookie: bill_session=<浏览器自动携带的会话>
+X-CSRF-Token: csrf_synthetic
+```
+
+### 成功响应
+
+HTTP状态：`204`。
+
+```http
+X-Contract-Version: 0.2.0
+Cache-Control: private, no-store
+```
+
+响应无正文；SDK返回undefined。
+
+### 失败和前端处理
+
+| HTTP | 错误代码或含义 | 前端动作 |
+| --- | --- | --- |
+| 401 | AUTH_REQUIRED | 回登录或展示登录失败，不循环重试。 |
+| 403 | CSRF_INVALID | 刷新会话/CSRF或提示拒绝，不自动重放修改。 |
+| 404 | RESOURCE_NOT_FOUND | 提示资源不可用，不泄露别的用户资源。 |
+| 409 | ASSISTANT_REVISION_CONFLICT, ASSISTANT_ACTION_PENDING, ASSISTANT_RULE_CHANGED | 按error.code区分版本、幂等或状态冲突；重新读取后由用户确认。 |
+| 410 | ASSISTANT_EXPIRED | 展示错误。 |
+| 422 | VALIDATION_ERROR | 映射details.fields至对应字段，修正后提交。 |
+| 429 | ASSISTANT_RATE_LIMITED | 按Retry-After或details重试等待，限制次数。 |
+| 503 | SERVICE_UNAVAILABLE, MONTHLY_REPORT_INCOMPLETE | 保留用户输入并提示稍后手动重试。 |
+
+## API28 发送助手消息
+
+`POST /api/assistant/conversations/{conversation_id}/messages`
+
+发送助手消息
+
+前端导出函数：`sendAssistantMessage`。后端负责人H；智能处理由D模块提供，前端负责人F。对应任务：AI-01。
+
+认证：本人会话Cookie。写请求必须CSRF。
+
+### 路径和查询参数
+
+| 参数 | 位置 | 类型 | 必填 | 含义 |
+| --- | --- | --- | --- | --- |
+| `conversation_id` | path | `string` | 是 |  |
+
+### 请求体
+
+媒体类型：`application/json`。
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `request_id` | `string` | 是 | pattern=^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$; format=uuid。见共享模型定义。 |
+| `expected_revision` | `integer` | 是 | minimum=0。见共享模型定义。 |
+| `input` | `AssistantTextInput / AssistantOptionInput / AssistantPublicTopicInput` | 是 | 见共享模型定义。 |
+
+### 请求示例
+
+```http
+POST /api/assistant/conversations/3ca0ca27-1d04-420d-9ae6-81a4dd1e904a/messages HTTP/1.1
+Host: 127.0.0.1:8000
+Cookie: bill_session=<浏览器自动携带的会话>
+X-CSRF-Token: csrf_synthetic
+Content-Type: application/json
+```
+
+JSON请求正文：
+
+```json
+{
+  "request_id": "27306f22-9076-4bae-9bc8-d03c7bc8f6d2",
+  "expected_revision": 0,
+  "input": {
+    "kind": "user_text",
+    "text": "日常消费怎么控制？",
+    "allow_cloud": true
+  }
+}
+```
+
+### 成功响应
+
+HTTP状态：`200`。
+
+```http
+X-Contract-Version: 0.2.0
+Cache-Control: private, no-store
+Content-Type: application/json
+```
+
+```json
+{
+  "conversation_id": "3ca0ca27-1d04-420d-9ae6-81a4dd1e904a",
+  "request_id": "27306f22-9076-4bae-9bc8-d03c7bc8f6d2",
+  "revision": 1,
+  "mode": "cloud_public",
+  "degradation": null,
+  "message": {
+    "id": "a4f91bd4-ed5d-4fd5-abdf-831df7842749",
+    "kind": "answer",
+    "text": "给弹性消费设周限额，非急需物品隔一天再决定。",
+    "chart": null,
+    "pending_action": null,
+    "client_action": null,
+    "clarification": null,
+    "sources": []
+  }
+}
+```
+
+响应模型：`AssistantReply`。逐字段见文末共享模型。
+
+### 失败和前端处理
+
+| HTTP | 错误代码或含义 | 前端动作 |
+| --- | --- | --- |
+| 401 | AUTH_REQUIRED | 回登录或展示登录失败，不循环重试。 |
+| 403 | CSRF_INVALID | 刷新会话/CSRF或提示拒绝，不自动重放修改。 |
+| 404 | RESOURCE_NOT_FOUND | 提示资源不可用，不泄露别的用户资源。 |
+| 409 | ASSISTANT_REVISION_CONFLICT, ASSISTANT_ACTION_PENDING, ASSISTANT_RULE_CHANGED | 按error.code区分版本、幂等或状态冲突；重新读取后由用户确认。 |
+| 410 | ASSISTANT_EXPIRED | 展示错误。 |
+| 422 | VALIDATION_ERROR | 映射details.fields至对应字段，修正后提交。 |
+| 429 | ASSISTANT_RATE_LIMITED | 按Retry-After或details重试等待，限制次数。 |
+| 503 | SERVICE_UNAVAILABLE, MONTHLY_REPORT_INCOMPLETE | 保留用户输入并提示稍后手动重试。 |
+
+## API29 审阅助手动作
+
+`POST /api/assistant/conversations/{conversation_id}/actions/{action_id}/decision`
+
+审阅助手动作
+
+前端导出函数：`decideAssistantAction`。后端负责人H；智能处理由D模块提供，前端负责人F。对应任务：AI-01。
+
+认证：本人会话Cookie。写请求必须CSRF。
+
+### 路径和查询参数
+
+| 参数 | 位置 | 类型 | 必填 | 含义 |
+| --- | --- | --- | --- | --- |
+| `conversation_id` | path | `string` | 是 |  |
+| `action_id` | path | `string` | 是 |  |
+
+### 请求体
+
+媒体类型：`application/json`。
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `request_id` | `string` | 是 | pattern=^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$; format=uuid。见共享模型定义。 |
+| `expected_revision` | `integer` | 是 | minimum=0。见共享模型定义。 |
+| `decision` | `confirm / cancel` | 是 | 见共享模型定义。 |
+
+### 请求示例
+
+```http
+POST /api/assistant/conversations/3ca0ca27-1d04-420d-9ae6-81a4dd1e904a/actions/81ebbf41-cdf5-40d8-af66-a79f235f973a/decision HTTP/1.1
+Host: 127.0.0.1:8000
+Cookie: bill_session=<浏览器自动携带的会话>
+X-CSRF-Token: csrf_synthetic
+Content-Type: application/json
+```
+
+JSON请求正文：
+
+```json
+{
+  "request_id": "660bd068-67d7-41ad-9506-bae275ac4794",
+  "expected_revision": 2,
+  "decision": "confirm"
+}
+```
+
+### 成功响应
+
+HTTP状态：`200`。
+
+```http
+X-Contract-Version: 0.2.0
+Cache-Control: private, no-store
+Content-Type: application/json
+```
+
+```json
+{
+  "conversation_id": "3ca0ca27-1d04-420d-9ae6-81a4dd1e904a",
+  "request_id": "660bd068-67d7-41ad-9506-bae275ac4794",
+  "revision": 3,
+  "mode": "local",
+  "degradation": null,
+  "message": {
+    "id": "78ff80f8-208f-4ede-a575-21fcf10454ca",
+    "kind": "notice",
+    "text": "已授权本次采集。将打开自动同步页检查助手并发起任务。",
+    "chart": null,
+    "pending_action": null,
+    "client_action": {
+      "action_id": "81ebbf41-cdf5-40d8-af66-a79f235f973a",
+      "kind": "start_sync",
+      "route": "/auto-sync",
+      "expires_at": "2026-12-19T16:01:30+08:00",
+      "request_id": "e6888064-9861-4485-92f0-bec15d8269fc",
+      "params": {
+        "source": "bank",
+        "start_month": "2026-12",
+        "end_month": "2026-12",
+        "account_id": "eedc84fa-106c-45a1-825f-94824b31ad7e",
+        "require_review": true
+      }
+    },
+    "clarification": null,
+    "sources": []
+  }
+}
+```
+
+响应模型：`AssistantReply`。逐字段见文末共享模型。
+
+### 失败和前端处理
+
+| HTTP | 错误代码或含义 | 前端动作 |
+| --- | --- | --- |
+| 401 | AUTH_REQUIRED | 回登录或展示登录失败，不循环重试。 |
+| 403 | CSRF_INVALID | 刷新会话/CSRF或提示拒绝，不自动重放修改。 |
+| 404 | RESOURCE_NOT_FOUND | 提示资源不可用，不泄露别的用户资源。 |
+| 409 | ASSISTANT_REVISION_CONFLICT, ASSISTANT_ACTION_PENDING, ASSISTANT_RULE_CHANGED | 按error.code区分版本、幂等或状态冲突；重新读取后由用户确认。 |
+| 410 | ASSISTANT_EXPIRED | 展示错误。 |
+| 422 | VALIDATION_ERROR | 映射details.fields至对应字段，修正后提交。 |
+| 429 | ASSISTANT_RATE_LIMITED | 按Retry-After或details重试等待，限制次数。 |
+| 503 | SERVICE_UNAVAILABLE, MONTHLY_REPORT_INCOMPLETE | 保留用户输入并提示稍后手动重试。 |
+
+## API30 查询助手回执
+
+`GET /api/assistant/conversations/{conversation_id}/requests/{request_id}`
+
+查询助手回执
+
+前端导出函数：`getAssistantReceipt`。后端负责人H；智能处理由D模块提供，前端负责人F。对应任务：AI-01。
+
+认证：本人会话Cookie。
+
+### 路径和查询参数
+
+| 参数 | 位置 | 类型 | 必填 | 含义 |
+| --- | --- | --- | --- | --- |
+| `conversation_id` | path | `string` | 是 |  |
+| `request_id` | path | `string` | 是 |  |
+
+请求体：无。
+
+### 请求示例
+
+```http
+GET /api/assistant/conversations/3ca0ca27-1d04-420d-9ae6-81a4dd1e904a/requests/27306f22-9076-4bae-9bc8-d03c7bc8f6d2 HTTP/1.1
+Host: 127.0.0.1:8000
+Cookie: bill_session=<浏览器自动携带的会话>
+```
+
+### 成功响应
+
+HTTP状态：`200`。
+
+```http
+X-Contract-Version: 0.2.0
+Cache-Control: private, no-store
+Content-Type: application/json
+```
+
+```json
+{
+  "conversation_id": "3ca0ca27-1d04-420d-9ae6-81a4dd1e904a",
+  "request_id": "27306f22-9076-4bae-9bc8-d03c7bc8f6d2",
+  "revision": 1,
+  "mode": "local",
+  "degradation": null,
+  "message": {
+    "id": "a4f91bd4-ed5d-4fd5-abdf-831df7842749",
+    "kind": "answer",
+    "text": "2026 年 11 月净支出 ¥87.00，较 10 月整月增加 ¥13.00。",
+    "chart": {
+      "version": 1,
+      "kind": "bar",
+      "title": "两个月的净支出",
+      "unit": "fen",
+      "metric": "net_expense",
+      "period": {
+        "start_month": "2026-10",
+        "end_month": "2026-11"
+      },
+      "points": [
+        {
+          "key": "2026-10",
+          "label": "10 月",
+          "value_fen": 7400
+        },
+        {
+          "key": "2026-11",
+          "label": "11 月",
+          "value_fen": 8700
+        }
+      ]
+    },
+    "pending_action": null,
+    "client_action": null,
+    "clarification": null,
+    "sources": [
+      {
+        "id": "ledger_report",
+        "label": "本人已确认账单"
+      }
+    ]
+  }
+}
+```
+
+响应模型：`AssistantReply`。逐字段见文末共享模型。
+
+### 失败和前端处理
+
+| HTTP | 错误代码或含义 | 前端动作 |
+| --- | --- | --- |
+| 401 | AUTH_REQUIRED | 回登录或展示登录失败，不循环重试。 |
+| 404 | RESOURCE_NOT_FOUND | 提示资源不可用，不泄露别的用户资源。 |
+| 410 | ASSISTANT_EXPIRED | 展示错误。 |
+| 422 | VALIDATION_ERROR | 映射details.fields至对应字段，修正后提交。 |
+| 503 | SERVICE_UNAVAILABLE, MONTHLY_REPORT_INCOMPLETE | 保留用户输入并提示稍后手动重试。 |
+
+## API31 读取当前助手历史
+
+`GET /api/assistant/conversations/active/history`
+
+读取当前助手历史
+
+前端导出函数：`getAssistantActiveHistory`。后端负责人H；智能处理由D模块提供，前端负责人F。对应任务：AI-01。
+
+认证：本人会话Cookie。
+
+### 路径和查询参数
+
+| 参数 | 位置 | 类型 | 必填 | 含义 |
+| --- | --- | --- | --- | --- |
+| `limit` | query | `integer` | 否 |  |
+| `before` | query | `integer` | 否 |  |
+
+请求体：无。
+
+### 请求示例
+
+```http
+GET /api/assistant/conversations/active/history HTTP/1.1
+Host: 127.0.0.1:8000
+Cookie: bill_session=<浏览器自动携带的会话>
+```
+
+### 成功响应
+
+HTTP状态：`200`。
+
+```http
+X-Contract-Version: 0.2.0
+Cache-Control: private, no-store
+Content-Type: application/json
+```
+
+```json
+{
+  "conversation": null,
+  "entries": [],
+  "next_before": null
+}
+```
+
+响应模型：`AssistantHistoryPage`。逐字段见文末共享模型。
+
+### 失败和前端处理
+
+| HTTP | 错误代码或含义 | 前端动作 |
+| --- | --- | --- |
+| 401 | AUTH_REQUIRED | 回登录或展示登录失败，不循环重试。 |
+| 404 | RESOURCE_NOT_FOUND | 提示资源不可用，不泄露别的用户资源。 |
+| 410 | ASSISTANT_EXPIRED | 展示错误。 |
+| 422 | VALIDATION_ERROR | 映射details.fields至对应字段，修正后提交。 |
+| 503 | SERVICE_UNAVAILABLE, MONTHLY_REPORT_INCOMPLETE | 保留用户输入并提示稍后手动重试。 |
+
+## API32 恢复当前助手会话
+
+`POST /api/assistant/conversations/active/resume`
+
+恢复当前助手会话
+
+前端导出函数：`resumeAssistantConversation`。后端负责人H；智能处理由D模块提供，前端负责人F。对应任务：AI-01。
+
+认证：本人会话Cookie。写请求必须CSRF。
+
+### 请求体
+
+媒体类型：`application/json`。
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+
+### 请求示例
+
+```http
+POST /api/assistant/conversations/active/resume HTTP/1.1
+Host: 127.0.0.1:8000
+Cookie: bill_session=<浏览器自动携带的会话>
+X-CSRF-Token: csrf_synthetic
+Content-Type: application/json
+```
+
+JSON请求正文：
+
+```json
+{}
+```
+
+### 成功响应
+
+HTTP状态：`200`。
+
+```http
+X-Contract-Version: 0.2.0
+Cache-Control: private, no-store
+Content-Type: application/json
+```
+
+```json
+{
+  "conversation": null
+}
+```
+
+响应模型：`AssistantHistoryResume`。逐字段见文末共享模型。
+
+### 失败和前端处理
+
+| HTTP | 错误代码或含义 | 前端动作 |
+| --- | --- | --- |
+| 401 | AUTH_REQUIRED | 回登录或展示登录失败，不循环重试。 |
+| 403 | CSRF_INVALID | 刷新会话/CSRF或提示拒绝，不自动重放修改。 |
+| 404 | RESOURCE_NOT_FOUND | 提示资源不可用，不泄露别的用户资源。 |
+| 409 | ASSISTANT_BUSY | 按error.code区分版本、幂等或状态冲突；重新读取后由用户确认。 |
+| 410 | ASSISTANT_EXPIRED | 展示错误。 |
+| 422 | VALIDATION_ERROR | 映射details.fields至对应字段，修正后提交。 |
+| 429 | ASSISTANT_RATE_LIMITED | 按Retry-After或details重试等待，限制次数。 |
+| 503 | SERVICE_UNAVAILABLE, MONTHLY_REPORT_INCOMPLETE | 保留用户输入并提示稍后手动重试。 |
+
+## API33 列出本人助手会话
+
+`GET /api/assistant/conversations/history`
+
+列出本人助手会话
+
+前端导出函数：`listAssistantHistory`。后端负责人H；智能处理由D模块提供，前端负责人F。对应任务：AI-01。
+
+认证：本人会话Cookie。
+
+### 路径和查询参数
+
+| 参数 | 位置 | 类型 | 必填 | 含义 |
+| --- | --- | --- | --- | --- |
+| `limit` | query | `integer` | 否 |  |
+
+请求体：无。
+
+### 请求示例
+
+```http
+GET /api/assistant/conversations/history HTTP/1.1
+Host: 127.0.0.1:8000
+Cookie: bill_session=<浏览器自动携带的会话>
+```
+
+### 成功响应
+
+HTTP状态：`200`。
+
+```http
+X-Contract-Version: 0.2.0
+Cache-Control: private, no-store
+Content-Type: application/json
+```
+
+```json
+{
+  "threads": []
+}
+```
+
+响应模型：`AssistantHistoryList`。逐字段见文末共享模型。
+
+### 失败和前端处理
+
+| HTTP | 错误代码或含义 | 前端动作 |
+| --- | --- | --- |
+| 401 | AUTH_REQUIRED | 回登录或展示登录失败，不循环重试。 |
+| 404 | RESOURCE_NOT_FOUND | 提示资源不可用，不泄露别的用户资源。 |
+| 410 | ASSISTANT_EXPIRED | 展示错误。 |
+| 422 | VALIDATION_ERROR | 映射details.fields至对应字段，修正后提交。 |
+| 503 | SERVICE_UNAVAILABLE, MONTHLY_REPORT_INCOMPLETE | 保留用户输入并提示稍后手动重试。 |
+
+## API34 读取指定历史会话
+
+`GET /api/assistant/conversations/{conversation_id}/history`
+
+读取指定历史会话
+
+前端导出函数：`getAssistantHistory`。后端负责人H；智能处理由D模块提供，前端负责人F。对应任务：AI-01。
+
+认证：本人会话Cookie。
+
+### 路径和查询参数
+
+| 参数 | 位置 | 类型 | 必填 | 含义 |
+| --- | --- | --- | --- | --- |
+| `conversation_id` | path | `string` | 是 |  |
+| `limit` | query | `integer` | 否 |  |
+| `before` | query | `integer` | 否 |  |
+
+请求体：无。
+
+### 请求示例
+
+```http
+GET /api/assistant/conversations/3ca0ca27-1d04-420d-9ae6-81a4dd1e904a/history HTTP/1.1
+Host: 127.0.0.1:8000
+Cookie: bill_session=<浏览器自动携带的会话>
+```
+
+### 成功响应
+
+HTTP状态：`200`。
+
+```http
+X-Contract-Version: 0.2.0
+Cache-Control: private, no-store
+Content-Type: application/json
+```
+
+```json
+{
+  "conversation": null,
+  "entries": [],
+  "next_before": null
+}
+```
+
+响应模型：`AssistantHistoryPage`。逐字段见文末共享模型。
+
+### 失败和前端处理
+
+| HTTP | 错误代码或含义 | 前端动作 |
+| --- | --- | --- |
+| 401 | AUTH_REQUIRED | 回登录或展示登录失败，不循环重试。 |
+| 404 | RESOURCE_NOT_FOUND | 提示资源不可用，不泄露别的用户资源。 |
+| 410 | ASSISTANT_EXPIRED | 展示错误。 |
+| 422 | VALIDATION_ERROR | 映射details.fields至对应字段，修正后提交。 |
+| 503 | SERVICE_UNAVAILABLE, MONTHLY_REPORT_INCOMPLETE | 保留用户输入并提示稍后手动重试。 |
+
+## API35 撤回历史模型上下文
+
+`POST /api/assistant/conversations/{conversation_id}/context/clear`
+
+撤回历史模型上下文
+
+前端导出函数：`clearAssistantCloudContext`。后端负责人H；智能处理由D模块提供，前端负责人F。对应任务：AI-01。
+
+认证：本人会话Cookie。写请求必须CSRF。
+
+### 路径和查询参数
+
+| 参数 | 位置 | 类型 | 必填 | 含义 |
+| --- | --- | --- | --- | --- |
+| `conversation_id` | path | `string` | 是 |  |
+
+### 请求体
+
+媒体类型：`application/json`。
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+
+### 请求示例
+
+```http
+POST /api/assistant/conversations/3ca0ca27-1d04-420d-9ae6-81a4dd1e904a/context/clear HTTP/1.1
+Host: 127.0.0.1:8000
+Cookie: bill_session=<浏览器自动携带的会话>
+X-CSRF-Token: csrf_synthetic
+Content-Type: application/json
+```
+
+JSON请求正文：
+
+```json
+{}
+```
+
+### 成功响应
+
+HTTP状态：`204`。
+
+```http
+X-Contract-Version: 0.2.0
+Cache-Control: private, no-store
+```
+
+响应无正文；SDK返回undefined。
+
+### 失败和前端处理
+
+| HTTP | 错误代码或含义 | 前端动作 |
+| --- | --- | --- |
+| 401 | AUTH_REQUIRED | 回登录或展示登录失败，不循环重试。 |
+| 403 | CSRF_INVALID | 刷新会话/CSRF或提示拒绝，不自动重放修改。 |
+| 404 | RESOURCE_NOT_FOUND | 提示资源不可用，不泄露别的用户资源。 |
+| 409 | ASSISTANT_BUSY | 按error.code区分版本、幂等或状态冲突；重新读取后由用户确认。 |
+| 410 | ASSISTANT_EXPIRED | 展示错误。 |
+| 422 | VALIDATION_ERROR | 映射details.fields至对应字段，修正后提交。 |
+| 429 | ASSISTANT_RATE_LIMITED | 按Retry-After或details重试等待，限制次数。 |
+| 503 | SERVICE_UNAVAILABLE, MONTHLY_REPORT_INCOMPLETE | 保留用户输入并提示稍后手动重试。 |
+
+## API36 按关键词搜索已确认账单
+
+`POST /api/transactions/search`
+
+按关键词搜索已确认账单
+
+前端导出函数：`searchTransactions`。后端负责人H；智能处理由D模块提供，前端负责人F。对应任务：T02/T03。
+
+认证：本人会话Cookie。写请求必须CSRF。
+
+### 路径和查询参数
+
+| 参数 | 位置 | 类型 | 必填 | 含义 |
+| --- | --- | --- | --- | --- |
+| `date_from` | query | `string` | 否 | 包含该上海自然日，需与date_to保持先后顺序。 |
+| `date_to` | query | `string` | 否 | 包含该上海自然日，服务端按下一日零点开区间计算。 |
+| `category` | query | `Category` | 否 | 可选类别代码。 |
+| `source` | query | `Source` | 否 | 可选平台代码。 |
+| `account_id` | query | `string` | 否 | 可选：按个人银行账户 ID 筛选。 |
+| `flow_type` | query | `FlowType` | 否 | 可选资金事件性质。 |
+| `page` | query | `integer` | 否 | 默认1。 |
+| `page_size` | query | `integer` | 否 | 默认50，最大100。 |
+| `exclude_reconciled` | query | `boolean` | 否 | 可选：是否按统计口径剔除已确认对账中的重复扣款或内部转账记录 |
+
+### 请求体
+
+媒体类型：`application/json`。
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `keyword` | `string` | 是 | minLength=1; maxLength=120。商户、交易摘要或原平台订单号片段。只接受非空白文本。 |
+
+### 请求示例
+
+```http
+POST /api/transactions/search?date_from=2026-11-01&date_to=2026-11-30&source=wechat&page=1&page_size=50 HTTP/1.1
+Host: 127.0.0.1:8000
+Cookie: bill_session=<浏览器自动携带的会话>
+Content-Type: application/json
+X-CSRF-Token: synthetic-csrf-token
+```
+
+JSON请求正文：
+
+```json
+{
+  "keyword": "合成"
+}
+```
+
+### 成功响应
+
+HTTP状态：`200`。
+
+```http
+X-Contract-Version: 0.2.0
+Content-Type: application/json
+```
+
+```json
+{
+  "items": [
+    {
+      "source_transaction_id": "SYN-HTTP-001",
+      "occurred_at": "2026-11-08T12:00:00+08:00",
+      "amount_fen": 2300,
+      "currency": "CNY",
+      "flow_type": "expense",
+      "merchant": "示例餐馆",
+      "description": "合成午餐账单",
+      "category": "dining",
+      "id": "txn_demo_01",
+      "version": 1,
+      "source": "wechat",
+      "ingestion_method": "file",
+      "import_batch_id": "batch_demo_01",
+      "classification_source": "general_rule",
+      "classification_reason": "商户命中餐饮规则",
+      "status": "confirmed"
+    }
+  ],
+  "total": 1,
+  "page": 1,
+  "page_size": 50
+}
+```
+
+响应模型：`TransactionPage`。逐字段见文末共享模型。
+
+### 失败和前端处理
+
+| HTTP | 错误代码或含义 | 前端动作 |
+| --- | --- | --- |
+| 401 | AUTH_REQUIRED | 回登录或展示登录失败，不循环重试。 |
+| 422 | VALIDATION_ERROR | 映射details.fields至对应字段，修正后提交。 |
+| 403 | CSRF_INVALID | 刷新会话/CSRF或提示拒绝，不自动重放修改。 |
 
 ## 共享数据模型
 
@@ -2714,6 +3716,354 @@ Cache-Control: no-store
 | `already_exists_count` | `integer` | 是 | minimum=0。已有规则而跳过的提交项数。 |
 | `duplicate_request_count` | `integer` | 是 | minimum=0。本次请求内去重的提交项数。 |
 | `items` | `array[RuleSuggestionReceipt]` | 是 | minItems=1; maxItems=100。按提交顺序返回逐项回执。 |
+
+
+### AssistantOpenInput
+
+
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+
+
+### AssistantConversation
+
+
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `conversation_id` | `string` | 是 | pattern=^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$; format=uuid。见共享模型定义。 |
+| `revision` | `integer` | 是 | minimum=0。见共享模型定义。 |
+| `expires_at` | `string` | 是 | format=date-time。见共享模型定义。 |
+| `pending_action` | `AssistantSyncPending / AssistantRulePending / null` | 是 | 见共享模型定义。 |
+
+
+### AssistantTextInput
+
+
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `kind` | `"user_text"` | 是 | 见共享模型定义。 |
+| `text` | `string` | 是 | minLength=1; maxLength=500。见共享模型定义。 |
+| `allow_cloud` | `boolean` | 否 | default=False。本轮可用 DeepSeek 判断意图；通用问题可发送原文，私人账单仅发送抽象线索。 |
+| `allow_ledger_analysis` | `boolean` | 否 | default=False。仅 allow_cloud=true；本轮可发送最少匿名查询结果摘要供 DeepSeek 解读，默认关闭。 |
+
+
+### AssistantPublicTopicInput
+
+
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `kind` | `"public_topic"` | 是 | 见共享模型定义。 |
+| `topic` | `budgeting / spending_habits / saving / emergency_fund / reconciliation / import_workflow / categorization` | 是 | 明确选择的公共帮助主题。只发送服务端固定问题，不接受其他文字。 |
+
+
+### AssistantOptionInput
+
+
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `kind` | `"select_option"` | 是 | 见共享模型定义。 |
+| `question_id` | `string` | 是 | pattern=^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$; format=uuid。见共享模型定义。 |
+| `option_id` | `string` | 是 | pattern=^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$; format=uuid。见共享模型定义。 |
+
+
+### AssistantMessageInput
+
+
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `request_id` | `string` | 是 | pattern=^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$; format=uuid。见共享模型定义。 |
+| `expected_revision` | `integer` | 是 | minimum=0。见共享模型定义。 |
+| `input` | `AssistantTextInput / AssistantOptionInput / AssistantPublicTopicInput` | 是 | 见共享模型定义。 |
+
+
+### AssistantDecisionInput
+
+
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `request_id` | `string` | 是 | pattern=^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$; format=uuid。见共享模型定义。 |
+| `expected_revision` | `integer` | 是 | minimum=0。见共享模型定义。 |
+| `decision` | `confirm / cancel` | 是 | 见共享模型定义。 |
+
+
+### AssistantProcessing
+
+
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `status` | `"processing"` | 是 | 见共享模型定义。 |
+| `request_id` | `string` | 是 | pattern=^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$; format=uuid。见共享模型定义。 |
+| `revision` | `integer` | 是 | minimum=0。见共享模型定义。 |
+
+
+### AssistantSyncPreview
+
+
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `source` | `Source` | 是 | 见共享模型定义。 |
+| `account_display` | `string / null` | 是 | 见共享模型定义。 |
+| `start_month` | `string` | 是 | pattern=^[0-9]{4}-(0[1-9]|1[0-2])$。见共享模型定义。 |
+| `end_month` | `string` | 是 | pattern=^[0-9]{4}-(0[1-9]|1[0-2])$。见共享模型定义。 |
+| `verification` | `string` | 是 | minLength=1; maxLength=200。见共享模型定义。 |
+| `review_required` | `true` | 是 | 见共享模型定义。 |
+
+
+### AssistantRulePreview
+
+
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `source` | `Source` | 是 | 见共享模型定义。 |
+| `merchant` | `string` | 是 | minLength=1; maxLength=120。见共享模型定义。 |
+| `category` | `ResolvedCategory` | 是 | 见共享模型定义。 |
+| `effect` | `string` | 是 | minLength=1; maxLength=200。见共享模型定义。 |
+
+
+### AssistantSyncPending
+
+
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `action_id` | `string` | 是 | pattern=^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$; format=uuid。见共享模型定义。 |
+| `kind` | `"sync_statement"` | 是 | 见共享模型定义。 |
+| `expires_at` | `string` | 是 | format=date-time。见共享模型定义。 |
+| `preview` | `AssistantSyncPreview` | 是 | 见共享模型定义。 |
+
+
+### AssistantRulePending
+
+
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `action_id` | `string` | 是 | pattern=^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$; format=uuid。见共享模型定义。 |
+| `kind` | `"create_rule"` | 是 | 见共享模型定义。 |
+| `expires_at` | `string` | 是 | format=date-time。见共享模型定义。 |
+| `preview` | `AssistantRulePreview` | 是 | 见共享模型定义。 |
+
+
+### AssistantSyncParams
+
+
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `source` | `Source` | 是 | 见共享模型定义。 |
+| `start_month` | `string` | 是 | pattern=^[0-9]{4}-(0[1-9]|1[0-2])$。见共享模型定义。 |
+| `end_month` | `string` | 是 | pattern=^[0-9]{4}-(0[1-9]|1[0-2])$。见共享模型定义。 |
+| `account_id` | `string / null` | 是 | 见共享模型定义。 |
+| `require_review` | `true` | 是 | 见共享模型定义。 |
+
+
+### AssistantClientAction
+
+
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `action_id` | `string` | 是 | pattern=^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$; format=uuid。见共享模型定义。 |
+| `kind` | `"start_sync"` | 是 | 见共享模型定义。 |
+| `route` | `"/auto-sync"` | 是 | 见共享模型定义。 |
+| `expires_at` | `string` | 是 | format=date-time。见共享模型定义。 |
+| `request_id` | `string` | 是 | pattern=^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$; format=uuid。见共享模型定义。 |
+| `params` | `AssistantSyncParams` | 是 | 见共享模型定义。 |
+
+
+### AssistantChartPoint
+
+
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `key` | `string` | 是 | minLength=1; maxLength=64。见共享模型定义。 |
+| `label` | `string` | 是 | minLength=1; maxLength=120。见共享模型定义。 |
+| `value_fen` | `integer` | 是 | minimum=-9007199254740991; maximum=9007199254740991。见共享模型定义。 |
+
+
+### AssistantPeriod
+
+
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `start_month` | `string` | 是 | pattern=^[0-9]{4}-(0[1-9]|1[0-2])$。见共享模型定义。 |
+| `end_month` | `string` | 是 | pattern=^[0-9]{4}-(0[1-9]|1[0-2])$。见共享模型定义。 |
+
+
+### AssistantChart
+
+
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `version` | `1` | 是 | 见共享模型定义。 |
+| `kind` | `bar / donut / line` | 是 | 见共享模型定义。 |
+| `title` | `string` | 是 | minLength=1; maxLength=120。见共享模型定义。 |
+| `unit` | `"fen"` | 是 | 见共享模型定义。 |
+| `metric` | `net_expense / gross_expense / income / refund / balance / expense_amount` | 是 | 见共享模型定义。 |
+| `period` | `AssistantPeriod` | 是 | 见共享模型定义。 |
+| `points` | `array[AssistantChartPoint]` | 是 | maxItems=31。见共享模型定义。 |
+
+
+### AssistantOption
+
+
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `id` | `string` | 是 | pattern=^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$; format=uuid。见共享模型定义。 |
+| `label` | `string` | 是 | minLength=1; maxLength=200。见共享模型定义。 |
+
+
+### AssistantClarification
+
+
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `question_id` | `string` | 是 | pattern=^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$; format=uuid。见共享模型定义。 |
+| `options` | `array[AssistantOption]` | 是 | maxItems=12。见共享模型定义。 |
+
+
+### AssistantSource
+
+
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `id` | `string` | 是 | minLength=1; maxLength=60。见共享模型定义。 |
+| `label` | `string` | 是 | minLength=1; maxLength=120。见共享模型定义。 |
+
+
+### AssistantDegradation
+
+
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `code` | `string` | 是 | minLength=1; maxLength=80。见共享模型定义。 |
+| `message` | `string` | 是 | minLength=1; maxLength=200。见共享模型定义。 |
+
+
+### AssistantMessage
+
+
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `id` | `string` | 是 | pattern=^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$; format=uuid。见共享模型定义。 |
+| `kind` | `answer / clarification / confirmation / notice` | 是 | 见共享模型定义。 |
+| `text` | `string` | 是 | minLength=1; maxLength=3600。见共享模型定义。 |
+| `chart` | `AssistantChart / null` | 是 | 见共享模型定义。 |
+| `pending_action` | `AssistantSyncPending / AssistantRulePending / null` | 是 | 见共享模型定义。 |
+| `client_action` | `AssistantClientAction / null` | 是 | 见共享模型定义。 |
+| `clarification` | `AssistantClarification / null` | 是 | 见共享模型定义。 |
+| `sources` | `array[AssistantSource]` | 是 | maxItems=3。见共享模型定义。 |
+| `ledger_analysis` | `AssistantLedgerAnalysis / null` | 否 | 见共享模型定义。 |
+
+
+### AssistantReply
+
+
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `conversation_id` | `string` | 是 | pattern=^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$; format=uuid。见共享模型定义。 |
+| `request_id` | `string` | 是 | pattern=^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$; format=uuid。见共享模型定义。 |
+| `revision` | `integer` | 是 | minimum=0。见共享模型定义。 |
+| `mode` | `local / hybrid_public / cloud_public` | 是 | 见共享模型定义。 |
+| `degradation` | `AssistantDegradation / null` | 是 | 见共享模型定义。 |
+| `message` | `AssistantMessage` | 是 | 见共享模型定义。 |
+
+
+### AssistantHistoryEntry
+
+
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `id` | `string` | 是 | minLength=1; maxLength=80。见共享模型定义。 |
+| `role` | `user / assistant` | 是 | 见共享模型定义。 |
+| `text` | `string` | 是 | minLength=1; maxLength=3600。见共享模型定义。 |
+| `chart` | `AssistantChart / null` | 是 | 见共享模型定义。 |
+| `mode` | `local / hybrid_public / cloud_public` | 是 | 见共享模型定义。 |
+| `degradation` | `AssistantDegradation / null` | 是 | 见共享模型定义。 |
+| `sources` | `array[AssistantSource]` | 是 | maxItems=3。见共享模型定义。 |
+| `created_at` | `string` | 是 | format=date-time。见共享模型定义。 |
+| `ledger_analysis` | `AssistantLedgerAnalysis / null` | 否 | 见共享模型定义。 |
+
+
+### AssistantHistoryPage
+
+
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `conversation` | `AssistantConversation / null` | 是 | 见共享模型定义。 |
+| `entries` | `array[AssistantHistoryEntry]` | 是 | maxItems=120。见共享模型定义。 |
+| `next_before` | `integer / null` | 是 | 见共享模型定义。 |
+
+
+### AssistantHistoryResume
+
+
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `conversation` | `AssistantConversation / null` | 是 | 见共享模型定义。 |
+
+
+### AssistantHistoryThread
+
+
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `conversation_id` | `string` | 是 | pattern=^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$; format=uuid。见共享模型定义。 |
+| `created_at` | `string` | 是 | format=date-time。见共享模型定义。 |
+| `updated_at` | `string` | 是 | format=date-time。见共享模型定义。 |
+| `closed_at` | `string / null` | 是 | 见共享模型定义。 |
+
+
+### AssistantHistoryList
+
+
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `threads` | `array[AssistantHistoryThread]` | 是 | maxItems=50。见共享模型定义。 |
+
+
+### AssistantLedgerAnalysis
+
+
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `status` | `answered / unavailable` | 是 | 见共享模型定义。 |
+| `text` | `string / null` | 是 | minLength=1; maxLength=360。见共享模型定义。 |
+| `code` | `MODEL_TIMEOUT / MODEL_RATE_LIMITED / MODEL_UNAVAILABLE / MODEL_INVALID_RESPONSE / MODEL_AUTH_FAILED / MODEL_NOT_CONFIGURED / MODEL_DISABLED / None` | 否 | 见共享模型定义。 |
+
+
+### TransactionKeywordSearch
+
+
+
+| 字段 | 类型 | 必填 | 约束和含义 |
+| --- | --- | --- | --- |
+| `keyword` | `string` | 是 | minLength=1; maxLength=120。商户、交易摘要或原平台订单号片段。只接受非空白文本。 |
 
 
 ## 维护步骤

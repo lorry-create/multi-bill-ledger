@@ -5,6 +5,9 @@ import { ArrowUpRight, LoaderCircle } from "@lucide/vue";
 import PlatformLogo from "./PlatformLogo.vue";
 import { ApiError, isDemo } from "../api";
 import { listAccounts, type AccountItem } from "../api/accounts";
+import type { AssistantClientAction } from "../api/client.generated";
+import { assistantInbox, assistantOwner, takeAssistantAction } from "../assistant/actionInbox";
+import { syncAction } from "../assistant/contracts";
 import {
   bindAndStartLocalAgent, createMonthlySyncRuns, createSyncRun, getLocalAgentStatus, getMonthlySyncRuns, getSyncRun,
   installLocalAgentDeps, listSyncConnectors, listSyncRuns,
@@ -42,6 +45,7 @@ const readers = new Map<Platform, AbortController>();
 const lastTerminal: Partial<Record<Platform, string>> = {};
 const unknownSubmission = ref<Platform>();
 const unknownMonthlyRequest = ref<string>();
+let unknownAssistant: { action: AssistantClientAction; seen: Set<string> } | undefined;
 const checkingSubmission = ref(false);
 let session = new AbortController();
 
@@ -58,6 +62,7 @@ function stop() {
   session.abort();
   preparing.value = unknownSubmission.value = undefined;
   unknownMonthlyRequest.value = undefined;
+  unknownAssistant = undefined;
   checkingSubmission.value = false;
   for (const source of platforms) {
     stopTracking(source);
@@ -87,7 +92,7 @@ async function refreshBankAccounts(signal: AbortSignal) {
   }
 }
 
-watch(() => auth.session?.user.id, () => {
+watch(() => (auth.session?.user.id ?? "") + ":" + (auth.generation ?? 0), () => {
   stop();
   session = new AbortController();
   months.wechat = month();
@@ -121,25 +126,25 @@ function wait(signal: AbortSignal) {
   });
 }
 
-async function prepare(source: Platform, signal: AbortSignal) {
+async function prepare(source: Platform, signal: AbortSignal, ensureCurrent: () => void) {
   if (source === "bank" && !local) throw new SetupIssue("请在本机打开归账后获取平安银行流水。");
   const online = connected(await listSyncConnectors(signal), source);
-  check(signal);
+  ensureCurrent();
   if (!local) {
     if (online) return;
     throw new SetupIssue("没有已绑定的在线助手。请在 Windows 电脑双击 start_all.bat，从本机打开归账。");
   }
   let device = await getLocalAgentStatus(signal);
-  check(signal);
+  ensureCurrent();
   if (!device.available || device.desktop_ready === false)
     throw new SetupIssue(syncErrorHint("LOCAL_AGENT_DESKTOP_UNAVAILABLE"));
   if (!device.running && device.missing_deps?.length) {
     progress[source] = "首次使用，正在安装桌面采集组件，可能需要几分钟…";
     device = await withCsrfRetry((token) => {
-      check(signal);
+      ensureCurrent();
       return installLocalAgentDeps(token, signal);
     });
-    check(signal);
+    ensureCurrent();
     if (device.missing_deps?.length) throw new SetupIssue("组件尚未安装完成。请检查网络并重新运行 start_all.bat。");
   }
   if (source !== "wechat" && device.browser_ready === false) throw new SetupIssue(syncErrorHint("ALIPAY_BROWSER_MISSING"));
@@ -147,18 +152,18 @@ async function prepare(source: Platform, signal: AbortSignal) {
   if (!device.running) {
     progress[source] = "正在绑定并启动本机助手…";
     device = await withCsrfRetry((token) => {
-      check(signal);
+      ensureCurrent();
       return bindAndStartLocalAgent({ auto_create_token: true, token_name: "归账本机按需采集" }, token, signal);
     });
-    check(signal);
+    ensureCurrent();
     if (!device.running) throw new SetupIssue("助手未成功启动。请查看高级选项中的助手状态。");
   }
   progress[source] = "等待本机助手上线…";
   for (let i = 0; i < 20; i++) {
     if (i) await wait(signal);
-    check(signal);
+    ensureCurrent();
     const data = await listSyncConnectors(signal);
-    check(signal);
+    ensureCurrent();
     if (connected(data, source)) return;
   }
   throw new SetupIssue("未收到助手心跳，本次未提交任务。请在高级选项检查助手状态。");
@@ -255,6 +260,15 @@ function desktopRun(run: SyncRunItem, source: Platform) {
     !!run.target_month && (source !== "bank" || !!run.account_id);
 }
 
+function matchesUncertainAction(run: SyncRunItem) {
+  if (unknownMonthlyRequest.value) return run.monthly_request_id === unknownMonthlyRequest.value;
+  if (!unknownAssistant || unknownAssistant.action.params.source !== run.source) return true;
+  const { action, seen } = unknownAssistant;
+  return !seen.has(run.id) && run.target_month === action.params.start_month &&
+    (run.target_end_month || run.target_month) === action.params.end_month &&
+    (run.account_id ?? null) === action.params.account_id;
+}
+
 // Do not adopt a filtered/irrelevant row as the result of an accepted run.
 // A confirmed review can advance to completed, but not the other way around.
 function mergeHistory(runs: SyncRunItem[]) {
@@ -268,11 +282,14 @@ function mergeHistory(runs: SyncRunItem[]) {
       continue;
     }
     if (preparing.value === source) continue;
-    const pending = runs.find((row) => desktopRun(row, source) && active(row) && row.id !== lastTerminal[source]);
+    const candidates = runs.filter((row) => desktopRun(row, source) && active(row) &&
+      row.id !== lastTerminal[source] && matchesUncertainAction(row));
+    const pending = unknownAssistant && candidates.length !== 1 ? undefined : candidates[0];
     if (pending?.target_month) {
       trackSelection(source, pending);
       if (unknownSubmission.value === source && (!unknownMonthlyRequest.value || unknownMonthlyRequest.value === pending.monthly_request_id)) {
         unknownSubmission.value = unknownMonthlyRequest.value = undefined;
+        unknownAssistant = undefined;
       }
     }
   }
@@ -300,19 +317,22 @@ async function recoverSubmission(source: Platform) {
         errors[source] = "未找到本次提交的账期任务。请核对同步历史后再重新获取。";
       }
       unknownSubmission.value = unknownMonthlyRequest.value = undefined;
+      unknownAssistant = undefined;
       emit("changed");
       return;
     }
     const latest = await listSyncRuns({ source, limit: 100 }, signal);
     check(signal);
     if (unknownSubmission.value !== source) return;
-    const pending = latest.items.find((run) => desktopRun(run, source) && active(run));
+    const candidates = latest.items.filter((run) => desktopRun(run, source) && active(run) && matchesUncertainAction(run));
+    const pending = unknownAssistant && candidates.length !== 1 ? undefined : candidates[0];
     if (pending?.target_month) {
       trackSelection(source, pending);
     } else {
       errors[source] = "服务端没有返回该平台正在进行的任务。请确认同步历史有无新的批次，再决定是否重新获取。";
     }
     unknownSubmission.value = undefined;
+    unknownAssistant = undefined;
     emit("changed");
   } catch (cause) {
     if (!signal.aborted && unknownSubmission.value === source) {
@@ -324,7 +344,7 @@ async function recoverSubmission(source: Platform) {
   }
 }
 
-async function acquire(source: Platform) {
+async function acquire(source: Platform, authorization?: AssistantClientAction) {
   if (isDemo || !auth.session || props.busy || occupied.value) return;
   const start = months[source];
   const end = source === "wechat" ? start : endMonths[source] || start;
@@ -344,14 +364,25 @@ async function acquire(source: Platform) {
   progress[source] = "正在检查采集条件…";
   let submitted = false;
   let requestId: string | undefined;
-  try {
-    await prepare(source, signal);
+  const owner = authorization ? assistantOwner() : null;
+  const seen = new Set(props.runs.map(run => run.id));
+  function checkAuthorization() {
     check(signal);
+    if (authorization && (owner !== assistantOwner() || !syncAction(authorization) ||
+        months[source] !== start || (source !== "wechat" && (endMonths[source] || start) !== end) ||
+        (source === "bank" && bankAccount.value !== account))) {
+      throw new SetupIssue("助手授权已失效，请重新确认同步参数。");
+    }
+  }
+  try {
+    checkAuthorization();
+    await prepare(source, signal, checkAuthorization);
+    checkAuthorization();
     progress[source] = "正在提交采集任务…";
     if (source !== "wechat" && end !== start) {
-      requestId = crypto.randomUUID();
+      requestId = authorization?.request_id ?? crypto.randomUUID();
       const group = await withCsrfRetry((token) => {
-        check(signal);
+        checkAuthorization();
         submitted = true;
         return createMonthlySyncRuns({ request_id: requestId!, source, start_month: start, end_month: end,
           ...(source === "bank" ? { account_id: account } : {}) }, token, signal);
@@ -361,7 +392,7 @@ async function acquire(source: Platform) {
       return;
     }
     const run = await withCsrfRetry((token) => {
-      check(signal);
+      checkAuthorization();
       submitted = true;
       return createSyncRun({
         source, target_month: start, require_review: true, ...(source === "bank" ? { account_id: account } : {}),
@@ -378,6 +409,7 @@ async function acquire(source: Platform) {
     if (uncertain) {
       unknownSubmission.value = source;
       unknownMonthlyRequest.value = code === "SYNC_RUN_IN_PROGRESS" ? undefined : requestId;
+      if (authorization) unknownAssistant = { action: authorization, seen };
     }
     if (cause instanceof ApiError && cause.status === 401) {
       errorText(cause);
@@ -397,6 +429,30 @@ async function acquire(source: Platform) {
     }
   }
 }
+
+watch(() => assistantInbox?.value, async (ticket) => {
+  if (!ticket) return;
+  const action = takeAssistantAction(ticket);
+  if (!action) return;
+  const { source, start_month, end_month, account_id } = action.params;
+  const signal = session.signal;
+  if (!local || isDemo || props.busy || occupied.value) {
+    errors[source] = "当前无法启动助手同步，请检查本机及进行中的任务。";
+    return;
+  }
+  if (source === "bank") await refreshBankAccounts(signal);
+  if (signal.aborted || ticket.owner !== assistantOwner() || !syncAction(action)) return;
+  if (props.busy || occupied.value || (source === "bank" && (
+    bankAccountsUnavailable.value || !bankAccounts.value.some(row => row.id === account_id)
+  ))) {
+    errors[source] = "账户或助手状态已变化，请重新确认。";
+    return;
+  }
+  months[source] = start_month;
+  if (source !== "wechat") endMonths[source] = end_month;
+  if (source === "bank") bankAccount.value = account_id ?? "";
+  await acquire(source, action);
+}, { immediate: true, flush: "post" });
 </script>
 
 <template>
@@ -406,7 +462,8 @@ async function acquire(source: Platform) {
       请在已解锁的 Windows 桌面操作。首次点击将按需联网安装、绑定并启动本机助手。仅获取所选账期，上传至当前归账服务后由你核对。
     </p>
     <p v-else class="notice">
-      远程网页不能操作你当前的电脑。任务只会发给此账号已绑定的在线助手，请在对应电脑完成登录。首次使用请在 Windows 本机运行 start_all.bat。
+      公网页面不会操作你当前的电脑。微信、支付宝任务会发给绑定此账号的在线 Windows 助手，请到该电脑完成官方验证。平安自动采集暂限本机版。
+      <RouterLink to="/import">没有可用设备？导入官方账单文件</RouterLink>。
     </p>
     <div class="platform-grid">
       <article v-for="source in shownPlatforms" :key="source" :aria-busy="preparing === source || active(tasks[source])">
@@ -461,6 +518,9 @@ async function acquire(source: Platform) {
             <div v-for="task in tasks[source] ? [tasks[source]] : []" :key="task.id" class="task-feedback">
               <strong v-if="task.target_end_month">{{ syncRunPeriod(task) }}</strong>
               <p :class="{ issue: task.status === 'failed' }">{{ syncRunText(task) }}</p>
+              <small v-if="task.status === 'queued' && task.target_end_month && task.target_end_month !== task.target_month">
+                跨月任务需要支持范围采集的助手认领；排队不表示已导入，请勿重复提交。
+              </small>
               <small v-if="task.status === 'failed' && syncErrorHint(task.error_code)">错误码 {{ task.error_code }}</small>
               <RouterLink v-if="task.import_batch_id && (task.status === 'needs_review' || task.status === 'failed')"
                 :to="'/import/' + encodeURIComponent(task.import_batch_id)">

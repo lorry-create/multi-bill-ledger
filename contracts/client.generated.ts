@@ -56,6 +56,36 @@ export type RuleSuggestionSelection = { "candidate_token": string; "category": R
 export type RuleSuggestionApplyInput = { "items": Array<RuleSuggestionSelection> };
 export type RuleSuggestionReceipt = { "index": number; "outcome": "created" | "already_exists" | "duplicate_request"; "rule_id": string };
 export type RuleSuggestionApplyResult = { "created_count": number; "already_exists_count": number; "duplicate_request_count": number; "items": Array<RuleSuggestionReceipt> };
+export type AssistantOpenInput = Record<string, never>;
+export type AssistantConversation = { "conversation_id": string; "revision": number; "expires_at": string; "pending_action": AssistantSyncPending | AssistantRulePending | null };
+export type AssistantTextInput = { "kind": "user_text"; "text": string; "allow_cloud"?: boolean; "allow_ledger_analysis"?: boolean };
+export type AssistantPublicTopicInput = { "kind": "public_topic"; "topic": "budgeting" | "spending_habits" | "saving" | "emergency_fund" | "reconciliation" | "import_workflow" | "categorization" };
+export type AssistantOptionInput = { "kind": "select_option"; "question_id": string; "option_id": string };
+export type AssistantMessageInput = { "request_id": string; "expected_revision": number; "input": AssistantTextInput | AssistantOptionInput | AssistantPublicTopicInput };
+export type AssistantDecisionInput = { "request_id": string; "expected_revision": number; "decision": "confirm" | "cancel" };
+export type AssistantProcessing = { "status": "processing"; "request_id": string; "revision": number };
+export type AssistantSyncPreview = { "source": Source; "account_display": string | null; "start_month": string; "end_month": string; "verification": string; "review_required": true };
+export type AssistantRulePreview = { "source": Source; "merchant": string; "category": ResolvedCategory; "effect": string };
+export type AssistantSyncPending = { "action_id": string; "kind": "sync_statement"; "expires_at": string; "preview": AssistantSyncPreview };
+export type AssistantRulePending = { "action_id": string; "kind": "create_rule"; "expires_at": string; "preview": AssistantRulePreview };
+export type AssistantSyncParams = { "source": Source; "start_month": string; "end_month": string; "account_id": string | null; "require_review": true };
+export type AssistantClientAction = { "action_id": string; "kind": "start_sync"; "route": "/auto-sync"; "expires_at": string; "request_id": string; "params": AssistantSyncParams };
+export type AssistantChartPoint = { "key": string; "label": string; "value_fen": number };
+export type AssistantPeriod = { "start_month": string; "end_month": string };
+export type AssistantChart = { "version": 1; "kind": "bar" | "donut" | "line"; "title": string; "unit": "fen"; "metric": "net_expense" | "gross_expense" | "income" | "refund" | "balance" | "expense_amount"; "period": AssistantPeriod; "points": Array<AssistantChartPoint> };
+export type AssistantOption = { "id": string; "label": string };
+export type AssistantClarification = { "question_id": string; "options": Array<AssistantOption> };
+export type AssistantSource = { "id": string; "label": string };
+export type AssistantDegradation = { "code": string; "message": string };
+export type AssistantMessage = { "id": string; "kind": "answer" | "clarification" | "confirmation" | "notice"; "text": string; "chart": AssistantChart | null; "pending_action": AssistantSyncPending | AssistantRulePending | null; "client_action": AssistantClientAction | null; "clarification": AssistantClarification | null; "sources": Array<AssistantSource>; "ledger_analysis"?: AssistantLedgerAnalysis | null };
+export type AssistantReply = { "conversation_id": string; "request_id": string; "revision": number; "mode": "local" | "hybrid_public" | "cloud_public"; "degradation": AssistantDegradation | null; "message": AssistantMessage };
+export type AssistantHistoryEntry = { "id": string; "role": "user" | "assistant"; "text": string; "chart": AssistantChart | null; "mode": "local" | "hybrid_public" | "cloud_public"; "degradation": AssistantDegradation | null; "sources": Array<AssistantSource>; "created_at": string; "ledger_analysis"?: AssistantLedgerAnalysis | null };
+export type AssistantHistoryPage = { "conversation": AssistantConversation | null; "entries": Array<AssistantHistoryEntry>; "next_before": number | null };
+export type AssistantHistoryResume = { "conversation": AssistantConversation | null };
+export type AssistantHistoryThread = { "conversation_id": string; "created_at": string; "updated_at": string; "closed_at": string | null };
+export type AssistantHistoryList = { "threads": Array<AssistantHistoryThread> };
+export type AssistantLedgerAnalysis = { "status": "answered" | "unavailable"; "text": string | null; "code"?: "MODEL_TIMEOUT" | "MODEL_RATE_LIMITED" | "MODEL_UNAVAILABLE" | "MODEL_INVALID_RESPONSE" | "MODEL_AUTH_FAILED" | "MODEL_NOT_CONFIGURED" | "MODEL_DISABLED" | null };
+export type TransactionKeywordSearch = { "keyword": string };
 
 export type OperationArgs = {
 "health": {  };
@@ -74,12 +104,26 @@ export type OperationArgs = {
 "listRules": {  };
 "createRule": { body: RuleInput };
 "patchRule": { path: { "id": string }; body: RulePatch };
+"deleteRule": { path: { "id": string }; query: { "expected_version": number } };
 "getMonthlyReport": { query: { "month": string } };
 "putBudget": { body: BudgetInput };
 "exportTransactions": { query?: { "date_from"?: string; "date_to"?: string; "category"?: Category; "source"?: Source; "account_id"?: string; "flow_type"?: FlowType; "exclude_reconciled"?: boolean } };
+"exportSearchedTransactions": { query?: { "date_from"?: string; "date_to"?: string; "category"?: Category; "source"?: Source; "account_id"?: string; "flow_type"?: FlowType; "exclude_reconciled"?: boolean }; body: TransactionKeywordSearch };
 "exportMonthlyPdf": { query: { "month": string } };
 "scanRuleSuggestions": { body: RuleSuggestionScanInput };
 "applyRuleSuggestions": { body: RuleSuggestionApplyInput };
+"openAssistantConversation": { body: AssistantOpenInput };
+"getAssistantConversation": { path: { "conversation_id": string } };
+"closeAssistantConversation": { path: { "conversation_id": string } };
+"sendAssistantMessage": { path: { "conversation_id": string }; body: AssistantMessageInput };
+"decideAssistantAction": { path: { "conversation_id": string; "action_id": string }; body: AssistantDecisionInput };
+"getAssistantReceipt": { path: { "conversation_id": string; "request_id": string } };
+"getAssistantActiveHistory": { query?: { "limit"?: number; "before"?: number } };
+"resumeAssistantConversation": { body: AssistantOpenInput };
+"listAssistantHistory": { query?: { "limit"?: number } };
+"getAssistantHistory": { path: { "conversation_id": string }; query?: { "limit"?: number; "before"?: number } };
+"clearAssistantCloudContext": { path: { "conversation_id": string }; body: AssistantOpenInput };
+"searchTransactions": { query?: { "date_from"?: string; "date_to"?: string; "category"?: Category; "source"?: Source; "account_id"?: string; "flow_type"?: FlowType; "page"?: number; "page_size"?: number; "exclude_reconciled"?: boolean }; body: TransactionKeywordSearch };
 };
 export type OperationResults = {
 "health": { "status": "ok" };
@@ -98,12 +142,26 @@ export type OperationResults = {
 "listRules": RuleList;
 "createRule": ClassificationRule;
 "patchRule": ClassificationRule;
+"deleteRule": undefined;
 "getMonthlyReport": MonthlyReport;
 "putBudget": Budget;
 "exportTransactions": Blob;
+"exportSearchedTransactions": Blob;
 "exportMonthlyPdf": Blob;
 "scanRuleSuggestions": RuleSuggestionScanResult;
 "applyRuleSuggestions": RuleSuggestionApplyResult;
+"openAssistantConversation": AssistantConversation;
+"getAssistantConversation": AssistantConversation;
+"closeAssistantConversation": undefined;
+"sendAssistantMessage": AssistantReply;
+"decideAssistantAction": AssistantReply;
+"getAssistantReceipt": AssistantReply;
+"getAssistantActiveHistory": AssistantHistoryPage;
+"resumeAssistantConversation": AssistantHistoryResume;
+"listAssistantHistory": AssistantHistoryList;
+"getAssistantHistory": AssistantHistoryPage;
+"clearAssistantCloudContext": undefined;
+"searchTransactions": TransactionPage;
 };
 type OperationId = keyof OperationArgs;
 const OPERATIONS = {
@@ -235,6 +293,14 @@ const OPERATIONS = {
     "binary": false,
     "csrf": true
   },
+  "deleteRule": {
+    "path": "/api/classification-rules/{id}",
+    "method": "DELETE",
+    "media": null,
+    "status": 204,
+    "binary": false,
+    "csrf": true
+  },
   "getMonthlyReport": {
     "path": "/api/reports/monthly",
     "method": "GET",
@@ -259,6 +325,14 @@ const OPERATIONS = {
     "binary": true,
     "csrf": false
   },
+  "exportSearchedTransactions": {
+    "path": "/api/exports/transactions.csv",
+    "method": "POST",
+    "media": "application/json",
+    "status": 200,
+    "binary": true,
+    "csrf": true
+  },
   "exportMonthlyPdf": {
     "path": "/api/exports/monthly.pdf",
     "method": "GET",
@@ -282,6 +356,102 @@ const OPERATIONS = {
     "status": 200,
     "binary": false,
     "csrf": true
+  },
+  "openAssistantConversation": {
+    "path": "/api/assistant/conversations",
+    "method": "POST",
+    "media": "application/json",
+    "status": 201,
+    "binary": false,
+    "csrf": true
+  },
+  "getAssistantConversation": {
+    "path": "/api/assistant/conversations/{conversation_id}",
+    "method": "GET",
+    "media": null,
+    "status": 200,
+    "binary": false,
+    "csrf": false
+  },
+  "closeAssistantConversation": {
+    "path": "/api/assistant/conversations/{conversation_id}",
+    "method": "DELETE",
+    "media": null,
+    "status": 204,
+    "binary": false,
+    "csrf": true
+  },
+  "sendAssistantMessage": {
+    "path": "/api/assistant/conversations/{conversation_id}/messages",
+    "method": "POST",
+    "media": "application/json",
+    "status": 200,
+    "binary": false,
+    "csrf": true
+  },
+  "decideAssistantAction": {
+    "path": "/api/assistant/conversations/{conversation_id}/actions/{action_id}/decision",
+    "method": "POST",
+    "media": "application/json",
+    "status": 200,
+    "binary": false,
+    "csrf": true
+  },
+  "getAssistantReceipt": {
+    "path": "/api/assistant/conversations/{conversation_id}/requests/{request_id}",
+    "method": "GET",
+    "media": null,
+    "status": 200,
+    "binary": false,
+    "csrf": false
+  },
+  "getAssistantActiveHistory": {
+    "path": "/api/assistant/conversations/active/history",
+    "method": "GET",
+    "media": null,
+    "status": 200,
+    "binary": false,
+    "csrf": false
+  },
+  "resumeAssistantConversation": {
+    "path": "/api/assistant/conversations/active/resume",
+    "method": "POST",
+    "media": "application/json",
+    "status": 200,
+    "binary": false,
+    "csrf": true
+  },
+  "listAssistantHistory": {
+    "path": "/api/assistant/conversations/history",
+    "method": "GET",
+    "media": null,
+    "status": 200,
+    "binary": false,
+    "csrf": false
+  },
+  "getAssistantHistory": {
+    "path": "/api/assistant/conversations/{conversation_id}/history",
+    "method": "GET",
+    "media": null,
+    "status": 200,
+    "binary": false,
+    "csrf": false
+  },
+  "clearAssistantCloudContext": {
+    "path": "/api/assistant/conversations/{conversation_id}/context/clear",
+    "method": "POST",
+    "media": "application/json",
+    "status": 204,
+    "binary": false,
+    "csrf": true
+  },
+  "searchTransactions": {
+    "path": "/api/transactions/search",
+    "method": "POST",
+    "media": "application/json",
+    "status": 200,
+    "binary": false,
+    "csrf": true
   }
 } as const;
 
@@ -291,7 +461,7 @@ export class ApiError extends globalThis.Error {
   constructor(public status: number, public payload: ApiErrorResponse) { super(payload.error.message); }
 }
 type RuntimeArgs = { path?: Record<string,string>; query?: Record<string,unknown>; body?: unknown };
-export async function callApi<K extends OperationId>(operation: K, args: OperationArgs[K], csrfToken?: string): Promise<OperationResults[K]> {
+export async function callApi<K extends OperationId>(operation: K, args: OperationArgs[K], csrfToken?: string, signal?: AbortSignal): Promise<OperationResults[K]> {
   const meta = OPERATIONS[operation];
   const runtime = args as RuntimeArgs;
   let path: string = meta.path;
@@ -310,7 +480,7 @@ export async function callApi<K extends OperationId>(operation: K, args: Operati
     body = form;
   } else if (meta.media === "application/json") { headers["Content-Type"]="application/json"; body=JSON.stringify(runtime.body); }
   const url=baseUrl+path+(query.size ? "?"+query.toString() : "");
-  const response=await fetch(url,{method:meta.method,headers,body,credentials:"include"});
+  const response=await fetch(url,{method:meta.method,headers,body,credentials:"include",...(signal ? {signal} : {})});
   if (!response.ok) {
     const payload = await response.json().catch(() => null) as ApiErrorResponse | null;
     throw new ApiError(response.status,payload?.error ? payload : {error:{code:"INVALID_ERROR_RESPONSE",message:"服务器返回了非约定错误",details:{}}});
@@ -332,14 +502,28 @@ export function retryImport(args: OperationArgs["retryImport"], csrfToken?: stri
 export function confirmImport(args: OperationArgs["confirmImport"], csrfToken?: string): Promise<OperationResults["confirmImport"]> { return callApi("confirmImport", args, csrfToken); }
 export function resolveImportMissing(args: OperationArgs["resolveImportMissing"], csrfToken?: string): Promise<OperationResults["resolveImportMissing"]> { return callApi("resolveImportMissing", args, csrfToken); }
 export function checkImportDuplicates(args: OperationArgs["checkImportDuplicates"], csrfToken?: string): Promise<OperationResults["checkImportDuplicates"]> { return callApi("checkImportDuplicates", args, csrfToken); }
-export function listTransactions(args: OperationArgs["listTransactions"], csrfToken?: string): Promise<OperationResults["listTransactions"]> { return callApi("listTransactions", args, csrfToken); }
+export function listTransactions(args: OperationArgs["listTransactions"], csrfToken?: string, signal?: AbortSignal): Promise<OperationResults["listTransactions"]> { return callApi("listTransactions", args, csrfToken, signal); }
 export function patchTransaction(args: OperationArgs["patchTransaction"], csrfToken?: string): Promise<OperationResults["patchTransaction"]> { return callApi("patchTransaction", args, csrfToken); }
 export function listRules(args: OperationArgs["listRules"], csrfToken?: string): Promise<OperationResults["listRules"]> { return callApi("listRules", args, csrfToken); }
 export function createRule(args: OperationArgs["createRule"], csrfToken?: string): Promise<OperationResults["createRule"]> { return callApi("createRule", args, csrfToken); }
 export function patchRule(args: OperationArgs["patchRule"], csrfToken?: string): Promise<OperationResults["patchRule"]> { return callApi("patchRule", args, csrfToken); }
+export function deleteRule(args: OperationArgs["deleteRule"], csrfToken?: string): Promise<OperationResults["deleteRule"]> { return callApi("deleteRule", args, csrfToken); }
 export function getMonthlyReport(args: OperationArgs["getMonthlyReport"], csrfToken?: string): Promise<OperationResults["getMonthlyReport"]> { return callApi("getMonthlyReport", args, csrfToken); }
 export function putBudget(args: OperationArgs["putBudget"], csrfToken?: string): Promise<OperationResults["putBudget"]> { return callApi("putBudget", args, csrfToken); }
 export function exportTransactions(args: OperationArgs["exportTransactions"], csrfToken?: string): Promise<OperationResults["exportTransactions"]> { return callApi("exportTransactions", args, csrfToken); }
+export function exportSearchedTransactions(args: OperationArgs["exportSearchedTransactions"], csrfToken?: string): Promise<OperationResults["exportSearchedTransactions"]> { return callApi("exportSearchedTransactions", args, csrfToken); }
 export function exportMonthlyPdf(args: OperationArgs["exportMonthlyPdf"], csrfToken?: string): Promise<OperationResults["exportMonthlyPdf"]> { return callApi("exportMonthlyPdf", args, csrfToken); }
 export function scanRuleSuggestions(args: OperationArgs["scanRuleSuggestions"], csrfToken?: string): Promise<OperationResults["scanRuleSuggestions"]> { return callApi("scanRuleSuggestions", args, csrfToken); }
 export function applyRuleSuggestions(args: OperationArgs["applyRuleSuggestions"], csrfToken?: string): Promise<OperationResults["applyRuleSuggestions"]> { return callApi("applyRuleSuggestions", args, csrfToken); }
+export function openAssistantConversation(args: OperationArgs["openAssistantConversation"], csrfToken?: string): Promise<OperationResults["openAssistantConversation"]> { return callApi("openAssistantConversation", args, csrfToken); }
+export function getAssistantConversation(args: OperationArgs["getAssistantConversation"], csrfToken?: string): Promise<OperationResults["getAssistantConversation"]> { return callApi("getAssistantConversation", args, csrfToken); }
+export function closeAssistantConversation(args: OperationArgs["closeAssistantConversation"], csrfToken?: string): Promise<OperationResults["closeAssistantConversation"]> { return callApi("closeAssistantConversation", args, csrfToken); }
+export function sendAssistantMessage(args: OperationArgs["sendAssistantMessage"], csrfToken?: string): Promise<OperationResults["sendAssistantMessage"]> { return callApi("sendAssistantMessage", args, csrfToken); }
+export function decideAssistantAction(args: OperationArgs["decideAssistantAction"], csrfToken?: string): Promise<OperationResults["decideAssistantAction"]> { return callApi("decideAssistantAction", args, csrfToken); }
+export function getAssistantReceipt(args: OperationArgs["getAssistantReceipt"], csrfToken?: string): Promise<OperationResults["getAssistantReceipt"]> { return callApi("getAssistantReceipt", args, csrfToken); }
+export function getAssistantActiveHistory(args: OperationArgs["getAssistantActiveHistory"], csrfToken?: string): Promise<OperationResults["getAssistantActiveHistory"]> { return callApi("getAssistantActiveHistory", args, csrfToken); }
+export function resumeAssistantConversation(args: OperationArgs["resumeAssistantConversation"], csrfToken?: string): Promise<OperationResults["resumeAssistantConversation"]> { return callApi("resumeAssistantConversation", args, csrfToken); }
+export function listAssistantHistory(args: OperationArgs["listAssistantHistory"], csrfToken?: string): Promise<OperationResults["listAssistantHistory"]> { return callApi("listAssistantHistory", args, csrfToken); }
+export function getAssistantHistory(args: OperationArgs["getAssistantHistory"], csrfToken?: string): Promise<OperationResults["getAssistantHistory"]> { return callApi("getAssistantHistory", args, csrfToken); }
+export function clearAssistantCloudContext(args: OperationArgs["clearAssistantCloudContext"], csrfToken?: string): Promise<OperationResults["clearAssistantCloudContext"]> { return callApi("clearAssistantCloudContext", args, csrfToken); }
+export function searchTransactions(args: OperationArgs["searchTransactions"], csrfToken?: string, signal?: AbortSignal): Promise<OperationResults["searchTransactions"]> { return callApi("searchTransactions", args, csrfToken, signal); }

@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import calendar
+from dataclasses import dataclass
 from datetime import date, datetime
 
 from sqlalchemy import or_, select
@@ -176,8 +177,21 @@ def _evidence(
     )
 
 
-def build_monthly_report(db: Session, user_id: str, month: str, key: str) -> MonthlyReport:
-    """正式统计与净支出拆账来自同一组已确认流水。"""
+@dataclass
+class MonthlyLedger:
+    stored: dict
+    ordered: list
+    excluded_by: dict[str, str]
+    raw_rows: dict[str, dict]
+    days: dict[str, date]
+    evidence_complete: bool
+
+    def included(self) -> dict[str, dict]:
+        return included_monthly_rows(self.raw_rows, self.excluded_by)
+
+
+def load_monthly_ledger(db: Session, user_id: str, month: str, key: str) -> MonthlyLedger:
+    """Read the same confirmed, owned and reconciled projection for reports and tools."""
     stored, ordered = collect_monthly_input(db.execute(monthly_input_statement(user_id, month)))
     excluded_by = monthly_exclusions(stored, ordered)
     raw_rows: dict[str, dict] = {}
@@ -195,9 +209,18 @@ def build_monthly_report(db: Session, user_id: str, month: str, key: str) -> Mon
         raw_rows[txn_id] = row
         days[txn_id] = day
 
-    rows = included_monthly_rows(raw_rows, excluded_by)
+    return MonthlyLedger(stored, ordered, excluded_by, raw_rows, days, evidence_complete)
+
+
+def build_monthly_report(
+    db: Session, user_id: str, month: str, key: str, *, ledger: MonthlyLedger | None = None,
+) -> MonthlyReport:
+    """正式统计与净支出拆账来自同一组已确认流水。"""
+    ledger = ledger or load_monthly_ledger(db, user_id, month, key)
+    rows = ledger.included()
+    days = ledger.days
     totals = compute_totals(list(rows.values()))
-    evidence = _evidence(stored, ordered, excluded_by, raw_rows, days, totals) if evidence_complete else None
+    evidence = _evidence(ledger.stored, ledger.ordered, ledger.excluded_by, ledger.raw_rows, days, totals) if ledger.evidence_complete else None
 
     by_category: dict[str, int] = {}
     daily: dict[date, dict[str, int]] = {}
@@ -261,7 +284,7 @@ def build_monthly_report(db: Session, user_id: str, month: str, key: str) -> Mon
         daily_trend=trend,
         budgets=_budget_statuses(db, user_id, month, key, net_by_category, order),
         net_expense_evidence=evidence,
-        **({} if evidence_complete else {"net_expense_evidence_unavailable_reason": "excluded_data_unreadable"}),
+        **({} if ledger.evidence_complete else {"net_expense_evidence_unavailable_reason": "excluded_data_unreadable"}),
     )
 
 

@@ -69,7 +69,7 @@ class MerchantGroup:
         return bool(self.expenses) and not self.mixed_flow
 
 
-def _is_channel(source: str, merchant: str) -> bool:
+def is_channel_merchant(source: str, merchant: str) -> bool:
     if _channel_key(merchant) in _CHANNEL_KEYS:
         return True
     if source != Source.bank.value:
@@ -79,7 +79,7 @@ def _is_channel(source: str, merchant: str) -> bool:
     return _channel_key(first) in _CHANNEL_KEYS
 
 
-def _is_usable_merchant(merchant: str) -> bool:
+def is_usable_rule_merchant(merchant: str) -> bool:
     return (
         0 < len(merchant) <= 120
         and merchant not in _PLACEHOLDERS
@@ -121,10 +121,10 @@ def _read_window(
         merchant_key = (source, merchant)
         if source not in _SOURCES:
             exclusions.ineligible_transactions += 1
-        elif _is_channel(source, merchant):
+        elif is_channel_merchant(source, merchant):
             channel_groups.add(merchant_key)
             exclusions.aggregator_transactions += 1
-        elif not _is_usable_merchant(merchant):
+        elif not is_usable_rule_merchant(merchant):
             exclusions.ineligible_transactions += 1
         else:
             group = groups.setdefault(merchant_key, MerchantGroup())
@@ -217,7 +217,7 @@ def _read_candidate(token: str, user_id: str, key: str) -> RuleKey:
     source, merchant, expires = payload.get("source"), payload.get("merchant"), payload.get("expires")
     if (payload.get("purpose") != _TOKEN_PURPOSE or payload.get("user_id") != user_id
         or not isinstance(source, str) or source not in _SOURCES
-        or not isinstance(merchant, str) or not _is_usable_merchant(merchant)
+        or not isinstance(merchant, str) or not is_usable_rule_merchant(merchant)
         or normalize_merchant(merchant) != merchant or type(expires) is not int):
         raise unavailable
     if expires <= utcnow().timestamp():

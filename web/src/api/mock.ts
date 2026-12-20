@@ -51,12 +51,20 @@ const csvColumns = [
   "source_transaction_id",
 ] as const satisfies readonly (keyof SDK.Transaction)[];
 
-function matchingTransactions(query: TransactionFilters) {
+function matchingTransactions(query: TransactionFilters, keyword?: string) {
+  const terms = keyword?.normalize("NFKC").trim().toLowerCase().split(/\s+/).filter(Boolean) ?? [];
   return transactions
     .filter((item) => {
       if (query.category && item.category !== query.category) return false;
       if (query.source && item.source !== query.source) return false;
       if (query.flow_type && item.flow_type !== query.flow_type) return false;
+      if (query.account_id && item.account_id !== query.account_id) return false;
+      if (query.exclude_reconciled && item.excluded_from_stats) return false;
+      if (terms.length) {
+        const values = [item.merchant, item.description, item.source_transaction_id]
+          .map(value => value?.normalize("NFKC").toLowerCase() ?? "");
+        if (!terms.every(term => values.some(value => value.includes(term)))) return false;
+      }
       if (!query.date_from && !query.date_to) return true;
       const day = shanghaiDate.format(new Date(item.occurred_at));
       return (
@@ -79,6 +87,31 @@ function csvCell(value: string | number | null) {
   return /[",\r\n]/.test(safeText)
     ? `"${safeText.replaceAll('"', '""')}"`
     : safeText;
+}
+
+function transactionPage(query: TransactionFilters & { page?: number; page_size?: number }, keyword?: string) {
+  const filtered = matchingTransactions(query, keyword);
+  const page = query.page ?? 1;
+  const size = query.page_size ?? 50;
+  return { items: filtered.slice((page - 1) * size, page * size), total: filtered.length, page, page_size: size };
+}
+
+function transactionCsv(query: TransactionFilters, keyword?: string) {
+  const rows = matchingTransactions(query, keyword).map((transaction) =>
+    csvColumns.map((column) => csvCell(transaction[column])).join(","),
+  );
+  return new Blob(["\uFEFF", [csvColumns.join(","), ...rows].join("\r\n"), "\r\n"], {
+    type: "text/csv;charset=utf-8",
+  });
+}
+
+function ruleIndex(id: string, version: number) {
+  const index = rules.findIndex(rule => rule.id === id);
+  if (index < 0) throw new SDK.ApiError(404, { error: { code: "RESOURCE_NOT_FOUND", message: "资源不存在", details: {} } });
+  if (rules[index].version !== version) throw new SDK.ApiError(409, {
+    error: { code: "VERSION_CONFLICT", message: "规则已被修改", details: { current_version: rules[index].version } },
+  });
+  return index;
 }
 
 export const mock = {
@@ -166,16 +199,11 @@ export const mock = {
   },
   async listTransactions(args: SDK.OperationArgs["listTransactions"]) {
     await wait();
-    const q = args.query ?? {};
-    const filtered = matchingTransactions(q);
-    const page = q.page ?? 1,
-      size = q.page_size ?? 50;
-    return {
-      items: filtered.slice((page - 1) * size, page * size),
-      total: filtered.length,
-      page,
-      page_size: size,
-    };
+    return transactionPage(args.query ?? {});
+  },
+  async searchTransactions(args: SDK.OperationArgs["searchTransactions"]) {
+    await wait();
+    return transactionPage(args.query ?? {}, args.body.keyword);
   },
   async patchTransaction(args: SDK.OperationArgs["patchTransaction"]) {
     const index = transactions.findIndex((x) => x.id === args.path.id);
@@ -251,9 +279,14 @@ export const mock = {
     return created;
   },
   async patchRule(args: SDK.OperationArgs["patchRule"]) {
-    const i = rules.findIndex((x) => x.id === args.path.id);
-    rules[i] = { ...rules[i], ...args.body, version: rules[i].version + 1 };
+    const { expected_version, ...changes } = args.body;
+    const i = ruleIndex(args.path.id, expected_version);
+    rules[i] = { ...rules[i], ...changes, version: rules[i].version + 1 };
     return rules[i];
+  },
+  async deleteRule(args: SDK.OperationArgs["deleteRule"]) {
+    const i = ruleIndex(args.path.id, args.query.expected_version);
+    rules.splice(i, 1);
   },
   async getMonthlyReport(
     args: SDK.OperationArgs["getMonthlyReport"],
@@ -331,13 +364,10 @@ export const mock = {
     return { ...budget };
   },
   async exportTransactions(args: SDK.OperationArgs["exportTransactions"]) {
-    const rows = matchingTransactions(args.query ?? {}).map((transaction) =>
-      csvColumns.map((column) => csvCell(transaction[column])).join(","),
-    );
-    const csv = [csvColumns.join(","), ...rows].join("\r\n");
-    return new Blob(["\uFEFF", csv, "\r\n"], {
-      type: "text/csv;charset=utf-8",
-    });
+    return transactionCsv(args.query ?? {});
+  },
+  async exportSearchedTransactions(args: SDK.OperationArgs["exportSearchedTransactions"]) {
+    return transactionCsv(args.query ?? {}, args.body.keyword);
   },
   async exportMonthlyPdf() {
     return new Blob(["合成演示不提供 PDF，请连接真实后端导出。"], {

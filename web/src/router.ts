@@ -51,7 +51,7 @@ const router = createRouter({
     { path: "/rules", component: Rules },
     { path: "/accounts", component: Accounts },
     { path: "/reconciliation", component: Reconciliation },
-    { path: "/sync", component: SyncCenter },
+    { path: "/sync", alias: "/auto-sync", component: SyncCenter },
     { path: "/:pathMatch(.*)*", redirect: "/report" },
   ],
 });

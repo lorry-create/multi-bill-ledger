@@ -104,8 +104,10 @@ def list_rules(db: Session, user_id: str, key: str) -> RuleList:
 
 
 def load_owned(db: Session, user_id: str, rule_id: str) -> models.ClassificationRule:
-    record = db.get(models.ClassificationRule, rule_id)
-    if record is None or record.user_id != user_id:
+    record = db.scalar(select(models.ClassificationRule).where(
+        models.ClassificationRule.id == rule_id, models.ClassificationRule.user_id == user_id,
+    ).execution_options(populate_existing=True))
+    if record is None:
         raise _not_found()
     return record
 
@@ -118,6 +120,21 @@ def lock_rule_owner(db: Session, user_id: str) -> None:
         .values(is_active=models.User.is_active)
         .execution_options(synchronize_session=False)
     )
+
+
+def _load_rule_for_change(db: Session, user_id: str, rule_id: str, expected_version: int) -> models.ClassificationRule:
+    lock_rule_owner(db, user_id)
+    record = load_owned(db, user_id, rule_id)
+    if expected_version != record.version:
+        raise ApiError("VERSION_CONFLICT", 409, "规则已被其他操作修改",
+                       ErrorDetails(current_version=record.version))
+    return record
+
+
+def delete_rule(db: Session, *, user_id: str, rule_id: str, expected_version: int) -> None:
+    record = _load_rule_for_change(db, user_id, rule_id, expected_version)
+    db.delete(record)
+    db.commit()
 
 
 def _encode_rule(key: str, merchant_normalized: str, category: str, enabled: bool) -> str:
@@ -242,15 +259,7 @@ def patch_rule(
             "enabled", "RULE_PATCH_EMPTY", "至少提供 enabled 或 category 之一"
         )
 
-    record = load_owned(db, user_id, rule_id)
-
-    if payload.expected_version != record.version:
-        raise ApiError(
-            "VERSION_CONFLICT",
-            409,
-            "规则已被其他操作修改",
-            ErrorDetails(current_version=record.version),
-        )
+    record = _load_rule_for_change(db, user_id, rule_id, payload.expected_version)
 
     try:
         stored = decrypt_json(key, record.encrypted_payload)
@@ -273,25 +282,18 @@ def patch_rule(
         enabled_value = payload.enabled
 
     # 加密区与明文列同步写：明文列是读取真相，加密区补一致以免两处水位漂移
-    record.encrypted_payload = encrypt_json(
-        key,
-        {
-            "merchant_normalized": stored.get("merchant_normalized"),
-            "category": category_value,
-            "enabled": enabled_value,
-        },
-    )
+    updated = {"merchant_normalized": stored.get("merchant_normalized"), "category": category_value,
+               "enabled": enabled_value}
+    record.encrypted_payload = encrypt_json(key, updated)
     record.enabled = enabled_value
     record.version += 1
     record.updated_at = utcnow()
 
-    db.commit()
-    db.refresh(record)
-
-    item = _to_contract(record, decrypt_json(key, record.encrypted_payload))
+    item = _to_contract(record, updated)
     if item is None:  # pragma: no cover - 刚写入的值不可能非法
         raise _unprocessable("category", "RULE_CATEGORY_INVALID", "类别代码不合法")
+    db.commit()
     return item
 
 
-__all__ = ["create_rule", "insert_rule", "list_rules", "load_owned", "lock_rule_owner", "patch_rule", "upsert_rule"]
+__all__ = ["create_rule", "delete_rule", "insert_rule", "list_rules", "load_owned", "lock_rule_owner", "patch_rule", "upsert_rule"]

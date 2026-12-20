@@ -1600,6 +1600,548 @@
           }
         }
       }
+    },
+    {
+      "case_id": "openAssistantConversation_success",
+      "operation_id": "openAssistantConversation",
+      "method": "POST",
+      "path_template": "/api/assistant/conversations",
+      "request": {
+        "headers": {
+          "X-CSRF-Token": "csrf_synthetic",
+          "Content-Type": "application/json"
+        },
+        "body": {}
+      },
+      "response": {
+        "status": 201,
+        "headers": {
+          "X-Contract-Version": "0.2.0",
+          "Cache-Control": "private, no-store",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "conversation_id": "3ca0ca27-1d04-420d-9ae6-81a4dd1e904a",
+          "revision": 0,
+          "expires_at": "2026-12-19T16:30:00+08:00",
+          "pending_action": null
+        }
+      }
+    },
+    {
+      "case_id": "getAssistantConversation_success",
+      "operation_id": "getAssistantConversation",
+      "method": "GET",
+      "path_template": "/api/assistant/conversations/{conversation_id}",
+      "request": {
+        "headers": {},
+        "path": {
+          "conversation_id": "3ca0ca27-1d04-420d-9ae6-81a4dd1e904a"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "X-Contract-Version": "0.2.0",
+          "Cache-Control": "private, no-store",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "conversation_id": "3ca0ca27-1d04-420d-9ae6-81a4dd1e904a",
+          "revision": 0,
+          "expires_at": "2026-12-19T16:30:00+08:00",
+          "pending_action": null
+        }
+      }
+    },
+    {
+      "case_id": "sendAssistantMessage_success",
+      "operation_id": "sendAssistantMessage",
+      "method": "POST",
+      "path_template": "/api/assistant/conversations/{conversation_id}/messages",
+      "request": {
+        "headers": {
+          "X-CSRF-Token": "csrf_synthetic",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "request_id": "27306f22-9076-4bae-9bc8-d03c7bc8f6d2",
+          "expected_revision": 0,
+          "input": {
+            "kind": "user_text",
+            "text": "2026年11月净支出多少，和上月对比怎样？"
+          }
+        },
+        "path": {
+          "conversation_id": "3ca0ca27-1d04-420d-9ae6-81a4dd1e904a"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "X-Contract-Version": "0.2.0",
+          "Cache-Control": "private, no-store",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "conversation_id": "3ca0ca27-1d04-420d-9ae6-81a4dd1e904a",
+          "request_id": "27306f22-9076-4bae-9bc8-d03c7bc8f6d2",
+          "revision": 1,
+          "mode": "local",
+          "degradation": null,
+          "message": {
+            "id": "a4f91bd4-ed5d-4fd5-abdf-831df7842749",
+            "kind": "answer",
+            "text": "2026 年 11 月净支出 ¥87.00，较 10 月整月增加 ¥13.00。",
+            "chart": {
+              "version": 1,
+              "kind": "bar",
+              "title": "两个月的净支出",
+              "unit": "fen",
+              "metric": "net_expense",
+              "period": {
+                "start_month": "2026-10",
+                "end_month": "2026-11"
+              },
+              "points": [
+                {
+                  "key": "2026-10",
+                  "label": "10 月",
+                  "value_fen": 7400
+                },
+                {
+                  "key": "2026-11",
+                  "label": "11 月",
+                  "value_fen": 8700
+                }
+              ]
+            },
+            "pending_action": null,
+            "client_action": null,
+            "clarification": null,
+            "sources": [
+              {
+                "id": "ledger_report",
+                "label": "本人已确认账单"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "case_id": "sendAssistantMessage_unified_cloud_success",
+      "operation_id": "sendAssistantMessage",
+      "method": "POST",
+      "path_template": "/api/assistant/conversations/{conversation_id}/messages",
+      "request": {
+        "headers": {
+          "X-CSRF-Token": "csrf_synthetic",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "request_id": "27306f22-9076-4bae-9bc8-d03c7bc8f6d2",
+          "expected_revision": 0,
+          "input": {
+            "kind": "user_text",
+            "text": "日常消费怎么控制？",
+            "allow_cloud": true
+          }
+        },
+        "path": {
+          "conversation_id": "3ca0ca27-1d04-420d-9ae6-81a4dd1e904a"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "X-Contract-Version": "0.2.0",
+          "Cache-Control": "private, no-store",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "conversation_id": "3ca0ca27-1d04-420d-9ae6-81a4dd1e904a",
+          "request_id": "27306f22-9076-4bae-9bc8-d03c7bc8f6d2",
+          "revision": 1,
+          "mode": "cloud_public",
+          "degradation": null,
+          "message": {
+            "id": "a4f91bd4-ed5d-4fd5-abdf-831df7842749",
+            "kind": "answer",
+            "text": "给弹性消费设周限额，非急需物品隔一天再决定。",
+            "chart": null,
+            "pending_action": null,
+            "client_action": null,
+            "clarification": null,
+            "sources": []
+          }
+        }
+      }
+    },
+    {
+      "case_id": "decideAssistantAction_success",
+      "operation_id": "decideAssistantAction",
+      "method": "POST",
+      "path_template": "/api/assistant/conversations/{conversation_id}/actions/{action_id}/decision",
+      "request": {
+        "headers": {
+          "X-CSRF-Token": "csrf_synthetic",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "request_id": "660bd068-67d7-41ad-9506-bae275ac4794",
+          "expected_revision": 2,
+          "decision": "confirm"
+        },
+        "path": {
+          "conversation_id": "3ca0ca27-1d04-420d-9ae6-81a4dd1e904a",
+          "action_id": "81ebbf41-cdf5-40d8-af66-a79f235f973a"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "X-Contract-Version": "0.2.0",
+          "Cache-Control": "private, no-store",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "conversation_id": "3ca0ca27-1d04-420d-9ae6-81a4dd1e904a",
+          "request_id": "660bd068-67d7-41ad-9506-bae275ac4794",
+          "revision": 3,
+          "mode": "local",
+          "degradation": null,
+          "message": {
+            "id": "78ff80f8-208f-4ede-a575-21fcf10454ca",
+            "kind": "notice",
+            "text": "已授权本次采集。将打开自动同步页检查助手并发起任务。",
+            "chart": null,
+            "pending_action": null,
+            "client_action": {
+              "action_id": "81ebbf41-cdf5-40d8-af66-a79f235f973a",
+              "kind": "start_sync",
+              "route": "/auto-sync",
+              "expires_at": "2026-12-19T16:01:30+08:00",
+              "request_id": "e6888064-9861-4485-92f0-bec15d8269fc",
+              "params": {
+                "source": "bank",
+                "start_month": "2026-12",
+                "end_month": "2026-12",
+                "account_id": "eedc84fa-106c-45a1-825f-94824b31ad7e",
+                "require_review": true
+              }
+            },
+            "clarification": null,
+            "sources": []
+          }
+        }
+      }
+    },
+    {
+      "case_id": "getAssistantReceipt_success",
+      "operation_id": "getAssistantReceipt",
+      "method": "GET",
+      "path_template": "/api/assistant/conversations/{conversation_id}/requests/{request_id}",
+      "request": {
+        "headers": {},
+        "path": {
+          "conversation_id": "3ca0ca27-1d04-420d-9ae6-81a4dd1e904a",
+          "request_id": "27306f22-9076-4bae-9bc8-d03c7bc8f6d2"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "X-Contract-Version": "0.2.0",
+          "Cache-Control": "private, no-store",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "conversation_id": "3ca0ca27-1d04-420d-9ae6-81a4dd1e904a",
+          "request_id": "27306f22-9076-4bae-9bc8-d03c7bc8f6d2",
+          "revision": 1,
+          "mode": "local",
+          "degradation": null,
+          "message": {
+            "id": "a4f91bd4-ed5d-4fd5-abdf-831df7842749",
+            "kind": "answer",
+            "text": "2026 年 11 月净支出 ¥87.00，较 10 月整月增加 ¥13.00。",
+            "chart": {
+              "version": 1,
+              "kind": "bar",
+              "title": "两个月的净支出",
+              "unit": "fen",
+              "metric": "net_expense",
+              "period": {
+                "start_month": "2026-10",
+                "end_month": "2026-11"
+              },
+              "points": [
+                {
+                  "key": "2026-10",
+                  "label": "10 月",
+                  "value_fen": 7400
+                },
+                {
+                  "key": "2026-11",
+                  "label": "11 月",
+                  "value_fen": 8700
+                }
+              ]
+            },
+            "pending_action": null,
+            "client_action": null,
+            "clarification": null,
+            "sources": [
+              {
+                "id": "ledger_report",
+                "label": "本人已确认账单"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "case_id": "closeAssistantConversation_success",
+      "operation_id": "closeAssistantConversation",
+      "method": "DELETE",
+      "path_template": "/api/assistant/conversations/{conversation_id}",
+      "request": {
+        "headers": {
+          "X-CSRF-Token": "csrf_synthetic"
+        },
+        "path": {
+          "conversation_id": "3ca0ca27-1d04-420d-9ae6-81a4dd1e904a"
+        }
+      },
+      "response": {
+        "status": 204,
+        "headers": {
+          "X-Contract-Version": "0.2.0",
+          "Cache-Control": "private, no-store"
+        }
+      }
+    },
+    {
+      "case_id": "getAssistantActiveHistory_success",
+      "operation_id": "getAssistantActiveHistory",
+      "method": "GET",
+      "path_template": "/api/assistant/conversations/active/history",
+      "request": {
+        "headers": {}
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "X-Contract-Version": "0.2.0",
+          "Cache-Control": "private, no-store",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "conversation": null,
+          "entries": [],
+          "next_before": null
+        }
+      }
+    },
+    {
+      "case_id": "resumeAssistantConversation_success",
+      "operation_id": "resumeAssistantConversation",
+      "method": "POST",
+      "path_template": "/api/assistant/conversations/active/resume",
+      "request": {
+        "headers": {
+          "X-CSRF-Token": "csrf_synthetic",
+          "Content-Type": "application/json"
+        },
+        "body": {}
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "X-Contract-Version": "0.2.0",
+          "Cache-Control": "private, no-store",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "conversation": null
+        }
+      }
+    },
+    {
+      "case_id": "listAssistantHistory_success",
+      "operation_id": "listAssistantHistory",
+      "method": "GET",
+      "path_template": "/api/assistant/conversations/history",
+      "request": {
+        "headers": {}
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "X-Contract-Version": "0.2.0",
+          "Cache-Control": "private, no-store",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "threads": []
+        }
+      }
+    },
+    {
+      "case_id": "getAssistantHistory_success",
+      "operation_id": "getAssistantHistory",
+      "method": "GET",
+      "path_template": "/api/assistant/conversations/{conversation_id}/history",
+      "request": {
+        "headers": {},
+        "path": {
+          "conversation_id": "3ca0ca27-1d04-420d-9ae6-81a4dd1e904a"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "X-Contract-Version": "0.2.0",
+          "Cache-Control": "private, no-store",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "conversation": null,
+          "entries": [],
+          "next_before": null
+        }
+      }
+    },
+    {
+      "case_id": "clearAssistantCloudContext_success",
+      "operation_id": "clearAssistantCloudContext",
+      "method": "POST",
+      "path_template": "/api/assistant/conversations/{conversation_id}/context/clear",
+      "request": {
+        "headers": {
+          "X-CSRF-Token": "csrf_synthetic",
+          "Content-Type": "application/json"
+        },
+        "body": {},
+        "path": {
+          "conversation_id": "3ca0ca27-1d04-420d-9ae6-81a4dd1e904a"
+        }
+      },
+      "response": {
+        "status": 204,
+        "headers": {
+          "X-Contract-Version": "0.2.0",
+          "Cache-Control": "private, no-store"
+        }
+      }
+    },
+    {
+      "case_id": "searchTransactions_success",
+      "operation_id": "searchTransactions",
+      "method": "POST",
+      "path_template": "/api/transactions/search",
+      "request": {
+        "headers": {
+          "Content-Type": "application/json",
+          "X-CSRF-Token": "synthetic-csrf-token"
+        },
+        "query": {
+          "date_from": "2026-11-01",
+          "date_to": "2026-11-30",
+          "source": "wechat",
+          "page": 1,
+          "page_size": 50
+        },
+        "body": {
+          "keyword": "合成"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "X-Contract-Version": "0.2.0",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "items": [
+            {
+              "source_transaction_id": "SYN-HTTP-001",
+              "occurred_at": "2026-11-08T12:00:00+08:00",
+              "amount_fen": 2300,
+              "currency": "CNY",
+              "flow_type": "expense",
+              "merchant": "示例餐馆",
+              "description": "合成午餐账单",
+              "category": "dining",
+              "id": "txn_demo_01",
+              "version": 1,
+              "source": "wechat",
+              "ingestion_method": "file",
+              "import_batch_id": "batch_demo_01",
+              "classification_source": "general_rule",
+              "classification_reason": "商户命中餐饮规则",
+              "status": "confirmed"
+            }
+          ],
+          "total": 1,
+          "page": 1,
+          "page_size": 50
+        }
+      }
+    },
+    {
+      "case_id": "exportSearchedTransactions_success",
+      "operation_id": "exportSearchedTransactions",
+      "method": "POST",
+      "path_template": "/api/exports/transactions.csv",
+      "request": {
+        "headers": {
+          "Content-Type": "application/json",
+          "X-CSRF-Token": "synthetic-csrf-token"
+        },
+        "query": {
+          "date_from": "2026-11-01",
+          "date_to": "2026-11-30",
+          "source": "wechat"
+        },
+        "body": {
+          "keyword": "合成"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "X-Contract-Version": "0.2.0",
+          "Content-Type": "text/csv",
+          "Content-Disposition": "attachment; filename=\"ledger.csv\""
+        },
+        "body": "source,amount_fen,flow_type,category\nwechat,2300,expense,dining\n"
+      }
+    },
+    {
+      "case_id": "deleteRule_success",
+      "operation_id": "deleteRule",
+      "method": "DELETE",
+      "path_template": "/api/classification-rules/{id}",
+      "request": {
+        "headers": {
+          "X-CSRF-Token": "synthetic-csrf-token"
+        },
+        "path": {
+          "id": "rule_demo_01"
+        },
+        "query": {
+          "expected_version": 1
+        }
+      },
+      "response": {
+        "status": 204,
+        "headers": {
+          "X-Contract-Version": "0.2.0"
+        }
+      }
     }
   ]
 }

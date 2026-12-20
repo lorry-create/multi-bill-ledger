@@ -434,6 +434,36 @@ class ApiBillConnection(Base):
     )
 
 
+class AssistantArchive(Base):
+    """Owner-scoped conversation index; all message text stays encrypted."""
+
+    __tablename__ = "assistant_archives"
+    __table_args__ = (Index("ix_assistant_archives_owner_active", "user_id", "closed_at", "updated_at"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id", ondelete="CASCADE"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_sequence: Mapped[int] = mapped_column(Integer, default=0)
+    cloud_watermark: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class AssistantArchiveTurn(Base):
+    """Immutable display receipt and bounded working context; never an action token."""
+
+    __tablename__ = "assistant_archive_turns"
+    __table_args__ = (UniqueConstraint("conversation_id", "request_id", name="uq_assistant_archive_turn_request"),)
+
+    conversation_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("assistant_archives.id", ondelete="CASCADE"), primary_key=True
+    )
+    sequence: Mapped[int] = mapped_column(Integer, primary_key=True)
+    request_id: Mapped[str] = mapped_column(String(36))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    encrypted_payload: Mapped[str] = mapped_column(Text)
+
+
 class SchemaMigration(Base):
     """已执行的建表版本。运维表，不含用户数据。"""
 

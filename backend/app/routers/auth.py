@@ -138,12 +138,15 @@ def get_session(request: Request, auth: AuthContext = Depends(require_session), 
 
 @router.post("/logout", status_code=204, responses={401: _ERR, 403: _ERR})
 def logout(
+    request: Request,
     response: Response,
     auth: AuthContext = Depends(require_csrf),
     db: Session = Depends(get_db),
 ) -> Response:
+    session_id = auth.session.id
     db.delete(auth.session)
     db.commit()
+    request.app.state.assistant.revoke_session(session_id)
     response.delete_cookie(SESSION_COOKIE, path="/")
     response.status_code = 204
     return response

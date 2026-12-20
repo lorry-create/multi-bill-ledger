@@ -179,9 +179,10 @@ class _Base(unittest.TestCase):
         source: str = "wechat",
         username: str | None = None,
         description: str = "",
+        source_transaction_id: str | None = None,
     ) -> str:
         payload = {
-            "source_transaction_id": None,
+            "source_transaction_id": source_transaction_id,
             "occurred_at": occurred_at,
             "amount_fen": amount_fen,
             "currency": "CNY",
@@ -314,6 +315,42 @@ class RuleConcurrencyTest(unittest.TestCase):
 
 
 class RulesApiTest(_Base):
+    def test_delete_rule_removes_only_the_rule_and_future_import_no_longer_matches(self) -> None:
+        merchant = "合成山湾专用商号"
+        rule = self._insert_rule(merchant=merchant, category="education")
+        keep = self._insert_rule(merchant="合成保留商户", category="other")
+        txn = self._insert_txn(occurred_at="2026-11-01T12:00:00+08:00", amount_fen=500,
+                               merchant=merchant, category="education")
+        headers = {"X-CSRF-Token": self.csrf}
+        url = f"/api/classification-rules/{rule}"
+        response = self.client.delete(url, params={"expected_version": 1}, headers=headers)
+        self.assertEqual(204, response.status_code, response.text)
+        self.assertEqual(b"", response.content)
+        self.assertEqual([keep], [item["id"] for item in self._rules()])
+        saved = self.client.get("/api/transactions").json()["items"][0]
+        self.assertEqual((txn, "education", 1), (saved["id"], saved["category"], saved["version"]))
+        self.assertEqual(404, self.client.delete(url, params={"expected_version": 1}, headers=headers).status_code)
+        batch = self._pending_batch(_wechat_csv([("2026-11-12 12:00:00", merchant, "AFTER-RULE-DELETE")]))
+        self.assertNotEqual("user_rule", batch["rows"][0]["classification_source"])
+
+    def test_delete_rule_rejects_zombie_versions_and_other_users(self) -> None:
+        rule = self._insert_rule(merchant="合成待更新商户", category="dining")
+        other = f"other_{uuid.uuid4().hex[:10]}"
+        _make_user(other)
+        private_rule = self._insert_rule(merchant="另一个账号的合成规则", category="dining", username=other)
+        headers = {"X-CSRF-Token": self.csrf}
+        url = f"/api/classification-rules/{rule}"
+        self.assertEqual(403, self.client.delete(url, params={"expected_version": 1}).status_code)
+        self.assertEqual(422, self.client.delete(url, headers=headers).status_code)
+        self.assertEqual(404, self.client.delete(f"/api/classification-rules/{private_rule}",
+                                                params={"expected_version": 1}, headers=headers).status_code)
+        self.assertEqual(200, self._patch_rule(rule, {"expected_version": 1, "enabled": False}).status_code)
+        conflict = self.client.delete(url, params={"expected_version": 1}, headers=headers)
+        self.assertEqual(409, conflict.status_code, conflict.text)
+        self.assertEqual(2, conflict.json()["error"]["details"]["current_version"])
+        self.assertEqual([rule], [item["id"] for item in self._rules()])
+        self.assertEqual(204, self.client.delete(url, params={"expected_version": 2}, headers=headers).status_code)
+
     def test_list_rules_empty(self) -> None:
         self.assertEqual([], self._rules())
 
@@ -593,6 +630,59 @@ class FeedbackLoopTest(_Base):
 class ExportCsvTest(_Base):
     def _export(self, **params):
         return self.client.get("/api/exports/transactions.csv", params=params)
+
+    def test_keyword_search_filters_before_paginating_and_exports_same_scope(self) -> None:
+        kept = self._insert_txn(occurred_at="2026-11-01T00:15:00+08:00", amount_fen=200,
+                               merchant="合成职业技术学院", description="合成洗烘费", source="alipay",
+                               source_transaction_id="ALIPAY-Test-1002")
+        excluded = self._insert_txn(occurred_at="2026-11-01T12:00:00+08:00", amount_fen=200,
+                                   merchant="合成职业技术学院", description="合成洗烘费",
+                                   source="bank", source_transaction_id="BANK-Test-1002")
+        self._insert_txn(occurred_at="2026-11-03T12:00:00+08:00", amount_fen=333, merchant="无关名称", source="alipay")
+        other = f"search_other_{uuid.uuid4().hex[:8]}"
+        _make_user(other)
+        self._insert_txn(occurred_at="2026-11-05T12:00:00+08:00", amount_fen=93701,
+                         merchant="合成职业技术学院", description="跨账号合成洗烘费", username=other)
+        with app.state.session_factory() as db:
+            db.add(models.ReconciliationLink(
+                id=str(uuid.uuid4()), user_id=self._user_id(), primary_txn_id=kept, secondary_txn_id=excluded,
+                pair_key=uuid.uuid4().hex, relation_type="r1_same_expense", status="confirmed", month_index="2026-11",
+                encrypted_detail=encrypt_json(_key(), {}),
+            ))
+            db.commit()
+
+        headers = {"X-CSRF-Token": self.csrf}
+        def search(keyword, **params):
+            return self.client.post("/api/transactions/search", json={"keyword": keyword}, params=params, headers=headers)
+
+        raw = search("职", page_size=1)
+        self.assertEqual(200, raw.status_code, raw.text)
+        self.assertEqual("private, no-store", raw.headers["cache-control"])
+        self.assertEqual(2, raw.json()["total"])
+        self.assertEqual(excluded, raw.json()["items"][0]["id"])
+        self.assertEqual(kept, search("职业", page=2, page_size=1).json()["items"][0]["id"])
+        self.assertEqual([kept], [row["id"] for row in search("学院", exclude_reconciled=True).json()["items"]])
+        params = {"source": "alipay", "date_from": "2026-11-01", "date_to": "2026-11-01"}
+        words = "职业 洗烘 ｔｅｓｔ－１００２"
+        self.assertEqual([kept], [row["id"] for row in search(words, **params).json()["items"]])
+        self.assertEqual(0, search("不存在%_", **params).json()["total"])
+        exported = self.client.post("/api/exports/transactions.csv", params=params,
+                                    json={"keyword": words}, headers=headers)
+        self.assertEqual(200, exported.status_code, exported.text)
+        self.assertEqual("private, no-store", exported.headers["cache-control"])
+        self.assertEqual(2, len(exported.content.decode("utf-8-sig").splitlines()))
+        self.assertIn("ALIPAY-Test-1002", exported.content.decode("utf-8-sig"))
+        self.assertNotIn("BANK-Test-1002", exported.content.decode("utf-8-sig"))
+
+    def test_search_and_keyword_export_validate_auth_and_body(self) -> None:
+        anonymous = TestClient(app)
+        for path in ("/api/transactions/search", "/api/exports/transactions.csv"):
+            with self.subTest(path=path):
+                self.assertEqual(401, anonymous.post(path, json={"keyword": "学院"}).status_code)
+                self.assertEqual(403, self.client.post(path, json={"keyword": "学院"}).status_code)
+                headers = {"X-CSRF-Token": self.csrf}
+                for keyword in ("　 ", "字" * 121):
+                    self.assertEqual(422, self.client.post(path, json={"keyword": keyword}, headers=headers).status_code)
 
     def test_export_csv_headers_and_rows(self) -> None:
         self._insert_txn(occurred_at="2026-11-05T12:00:00+08:00", amount_fen=2300)

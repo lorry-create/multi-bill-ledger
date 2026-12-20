@@ -26,3 +26,5 @@ pypdf>=4,<7
 pdfplumber>=0.11,<1
 # 微信/支付宝 AES 加密账单 ZIP 内存解压
 pyzipper>=0.3.6,<1
+# Local assistant graph and approval checkpointing, without an agent server.
+langgraph==1.3.5

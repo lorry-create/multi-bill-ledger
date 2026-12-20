@@ -12,6 +12,8 @@ def resolve(schema, spec):
         schema=spec['components']['schemas'][schema['$ref'].split('/')[-1]]
     return schema
 def schema_name(schema):
+    if not schema.get('type') and (variants := schema.get('oneOf') or schema.get('anyOf')):
+        return ' / '.join(schema_name(v) for v in variants)
     if '$ref' in schema: return schema['$ref'].split('/')[-1]
     if 'const' in schema: return json.dumps(schema['const'],ensure_ascii=False)
     if 'enum' in schema: return ' / '.join(str(x) for x in schema['enum'])
@@ -31,6 +33,8 @@ def field_table(schema, spec):
     return '\n'.join(lines)+'\n'
 
 def ts_type(s):
+    if not s.get('type') and (variants := s.get('oneOf') or s.get('anyOf')):
+        return ' | '.join(ts_type(v) for v in variants)
     if '$ref' in s:
         name=s['$ref'].split('/')[-1]
         return 'ApiErrorResponse' if name=='Error' else name
@@ -138,7 +142,7 @@ export class ApiError extends globalThis.Error {
   constructor(public status: number, public payload: ApiErrorResponse) { super(payload.error.message); }
 }
 type RuntimeArgs = { path?: Record<string,string>; query?: Record<string,unknown>; body?: unknown };
-export async function callApi<K extends OperationId>(operation: K, args: OperationArgs[K], csrfToken?: string): Promise<OperationResults[K]> {
+export async function callApi<K extends OperationId>(operation: K, args: OperationArgs[K], csrfToken?: string, signal?: AbortSignal): Promise<OperationResults[K]> {
   const meta = OPERATIONS[operation];
   const runtime = args as RuntimeArgs;
   let path: string = meta.path;
@@ -157,7 +161,7 @@ export async function callApi<K extends OperationId>(operation: K, args: Operati
     body = form;
   } else if (meta.media === "application/json") { headers["Content-Type"]="application/json"; body=JSON.stringify(runtime.body); }
   const url=baseUrl+path+(query.size ? "?"+query.toString() : "");
-  const response=await fetch(url,{method:meta.method,headers,body,credentials:"include"});
+  const response=await fetch(url,{method:meta.method,headers,body,credentials:"include",...(signal ? {signal} : {})});
   if (!response.ok) {
     const payload = await response.json().catch(() => null) as ApiErrorResponse | null;
     throw new ApiError(response.status,payload?.error ? payload : {error:{code:"INVALID_ERROR_RESPONSE",message:"服务器返回了非约定错误",details:{}}});
@@ -169,7 +173,10 @@ export async function callApi<K extends OperationId>(operation: K, args: Operati
 }
 ''']
     for name in args:
-        ts.append(f'export function {name}(args: OperationArgs["{name}"], csrfToken?: string): Promise<OperationResults["{name}"]> {{ return callApi("{name}", args, csrfToken); }}')
+        if name in ('listTransactions', 'searchTransactions'):
+            ts.append(f'export function {name}(args: OperationArgs["{name}"], csrfToken?: string, signal?: AbortSignal): Promise<OperationResults["{name}"]> {{ return callApi("{name}", args, csrfToken, signal); }}')
+        else:
+            ts.append(f'export function {name}(args: OperationArgs["{name}"], csrfToken?: string): Promise<OperationResults["{name}"]> {{ return callApi("{name}", args, csrfToken); }}')
 
     collection={'info':{'name':'multi-bill-ledger '+version+' 契约请求示例','schema':'https://schema.getpostman.com/json/collection/v2.1.0/collection.json','description':'独立合成请求模板，不能一键执行所有示例。先登录，上传时选择本机文件，按实际草稿替换确认行和版本。失败批次重试单独运行；不含真实凭据。'},'variable':[{'key':k,'value':v} for k,v in {'baseUrl':'http://127.0.0.1:8000','username':'demo_a','password':'','csrfToken':'','batchId':'','transactionId':'','ruleId':''}.items()],'item':[]}
     for path,method,op in entries:

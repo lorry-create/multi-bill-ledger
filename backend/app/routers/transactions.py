@@ -22,6 +22,7 @@ from ..contracts import (
     FlowType,
     Source,
     Transaction,
+    TransactionKeywordSearch,
     TransactionPage,
     TransactionPatch,
 )
@@ -57,6 +58,25 @@ def _strip_optional_none(item: dict) -> dict:
     return item
 
 
+def transaction_search_filters(
+    date_from: date | None = Query(default=None),
+    date_to: date | None = Query(default=None),
+    category: Category | None = Query(default=None),
+    source: Source | None = Query(default=None),
+    account_id: str | None = Query(default=None),
+    flow_type: FlowType | None = Query(default=None),
+    exclude_reconciled: bool = Query(default=False),
+) -> dict:
+    return dict(date_from=date_from, date_to=date_to, category=category, source=source, account_id=account_id,
+                flow_type=flow_type, exclude_reconciled=exclude_reconciled)
+
+
+def _page_response(page: TransactionPage, *, private: bool = False) -> JSONResponse:
+    data = page.model_dump(mode="json")
+    data["items"] = [_strip_optional_none(item) for item in data["items"]]
+    return JSONResponse(data, headers={"Cache-Control": "private, no-store"} if private else None)
+
+
 @router.get("", response_model=TransactionPage, responses={401: _ERR, 422: _ERR})
 def list_transactions(
     request: Request,
@@ -89,9 +109,24 @@ def list_transactions(
         page=page,
         page_size=page_size,
     )
-    data = page_model.model_dump(mode="json")
-    data["items"] = [_strip_optional_none(item) for item in data["items"]]
-    return JSONResponse(content=data)
+    return _page_response(page_model)
+
+
+@router.post("/search", response_model=TransactionPage, responses={401: _ERR, 403: _ERR, 422: _ERR})
+def search_transactions(
+    body: TransactionKeywordSearch,
+    request: Request,
+    filters: dict = Depends(transaction_search_filters),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=100),
+    auth: AuthContext = Depends(require_csrf),
+    db: Session = Depends(get_db),
+) -> JSONResponse:
+    result = txn_service.list_transactions(
+        db, auth.user.id, request.app.state.settings.data_encryption_key,
+        keyword=body.keyword, page=page, page_size=page_size, **filters,
+    )
+    return _page_response(result, private=True)
 
 
 @router.patch(

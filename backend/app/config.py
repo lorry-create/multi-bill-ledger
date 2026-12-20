@@ -141,6 +141,9 @@ class Settings:
     serve_web_dist: bool = False
     # Independent operator credential. Unset or too short means metrics are closed.
     ops_metrics_token: str = ""
+    assistant_deepseek_enabled: bool = False
+    assistant_deepseek_api_key: str = ""
+    assistant_deepseek_model: str = "deepseek-flash"
 
     @property
     def is_production(self) -> bool:
@@ -255,4 +258,7 @@ def load_settings() -> Settings:
         fx_usd_to_cny=max(0.01, _env_float("FX_USD_TO_CNY", 7.20)),
         serve_web_dist=_env_bool("SERVE_WEB_DIST", False),
         ops_metrics_token=_env("OPS_METRICS_TOKEN"),
+        assistant_deepseek_enabled=_env_bool("ASSISTANT_DEEPSEEK_ENABLED", False),
+        assistant_deepseek_api_key=_env("ASSISTANT_DEEPSEEK_API_KEY"),
+        assistant_deepseek_model=_env("ASSISTANT_DEEPSEEK_MODEL", "deepseek-flash"),
     )

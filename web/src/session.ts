@@ -2,21 +2,28 @@ import { reactive } from "vue";
 import { api, ApiError, isDemo } from "./api";
 import type { Session } from "./api";
 
-export const auth = reactive<{ session: Session | null; loading: boolean }>({
+export const auth = reactive<{ session: Session | null; loading: boolean; generation: number }>({
   session: null,
   loading: true,
+  generation: 0,
 });
 export async function restoreSession() {
+  const generation = auth.generation;
   try {
-    auth.session = await api.getSession({});
+    const next = await api.getSession({});
+    if (auth.generation !== generation) return;
+    const previous = auth.session;
+    auth.session = next;
+    if (previous?.user.id === next.user.id && previous.csrf_token !== next.csrf_token) auth.generation++;
   } catch {
-    auth.session = null;
+    if (auth.generation === generation) auth.session = null;
   } finally {
     auth.loading = false;
   }
 }
 export async function signIn(username: string, password: string) {
   await api.login({ body: { username, password } });
+  auth.generation++;
   auth.session = await api.getSession({});
 }
 export async function signOut() {
@@ -24,6 +31,7 @@ export async function signOut() {
     await api.logout({}, auth.session?.csrf_token);
   } finally {
     auth.session = null;
+    auth.generation++;
   }
 }
 export const csrf = () => auth.session?.csrf_token ?? "";

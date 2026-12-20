@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 from sqlalchemy.orm import Session
 
 from ..contracts import (
@@ -117,3 +117,15 @@ def patch_rule(
         rule_id=id,
         payload=payload,
     )
+
+
+@router.delete("/{id}", status_code=204, response_class=Response,
+               responses={401: _ERR, 403: _ERR, 404: _ERR, 409: _ERR, 422: _ERR})
+def delete_rule(
+    id: str,
+    expected_version: int = Query(ge=1),
+    auth: AuthContext = Depends(require_csrf),
+    db: Session = Depends(get_db),
+) -> Response:
+    rule_service.delete_rule(db, user_id=auth.user.id, rule_id=id, expected_version=expected_version)
+    return Response(status_code=204)

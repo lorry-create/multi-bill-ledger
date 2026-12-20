@@ -14,6 +14,7 @@ reports 1、budgets 1、exports 2）。
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 
@@ -106,12 +107,19 @@ def normalize_error_schema(schema: dict) -> dict:
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
+    from .assistant.sessions import AssistantService
+    from .routers import assistant
+
     settings = settings or load_settings()
     engine = build_engine(settings.database_url)
     session_factory = build_session_factory(engine)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        async def prune_assistant():
+            while True:
+                await asyncio.sleep(60)
+                await asyncio.to_thread(app.state.assistant.sweep)
         logger.info(
             "启动 env=%s db=%s cookie_secure=%s",
             settings.app_env,
@@ -126,9 +134,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             worker = ImportWorker(session_factory, provider, settings)
             worker.start()
         app.state.import_worker = worker
+        reaper = asyncio.create_task(prune_assistant())
         try:
             yield
         finally:
+            reaper.cancel()
+            await asyncio.gather(reaper, return_exceptions=True)
             if worker is not None:
                 worker.stop()
             app.state.intelligence_provider = None
@@ -146,6 +157,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.engine = engine
     app.state.session_factory = session_factory
     app.state.intelligence_provider = None
+    app.state.assistant = AssistantService(session_factory, settings)
     app.state.ops_metrics = ops_metrics
 
     register_error_handlers(app)
@@ -175,6 +187,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(budgets.router)
     app.include_router(rules.router)
     app.include_router(exports.router)
+    app.include_router(assistant.router)
     # 以下为 v2.0 扩展能力（T01–T05/T07），独立于 v0.2.0 赛题核心 OpenAPI 契约（contracts/openapi.json）
     app.include_router(sync.router, include_in_schema=False)
     # 高级出站连接不能仅靠 UI 隐藏。生产不装载 IMAP；旧官方 API 只在测试夹具注册。

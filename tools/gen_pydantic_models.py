@@ -139,6 +139,8 @@ class Generator:
 
     def constraints(self, prop: dict) -> dict:
         out: dict = {}
+        if prop.get("type") == "boolean" and prop.get("x-strict-boolean") is True:
+            out["strict"] = True
         if "minimum" in prop:
             out["ge"] = prop["minimum"]
         if "maximum" in prop:
@@ -164,7 +166,15 @@ class Generator:
             return self.ref_name(prop["$ref"])
 
         if "const" in prop:
-            return f"Literal[{q(prop['const'])}]"
+            return f"Literal[{pylit(prop['const'])}]"
+
+        variants = prop.get("oneOf") or prop.get("anyOf")
+        if variants:
+            branches = [self.type_of(entry, owner, hint + str(i)) if entry.get("type") != "null" else "None"
+                        for i, entry in enumerate(variants)]
+            if len(branches) == 2 and "None" in branches:
+                return f"Optional[{next(item for item in branches if item != 'None')}]"
+            return " | ".join(branches)
 
         raw = prop.get("type")
         if raw is None:

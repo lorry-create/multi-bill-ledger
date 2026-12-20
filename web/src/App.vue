@@ -19,6 +19,7 @@ import { auth, restoreSession, signOut } from "./session";
 import { isDemo } from "./api";
 import { notice } from "./motion";
 import BrandMark from "./components/BrandMark.vue";
+import AssistantDrawer from "./components/assistant/AssistantDrawer.vue";
 
 const route = useRoute();
 const router = useRouter();
@@ -80,8 +81,9 @@ onBeforeUnmount(() => {
   compactNavigation.removeEventListener("change", onNavigationResize);
 });
 function loginFor(target: { path: string; fullPath: string }) {
-  return target.path === "/transactions" || target.path === "/sync"
-    ? { path: "/login", query: { next: target.path === "/sync" ? "/sync" : target.fullPath } }
+  const sync = target.path === "/sync" || target.path === "/auto-sync";
+  return target.path === "/transactions" || sync
+    ? { path: "/login", query: { next: sync ? "/sync" : target.fullPath } }
     : { path: "/login" };
 }
 onMounted(async () => {
@@ -234,6 +236,7 @@ async function leave() {
         </RouterView>
       </div>
     </main>
+    <AssistantDrawer v-if="auth.session && !isDemo" />
   </div>
   <Transition name="toast">
     <div v-if="notice" :key="notice.id" class="feedback-toast" role="status">

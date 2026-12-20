@@ -12,10 +12,11 @@ from datetime import date
 from fastapi import APIRouter, Depends, Query, Request, Response
 from sqlalchemy.orm import Session
 
-from ..contracts import Category, Error, FlowType, Source
-from ..deps import AuthContext, get_db, require_session
+from ..contracts import Category, Error, FlowType, Source, TransactionKeywordSearch
+from ..deps import AuthContext, get_db, require_csrf, require_session
 from ..http_utils import content_disposition
 from ..services import exporting
+from .transactions import transaction_search_filters
 
 router = APIRouter(prefix="/api/exports", tags=["账单页"])
 
@@ -54,24 +55,39 @@ def export_transactions(
     auth: AuthContext = Depends(require_session),
     db: Session = Depends(get_db),
 ) -> Response:
+    return _transaction_csv(
+        request, auth, db, date_from=date_from, date_to=date_to, category=category, source=source,
+        account_id=account_id, flow_type=flow_type, exclude_reconciled=exclude_reconciled,
+    )
+
+
+@router.post(
+    "/transactions.csv", response_class=Response,
+    responses={200: _CSV_OK, 401: _ERR, 403: _ERR, 422: _ERR, 503: _ERR},
+)
+def export_searched_transactions(
+    body: TransactionKeywordSearch,
+    request: Request,
+    filters: dict = Depends(transaction_search_filters),
+    auth: AuthContext = Depends(require_csrf),
+    db: Session = Depends(get_db),
+) -> Response:
+    return _transaction_csv(request, auth, db, keyword=body.keyword, **filters)
+
+
+def _transaction_csv(request, auth, db, *, keyword=None, **filters) -> Response:
     settings = request.app.state.settings
     data, filename = exporting.build_transactions_csv(
-        db,
-        auth.user.id,
-        settings.data_encryption_key,
-        date_from=date_from,
-        date_to=date_to,
-        category=category,
-        source=source,
-        account_id=account_id,
-        flow_type=flow_type,
-        exclude_reconciled=exclude_reconciled,
-        max_rows=settings.export_max_rows,
+        db, auth.user.id, settings.data_encryption_key,
+        keyword=keyword, max_rows=settings.export_max_rows, **filters,
     )
+    headers = {"Content-Disposition": content_disposition(filename)}
+    if keyword is not None:
+        headers["Cache-Control"] = "private, no-store"
     return Response(
         content=data,
         media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": content_disposition(filename)},
+        headers=headers,
     )
 
 

@@ -2706,6 +2706,165 @@
             "VALIDATION_ERROR"
           ]
         }
+      },
+      "delete": {
+        "operationId": "deleteRule",
+        "summary": "删除本人分类规则",
+        "responses": {
+          "204": {
+            "description": "规则已删除"
+          },
+          "401": {
+            "description": "AUTH_REQUIRED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "X-Contract-Version": {
+                "description": "当前协作契约版本",
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "CSRF_INVALID",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "X-Contract-Version": {
+                "description": "当前协作契约版本",
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "RESOURCE_NOT_FOUND",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "X-Contract-Version": {
+                "description": "当前协作契约版本",
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "VERSION_CONFLICT",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "X-Contract-Version": {
+                "description": "当前协作契约版本",
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "VALIDATION_ERROR",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "X-Contract-Version": {
+                "description": "当前协作契约版本",
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "从列表或创建结果取得的资源ID。"
+          },
+          {
+            "name": "expected_version",
+            "in": "query",
+            "required": true,
+            "description": "确认删除时看到的规则版本。",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfAuth": []
+          }
+        ],
+        "description": "按当前规则版本删除本人分类规则。",
+        "tags": [
+          "个人规则页"
+        ],
+        "x-page": "个人规则页",
+        "x-task": "T05/T07",
+        "x-action": "删除单条规则",
+        "x-frontend-function": "deleteRule",
+        "x-business-rules": [
+          "需 CSRF 和当前规则版本。只能删除本人规则，已入账交易分类保持不变。"
+        ],
+        "x-error-codes": {
+          "401": [
+            "AUTH_REQUIRED"
+          ],
+          "403": [
+            "CSRF_INVALID"
+          ],
+          "404": [
+            "RESOURCE_NOT_FOUND"
+          ],
+          "409": [
+            "VERSION_CONFLICT"
+          ],
+          "422": [
+            "VALIDATION_ERROR"
+          ]
+        }
       }
     },
     "/api/reports/monthly": {
@@ -3399,6 +3558,224 @@
             "SERVICE_UNAVAILABLE"
           ]
         }
+      },
+      "post": {
+        "operationId": "exportSearchedTransactions",
+        "summary": "导出关键词搜索结果 CSV",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "text/csv": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "source,amount_fen,flow_type,category\nwechat,2300,expense,dining\n"
+              }
+            },
+            "headers": {
+              "X-Contract-Version": {
+                "description": "当前协作契约版本",
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Content-Disposition": {
+                "description": "文件名，原图可inline，导出用attachment",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "AUTH_REQUIRED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "X-Contract-Version": {
+                "description": "当前协作契约版本",
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "VALIDATION_ERROR",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "X-Contract-Version": {
+                "description": "当前协作契约版本",
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "SERVICE_UNAVAILABLE",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "X-Contract-Version": {
+                "description": "当前协作契约版本",
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "CSRF 校验失败",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "X-Contract-Version": {
+                "description": "当前协作契约版本",
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "in": "query",
+            "name": "date_from",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            },
+            "description": "包含该上海自然日，需与date_to保持先后顺序。"
+          },
+          {
+            "in": "query",
+            "name": "date_to",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            },
+            "description": "包含该上海自然日，服务端按下一日零点开区间计算。"
+          },
+          {
+            "in": "query",
+            "name": "category",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Category"
+            },
+            "description": "可选类别代码。"
+          },
+          {
+            "in": "query",
+            "name": "source",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Source"
+            },
+            "description": "可选平台代码。"
+          },
+          {
+            "in": "query",
+            "name": "account_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "可选：按个人银行账户 ID 筛选。"
+          },
+          {
+            "in": "query",
+            "name": "flow_type",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/FlowType"
+            },
+            "description": "可选资金事件性质。"
+          },
+          {
+            "name": "exclude_reconciled",
+            "in": "query",
+            "required": false,
+            "description": "可选：是否按统计口径剔除已确认对账中的重复扣款或内部转账记录",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          }
+        ],
+        "description": "导出关键词搜索结果 CSV",
+        "tags": [
+          "账单页"
+        ],
+        "x-page": "账单页",
+        "x-task": "T08/T09",
+        "x-action": "导出关键词搜索结果 CSV",
+        "x-frontend-function": "exportSearchedTransactions",
+        "x-business-rules": [
+          "只处理本人已确认交易。关键词仅在请求体传递。按所选平台、账户、账期、类别和对账口径做交集。"
+        ],
+        "x-error-codes": {
+          "401": [
+            "AUTH_REQUIRED"
+          ],
+          "422": [
+            "VALIDATION_ERROR"
+          ],
+          "503": [
+            "SERVICE_UNAVAILABLE"
+          ],
+          "403": [
+            "CSRF_INVALID"
+          ]
+        },
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TransactionKeywordSearch"
+              }
+            }
+          }
+        }
       }
     },
     "/api/exports/monthly.pdf": {
@@ -3949,6 +4326,3198 @@
           "503": [
             "RULE_SUGGESTIONS_RULES_UNAVAILABLE"
           ]
+        }
+      }
+    },
+    "/api/assistant/conversations": {
+      "post": {
+        "operationId": "openAssistantConversation",
+        "summary": "创建助手会话",
+        "description": "创建助手会话",
+        "tags": [
+          "助手"
+        ],
+        "x-page": "助手抽屉",
+        "x-task": "AI-01",
+        "x-action": "创建助手会话",
+        "x-frontend-function": "openAssistantConversation",
+        "x-business-rules": [
+          "按登录会话隔离；提案不执行写入。"
+        ],
+        "x-error-codes": {
+          "401": [
+            "AUTH_REQUIRED"
+          ],
+          "404": [
+            "RESOURCE_NOT_FOUND"
+          ],
+          "410": [
+            "ASSISTANT_EXPIRED"
+          ],
+          "422": [
+            "VALIDATION_ERROR"
+          ],
+          "503": [
+            "SERVICE_UNAVAILABLE",
+            "MONTHLY_REPORT_INCOMPLETE"
+          ],
+          "403": [
+            "CSRF_INVALID"
+          ],
+          "409": [
+            "ASSISTANT_REVISION_CONFLICT",
+            "ASSISTANT_ACTION_PENDING",
+            "ASSISTANT_RULE_CHANGED"
+          ],
+          "429": [
+            "ASSISTANT_RATE_LIMITED"
+          ]
+        },
+        "responses": {
+          "201": {
+            "description": "成功",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssistantConversation"
+                },
+                "example": {
+                  "conversation_id": "3ca0ca27-1d04-420d-9ae6-81a4dd1e904a",
+                  "revision": 0,
+                  "expires_at": "2026-12-19T16:30:00+08:00",
+                  "pending_action": null
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "AUTH_REQUIRED",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "CSRF_INVALID",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "RESOURCE_NOT_FOUND",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "ASSISTANT_REVISION_CONFLICT / ASSISTANT_ACTION_PENDING / ASSISTANT_RULE_CHANGED",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "ASSISTANT_EXPIRED",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "VALIDATION_ERROR",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "ASSISTANT_RATE_LIMITED",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "SERVICE_UNAVAILABLE / MONTHLY_REPORT_INCOMPLETE",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssistantOpenInput"
+              },
+              "example": {}
+            }
+          }
+        }
+      }
+    },
+    "/api/assistant/conversations/{conversation_id}": {
+      "get": {
+        "operationId": "getAssistantConversation",
+        "summary": "查询助手会话",
+        "description": "查询助手会话",
+        "tags": [
+          "助手"
+        ],
+        "x-page": "助手抽屉",
+        "x-task": "AI-01",
+        "x-action": "查询助手会话",
+        "x-frontend-function": "getAssistantConversation",
+        "x-business-rules": [
+          "按登录会话隔离；提案不执行写入。"
+        ],
+        "x-error-codes": {
+          "401": [
+            "AUTH_REQUIRED"
+          ],
+          "404": [
+            "RESOURCE_NOT_FOUND"
+          ],
+          "410": [
+            "ASSISTANT_EXPIRED"
+          ],
+          "422": [
+            "VALIDATION_ERROR"
+          ],
+          "503": [
+            "SERVICE_UNAVAILABLE",
+            "MONTHLY_REPORT_INCOMPLETE"
+          ]
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssistantConversation"
+                },
+                "example": {
+                  "conversation_id": "3ca0ca27-1d04-420d-9ae6-81a4dd1e904a",
+                  "revision": 0,
+                  "expires_at": "2026-12-19T16:30:00+08:00",
+                  "pending_action": null
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "AUTH_REQUIRED",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "RESOURCE_NOT_FOUND",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "ASSISTANT_EXPIRED",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "VALIDATION_ERROR",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "SERVICE_UNAVAILABLE / MONTHLY_REPORT_INCOMPLETE",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "conversation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+            }
+          }
+        ]
+      },
+      "delete": {
+        "operationId": "closeAssistantConversation",
+        "summary": "清除助手会话",
+        "description": "清除助手会话",
+        "tags": [
+          "助手"
+        ],
+        "x-page": "助手抽屉",
+        "x-task": "AI-01",
+        "x-action": "清除助手会话",
+        "x-frontend-function": "closeAssistantConversation",
+        "x-business-rules": [
+          "按登录会话隔离；提案不执行写入。"
+        ],
+        "x-error-codes": {
+          "401": [
+            "AUTH_REQUIRED"
+          ],
+          "404": [
+            "RESOURCE_NOT_FOUND"
+          ],
+          "410": [
+            "ASSISTANT_EXPIRED"
+          ],
+          "422": [
+            "VALIDATION_ERROR"
+          ],
+          "503": [
+            "SERVICE_UNAVAILABLE",
+            "MONTHLY_REPORT_INCOMPLETE"
+          ],
+          "403": [
+            "CSRF_INVALID"
+          ],
+          "409": [
+            "ASSISTANT_REVISION_CONFLICT",
+            "ASSISTANT_ACTION_PENDING",
+            "ASSISTANT_RULE_CHANGED"
+          ],
+          "429": [
+            "ASSISTANT_RATE_LIMITED"
+          ]
+        },
+        "responses": {
+          "204": {
+            "description": "成功",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "AUTH_REQUIRED",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "CSRF_INVALID",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "RESOURCE_NOT_FOUND",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "ASSISTANT_REVISION_CONFLICT / ASSISTANT_ACTION_PENDING / ASSISTANT_RULE_CHANGED",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "ASSISTANT_EXPIRED",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "VALIDATION_ERROR",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "ASSISTANT_RATE_LIMITED",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "SERVICE_UNAVAILABLE / MONTHLY_REPORT_INCOMPLETE",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "conversation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+            }
+          }
+        ],
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfAuth": []
+          }
+        ]
+      }
+    },
+    "/api/assistant/conversations/{conversation_id}/messages": {
+      "post": {
+        "operationId": "sendAssistantMessage",
+        "summary": "发送助手消息",
+        "description": "发送助手消息",
+        "tags": [
+          "助手"
+        ],
+        "x-page": "助手抽屉",
+        "x-task": "AI-01",
+        "x-action": "发送助手消息",
+        "x-frontend-function": "sendAssistantMessage",
+        "x-business-rules": [
+          "按登录会话隔离；提案不执行写入。"
+        ],
+        "x-error-codes": {
+          "401": [
+            "AUTH_REQUIRED"
+          ],
+          "404": [
+            "RESOURCE_NOT_FOUND"
+          ],
+          "410": [
+            "ASSISTANT_EXPIRED"
+          ],
+          "422": [
+            "VALIDATION_ERROR"
+          ],
+          "503": [
+            "SERVICE_UNAVAILABLE",
+            "MONTHLY_REPORT_INCOMPLETE"
+          ],
+          "403": [
+            "CSRF_INVALID"
+          ],
+          "409": [
+            "ASSISTANT_REVISION_CONFLICT",
+            "ASSISTANT_ACTION_PENDING",
+            "ASSISTANT_RULE_CHANGED"
+          ],
+          "429": [
+            "ASSISTANT_RATE_LIMITED"
+          ]
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssistantReply"
+                },
+                "example": {
+                  "conversation_id": "3ca0ca27-1d04-420d-9ae6-81a4dd1e904a",
+                  "request_id": "27306f22-9076-4bae-9bc8-d03c7bc8f6d2",
+                  "revision": 1,
+                  "mode": "local",
+                  "degradation": {
+                    "code": "MODEL_NOT_CONFIGURED",
+                    "message": "已使用本地账单工具"
+                  },
+                  "message": {
+                    "id": "a4f91bd4-ed5d-4fd5-abdf-831df7842749",
+                    "kind": "answer",
+                    "text": "2026 年 11 月净支出 ¥87.00，较 10 月整月增加 ¥13.00。",
+                    "chart": {
+                      "version": 1,
+                      "kind": "bar",
+                      "title": "两个月的净支出",
+                      "unit": "fen",
+                      "metric": "net_expense",
+                      "period": {
+                        "start_month": "2026-10",
+                        "end_month": "2026-11"
+                      },
+                      "points": [
+                        {
+                          "key": "2026-10",
+                          "label": "10 月",
+                          "value_fen": 7400
+                        },
+                        {
+                          "key": "2026-11",
+                          "label": "11 月",
+                          "value_fen": 8700
+                        }
+                      ]
+                    },
+                    "pending_action": null,
+                    "client_action": null,
+                    "clarification": null,
+                    "sources": [
+                      {
+                        "id": "ledger_report",
+                        "label": "本人已确认账单"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "成功",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssistantProcessing"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "AUTH_REQUIRED",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "CSRF_INVALID",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "RESOURCE_NOT_FOUND",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "ASSISTANT_REVISION_CONFLICT / ASSISTANT_ACTION_PENDING / ASSISTANT_RULE_CHANGED",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "ASSISTANT_EXPIRED",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "VALIDATION_ERROR",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "ASSISTANT_RATE_LIMITED",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "SERVICE_UNAVAILABLE / MONTHLY_REPORT_INCOMPLETE",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "conversation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+            }
+          }
+        ],
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssistantMessageInput"
+              },
+              "example": {
+                "request_id": "27306f22-9076-4bae-9bc8-d03c7bc8f6d2",
+                "expected_revision": 0,
+                "input": {
+                  "kind": "user_text",
+                  "text": "2026年11月净支出多少，和上月对比怎样？"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/assistant/conversations/{conversation_id}/actions/{action_id}/decision": {
+      "post": {
+        "operationId": "decideAssistantAction",
+        "summary": "审阅助手动作",
+        "description": "审阅助手动作",
+        "tags": [
+          "助手"
+        ],
+        "x-page": "助手抽屉",
+        "x-task": "AI-01",
+        "x-action": "审阅助手动作",
+        "x-frontend-function": "decideAssistantAction",
+        "x-business-rules": [
+          "按登录会话隔离；提案不执行写入。"
+        ],
+        "x-error-codes": {
+          "401": [
+            "AUTH_REQUIRED"
+          ],
+          "404": [
+            "RESOURCE_NOT_FOUND"
+          ],
+          "410": [
+            "ASSISTANT_EXPIRED"
+          ],
+          "422": [
+            "VALIDATION_ERROR"
+          ],
+          "503": [
+            "SERVICE_UNAVAILABLE",
+            "MONTHLY_REPORT_INCOMPLETE"
+          ],
+          "403": [
+            "CSRF_INVALID"
+          ],
+          "409": [
+            "ASSISTANT_REVISION_CONFLICT",
+            "ASSISTANT_ACTION_PENDING",
+            "ASSISTANT_RULE_CHANGED"
+          ],
+          "429": [
+            "ASSISTANT_RATE_LIMITED"
+          ]
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssistantReply"
+                },
+                "example": {
+                  "conversation_id": "3ca0ca27-1d04-420d-9ae6-81a4dd1e904a",
+                  "request_id": "660bd068-67d7-41ad-9506-bae275ac4794",
+                  "revision": 3,
+                  "mode": "local",
+                  "degradation": null,
+                  "message": {
+                    "id": "78ff80f8-208f-4ede-a575-21fcf10454ca",
+                    "kind": "notice",
+                    "text": "已授权本次采集。将打开自动同步页检查助手并发起任务。",
+                    "chart": null,
+                    "pending_action": null,
+                    "client_action": {
+                      "action_id": "81ebbf41-cdf5-40d8-af66-a79f235f973a",
+                      "kind": "start_sync",
+                      "route": "/auto-sync",
+                      "expires_at": "2026-12-19T16:01:30+08:00",
+                      "request_id": "e6888064-9861-4485-92f0-bec15d8269fc",
+                      "params": {
+                        "source": "bank",
+                        "start_month": "2026-12",
+                        "end_month": "2026-12",
+                        "account_id": "eedc84fa-106c-45a1-825f-94824b31ad7e",
+                        "require_review": true
+                      }
+                    },
+                    "clarification": null,
+                    "sources": []
+                  }
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "成功",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssistantProcessing"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "AUTH_REQUIRED",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "CSRF_INVALID",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "RESOURCE_NOT_FOUND",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "ASSISTANT_REVISION_CONFLICT / ASSISTANT_ACTION_PENDING / ASSISTANT_RULE_CHANGED",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "ASSISTANT_EXPIRED",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "VALIDATION_ERROR",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "ASSISTANT_RATE_LIMITED",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "SERVICE_UNAVAILABLE / MONTHLY_REPORT_INCOMPLETE",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "conversation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+            }
+          },
+          {
+            "name": "action_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+            }
+          }
+        ],
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssistantDecisionInput"
+              },
+              "example": {
+                "request_id": "660bd068-67d7-41ad-9506-bae275ac4794",
+                "expected_revision": 2,
+                "decision": "confirm"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/assistant/conversations/{conversation_id}/requests/{request_id}": {
+      "get": {
+        "operationId": "getAssistantReceipt",
+        "summary": "查询助手回执",
+        "description": "查询助手回执",
+        "tags": [
+          "助手"
+        ],
+        "x-page": "助手抽屉",
+        "x-task": "AI-01",
+        "x-action": "查询助手回执",
+        "x-frontend-function": "getAssistantReceipt",
+        "x-business-rules": [
+          "按登录会话隔离；提案不执行写入。"
+        ],
+        "x-error-codes": {
+          "401": [
+            "AUTH_REQUIRED"
+          ],
+          "404": [
+            "RESOURCE_NOT_FOUND"
+          ],
+          "410": [
+            "ASSISTANT_EXPIRED"
+          ],
+          "422": [
+            "VALIDATION_ERROR"
+          ],
+          "503": [
+            "SERVICE_UNAVAILABLE",
+            "MONTHLY_REPORT_INCOMPLETE"
+          ]
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssistantReply"
+                },
+                "example": {
+                  "conversation_id": "3ca0ca27-1d04-420d-9ae6-81a4dd1e904a",
+                  "request_id": "27306f22-9076-4bae-9bc8-d03c7bc8f6d2",
+                  "revision": 1,
+                  "mode": "local",
+                  "degradation": {
+                    "code": "MODEL_NOT_CONFIGURED",
+                    "message": "已使用本地账单工具"
+                  },
+                  "message": {
+                    "id": "a4f91bd4-ed5d-4fd5-abdf-831df7842749",
+                    "kind": "answer",
+                    "text": "2026 年 11 月净支出 ¥87.00，较 10 月整月增加 ¥13.00。",
+                    "chart": {
+                      "version": 1,
+                      "kind": "bar",
+                      "title": "两个月的净支出",
+                      "unit": "fen",
+                      "metric": "net_expense",
+                      "period": {
+                        "start_month": "2026-10",
+                        "end_month": "2026-11"
+                      },
+                      "points": [
+                        {
+                          "key": "2026-10",
+                          "label": "10 月",
+                          "value_fen": 7400
+                        },
+                        {
+                          "key": "2026-11",
+                          "label": "11 月",
+                          "value_fen": 8700
+                        }
+                      ]
+                    },
+                    "pending_action": null,
+                    "client_action": null,
+                    "clarification": null,
+                    "sources": [
+                      {
+                        "id": "ledger_report",
+                        "label": "本人已确认账单"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "成功",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssistantProcessing"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "AUTH_REQUIRED",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "RESOURCE_NOT_FOUND",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "ASSISTANT_EXPIRED",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "VALIDATION_ERROR",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "SERVICE_UNAVAILABLE / MONTHLY_REPORT_INCOMPLETE",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "conversation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+            }
+          },
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+            }
+          }
+        ]
+      }
+    },
+    "/api/assistant/conversations/active/history": {
+      "get": {
+        "operationId": "getAssistantActiveHistory",
+        "summary": "读取当前助手历史",
+        "description": "读取当前助手历史",
+        "tags": [
+          "助手"
+        ],
+        "x-page": "助手抽屉",
+        "x-task": "AI-01",
+        "x-action": "读取当前助手历史",
+        "x-frontend-function": "getAssistantActiveHistory",
+        "x-business-rules": [
+          "按当前认证账户读取加密记录；历史回复不含可恢复的旧确认、动作或选择。"
+        ],
+        "x-error-codes": {
+          "401": [
+            "AUTH_REQUIRED"
+          ],
+          "404": [
+            "RESOURCE_NOT_FOUND"
+          ],
+          "410": [
+            "ASSISTANT_EXPIRED"
+          ],
+          "422": [
+            "VALIDATION_ERROR"
+          ],
+          "503": [
+            "SERVICE_UNAVAILABLE",
+            "MONTHLY_REPORT_INCOMPLETE"
+          ]
+        },
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 50,
+              "maximum": 60
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssistantHistoryPage"
+                },
+                "example": {
+                  "conversation": null,
+                  "entries": [],
+                  "next_before": null
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "AUTH_REQUIRED",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "RESOURCE_NOT_FOUND",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "ASSISTANT_EXPIRED",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "VALIDATION_ERROR",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "SERVICE_UNAVAILABLE / MONTHLY_REPORT_INCOMPLETE",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/assistant/conversations/active/resume": {
+      "post": {
+        "operationId": "resumeAssistantConversation",
+        "summary": "恢复当前助手会话",
+        "description": "恢复当前助手会话",
+        "tags": [
+          "助手"
+        ],
+        "x-page": "助手抽屉",
+        "x-task": "AI-01",
+        "x-action": "恢复当前助手会话",
+        "x-frontend-function": "resumeAssistantConversation",
+        "x-business-rules": [
+          "按当前认证账户读取加密记录；历史回复不含可恢复的旧确认、动作或选择。"
+        ],
+        "x-error-codes": {
+          "401": [
+            "AUTH_REQUIRED"
+          ],
+          "404": [
+            "RESOURCE_NOT_FOUND"
+          ],
+          "410": [
+            "ASSISTANT_EXPIRED"
+          ],
+          "422": [
+            "VALIDATION_ERROR"
+          ],
+          "503": [
+            "SERVICE_UNAVAILABLE",
+            "MONTHLY_REPORT_INCOMPLETE"
+          ],
+          "403": [
+            "CSRF_INVALID"
+          ],
+          "409": [
+            "ASSISTANT_BUSY"
+          ],
+          "429": [
+            "ASSISTANT_RATE_LIMITED"
+          ]
+        },
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssistantOpenInput"
+              },
+              "example": {}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssistantHistoryResume"
+                },
+                "example": {
+                  "conversation": null
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "AUTH_REQUIRED",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "CSRF_INVALID",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "RESOURCE_NOT_FOUND",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "ASSISTANT_BUSY",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "ASSISTANT_EXPIRED",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "VALIDATION_ERROR",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "ASSISTANT_RATE_LIMITED",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "SERVICE_UNAVAILABLE / MONTHLY_REPORT_INCOMPLETE",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/assistant/conversations/history": {
+      "get": {
+        "operationId": "listAssistantHistory",
+        "summary": "列出本人助手会话",
+        "description": "列出本人助手会话",
+        "tags": [
+          "助手"
+        ],
+        "x-page": "助手抽屉",
+        "x-task": "AI-01",
+        "x-action": "列出本人助手会话",
+        "x-frontend-function": "listAssistantHistory",
+        "x-business-rules": [
+          "按当前认证账户读取加密记录；历史回复不含可恢复的旧确认、动作或选择。"
+        ],
+        "x-error-codes": {
+          "401": [
+            "AUTH_REQUIRED"
+          ],
+          "404": [
+            "RESOURCE_NOT_FOUND"
+          ],
+          "410": [
+            "ASSISTANT_EXPIRED"
+          ],
+          "422": [
+            "VALIDATION_ERROR"
+          ],
+          "503": [
+            "SERVICE_UNAVAILABLE",
+            "MONTHLY_REPORT_INCOMPLETE"
+          ]
+        },
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 20,
+              "maximum": 50
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssistantHistoryList"
+                },
+                "example": {
+                  "threads": []
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "AUTH_REQUIRED",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "RESOURCE_NOT_FOUND",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "ASSISTANT_EXPIRED",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "VALIDATION_ERROR",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "SERVICE_UNAVAILABLE / MONTHLY_REPORT_INCOMPLETE",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/assistant/conversations/{conversation_id}/history": {
+      "get": {
+        "operationId": "getAssistantHistory",
+        "summary": "读取指定历史会话",
+        "description": "读取指定历史会话",
+        "tags": [
+          "助手"
+        ],
+        "x-page": "助手抽屉",
+        "x-task": "AI-01",
+        "x-action": "读取指定历史会话",
+        "x-frontend-function": "getAssistantHistory",
+        "x-business-rules": [
+          "按当前认证账户读取加密记录；历史回复不含可恢复的旧确认、动作或选择。"
+        ],
+        "x-error-codes": {
+          "401": [
+            "AUTH_REQUIRED"
+          ],
+          "404": [
+            "RESOURCE_NOT_FOUND"
+          ],
+          "410": [
+            "ASSISTANT_EXPIRED"
+          ],
+          "422": [
+            "VALIDATION_ERROR"
+          ],
+          "503": [
+            "SERVICE_UNAVAILABLE",
+            "MONTHLY_REPORT_INCOMPLETE"
+          ]
+        },
+        "parameters": [
+          {
+            "name": "conversation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 50,
+              "maximum": 60
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssistantHistoryPage"
+                },
+                "example": {
+                  "conversation": null,
+                  "entries": [],
+                  "next_before": null
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "AUTH_REQUIRED",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "RESOURCE_NOT_FOUND",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "ASSISTANT_EXPIRED",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "VALIDATION_ERROR",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "SERVICE_UNAVAILABLE / MONTHLY_REPORT_INCOMPLETE",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/assistant/conversations/{conversation_id}/context/clear": {
+      "post": {
+        "operationId": "clearAssistantCloudContext",
+        "summary": "撤回历史模型上下文",
+        "description": "撤回历史模型上下文",
+        "tags": [
+          "助手"
+        ],
+        "x-page": "助手抽屉",
+        "x-task": "AI-01",
+        "x-action": "撤回历史模型上下文",
+        "x-frontend-function": "clearAssistantCloudContext",
+        "x-business-rules": [
+          "按当前认证账户读取加密记录；历史回复不含可恢复的旧确认、动作或选择。"
+        ],
+        "x-error-codes": {
+          "401": [
+            "AUTH_REQUIRED"
+          ],
+          "404": [
+            "RESOURCE_NOT_FOUND"
+          ],
+          "410": [
+            "ASSISTANT_EXPIRED"
+          ],
+          "422": [
+            "VALIDATION_ERROR"
+          ],
+          "503": [
+            "SERVICE_UNAVAILABLE",
+            "MONTHLY_REPORT_INCOMPLETE"
+          ],
+          "403": [
+            "CSRF_INVALID"
+          ],
+          "409": [
+            "ASSISTANT_BUSY"
+          ],
+          "429": [
+            "ASSISTANT_RATE_LIMITED"
+          ]
+        },
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssistantOpenInput"
+              },
+              "example": {}
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "conversation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "成功",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "AUTH_REQUIRED",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "CSRF_INVALID",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "RESOURCE_NOT_FOUND",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "ASSISTANT_BUSY",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "ASSISTANT_EXPIRED",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "VALIDATION_ERROR",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "ASSISTANT_RATE_LIMITED",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "SERVICE_UNAVAILABLE / MONTHLY_REPORT_INCOMPLETE",
+            "headers": {
+              "X-Contract-Version": {
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/transactions/search": {
+      "post": {
+        "operationId": "searchTransactions",
+        "summary": "按关键词搜索已确认账单",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransactionPage"
+                },
+                "example": {
+                  "items": [
+                    {
+                      "source_transaction_id": "SYN-HTTP-001",
+                      "occurred_at": "2026-11-08T12:00:00+08:00",
+                      "amount_fen": 2300,
+                      "currency": "CNY",
+                      "flow_type": "expense",
+                      "merchant": "示例餐馆",
+                      "description": "合成午餐账单",
+                      "category": "dining",
+                      "id": "txn_demo_01",
+                      "version": 1,
+                      "source": "wechat",
+                      "ingestion_method": "file",
+                      "import_batch_id": "batch_demo_01",
+                      "classification_source": "general_rule",
+                      "classification_reason": "商户命中餐饮规则",
+                      "status": "confirmed"
+                    }
+                  ],
+                  "total": 1,
+                  "page": 1,
+                  "page_size": 50
+                }
+              }
+            },
+            "headers": {
+              "X-Contract-Version": {
+                "description": "当前协作契约版本",
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "AUTH_REQUIRED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "X-Contract-Version": {
+                "description": "当前协作契约版本",
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "VALIDATION_ERROR",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "X-Contract-Version": {
+                "description": "当前协作契约版本",
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "CSRF 校验失败",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "X-Contract-Version": {
+                "description": "当前协作契约版本",
+                "schema": {
+                  "type": "string",
+                  "const": "0.2.0"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "in": "query",
+            "name": "date_from",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            },
+            "description": "包含该上海自然日，需与date_to保持先后顺序。"
+          },
+          {
+            "in": "query",
+            "name": "date_to",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            },
+            "description": "包含该上海自然日，服务端按下一日零点开区间计算。"
+          },
+          {
+            "in": "query",
+            "name": "category",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Category"
+            },
+            "description": "可选类别代码。"
+          },
+          {
+            "in": "query",
+            "name": "source",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Source"
+            },
+            "description": "可选平台代码。"
+          },
+          {
+            "in": "query",
+            "name": "account_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "可选：按个人银行账户 ID 筛选。"
+          },
+          {
+            "in": "query",
+            "name": "flow_type",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/FlowType"
+            },
+            "description": "可选资金事件性质。"
+          },
+          {
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            },
+            "description": "默认1。"
+          },
+          {
+            "in": "query",
+            "name": "page_size",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            },
+            "description": "默认50，最大100。"
+          },
+          {
+            "name": "exclude_reconciled",
+            "in": "query",
+            "required": false,
+            "description": "可选：是否按统计口径剔除已确认对账中的重复扣款或内部转账记录",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          }
+        ],
+        "description": "按关键词搜索已确认账单",
+        "tags": [
+          "账单页"
+        ],
+        "x-page": "账单页",
+        "x-task": "T02/T03",
+        "x-action": "按关键词搜索已确认账单",
+        "x-frontend-function": "searchTransactions",
+        "x-business-rules": [
+          "只处理本人已确认交易。关键词仅在请求体传递。按所选平台、账户、账期、类别和对账口径做交集。"
+        ],
+        "x-error-codes": {
+          "401": [
+            "AUTH_REQUIRED"
+          ],
+          "422": [
+            "VALIDATION_ERROR"
+          ],
+          "403": [
+            "CSRF_INVALID"
+          ]
+        },
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TransactionKeywordSearch"
+              }
+            }
+          }
         }
       }
     }
@@ -5969,6 +9538,1001 @@
           "items"
         ],
         "additionalProperties": false
+      },
+      "AssistantOpenInput": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "AssistantConversation": {
+        "type": "object",
+        "properties": {
+          "conversation_id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "pending_action": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AssistantSyncPending"
+              },
+              {
+                "$ref": "#/components/schemas/AssistantRulePending"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "conversation_id",
+          "revision",
+          "expires_at",
+          "pending_action"
+        ],
+        "additionalProperties": false
+      },
+      "AssistantTextInput": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "user_text"
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "allow_cloud": {
+            "type": "boolean",
+            "default": false,
+            "x-strict-boolean": true,
+            "description": "本轮可用 DeepSeek 判断意图；通用问题可发送原文，私人账单仅发送抽象线索。"
+          },
+          "allow_ledger_analysis": {
+            "type": "boolean",
+            "default": false,
+            "description": "仅 allow_cloud=true；本轮可发送最少匿名查询结果摘要供 DeepSeek 解读，默认关闭。",
+            "x-strict-boolean": true
+          }
+        },
+        "required": [
+          "kind",
+          "text"
+        ],
+        "additionalProperties": false
+      },
+      "AssistantPublicTopicInput": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "public_topic"
+          },
+          "topic": {
+            "type": "string",
+            "enum": [
+              "budgeting",
+              "spending_habits",
+              "saving",
+              "emergency_fund",
+              "reconciliation",
+              "import_workflow",
+              "categorization"
+            ],
+            "description": "明确选择的公共帮助主题。只发送服务端固定问题，不接受其他文字。"
+          }
+        },
+        "required": [
+          "kind",
+          "topic"
+        ],
+        "additionalProperties": false
+      },
+      "AssistantOptionInput": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "select_option"
+          },
+          "question_id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "option_id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          }
+        },
+        "required": [
+          "kind",
+          "question_id",
+          "option_id"
+        ],
+        "additionalProperties": false
+      },
+      "AssistantMessageInput": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "expected_revision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "input": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AssistantTextInput"
+              },
+              {
+                "$ref": "#/components/schemas/AssistantOptionInput"
+              },
+              {
+                "$ref": "#/components/schemas/AssistantPublicTopicInput"
+              }
+            ]
+          }
+        },
+        "required": [
+          "request_id",
+          "expected_revision",
+          "input"
+        ],
+        "additionalProperties": false
+      },
+      "AssistantDecisionInput": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "expected_revision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "decision": {
+            "type": "string",
+            "enum": [
+              "confirm",
+              "cancel"
+            ]
+          }
+        },
+        "required": [
+          "request_id",
+          "expected_revision",
+          "decision"
+        ],
+        "additionalProperties": false
+      },
+      "AssistantProcessing": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "const": "processing"
+          },
+          "request_id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "status",
+          "request_id",
+          "revision"
+        ],
+        "additionalProperties": false
+      },
+      "AssistantSyncPreview": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/Source"
+          },
+          "account_display": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "start_month": {
+            "type": "string",
+            "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$"
+          },
+          "end_month": {
+            "type": "string",
+            "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$"
+          },
+          "verification": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "review_required": {
+            "type": "boolean",
+            "const": true
+          }
+        },
+        "required": [
+          "source",
+          "account_display",
+          "start_month",
+          "end_month",
+          "verification",
+          "review_required"
+        ],
+        "additionalProperties": false
+      },
+      "AssistantRulePreview": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/Source"
+          },
+          "merchant": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "category": {
+            "$ref": "#/components/schemas/ResolvedCategory"
+          },
+          "effect": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        },
+        "required": [
+          "source",
+          "merchant",
+          "category",
+          "effect"
+        ],
+        "additionalProperties": false
+      },
+      "AssistantSyncPending": {
+        "type": "object",
+        "properties": {
+          "action_id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "kind": {
+            "type": "string",
+            "const": "sync_statement"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "preview": {
+            "$ref": "#/components/schemas/AssistantSyncPreview"
+          }
+        },
+        "required": [
+          "action_id",
+          "kind",
+          "expires_at",
+          "preview"
+        ],
+        "additionalProperties": false
+      },
+      "AssistantRulePending": {
+        "type": "object",
+        "properties": {
+          "action_id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "kind": {
+            "type": "string",
+            "const": "create_rule"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "preview": {
+            "$ref": "#/components/schemas/AssistantRulePreview"
+          }
+        },
+        "required": [
+          "action_id",
+          "kind",
+          "expires_at",
+          "preview"
+        ],
+        "additionalProperties": false
+      },
+      "AssistantSyncParams": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/Source"
+          },
+          "start_month": {
+            "type": "string",
+            "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$"
+          },
+          "end_month": {
+            "type": "string",
+            "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$"
+          },
+          "account_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "require_review": {
+            "type": "boolean",
+            "const": true
+          }
+        },
+        "required": [
+          "source",
+          "start_month",
+          "end_month",
+          "account_id",
+          "require_review"
+        ],
+        "additionalProperties": false
+      },
+      "AssistantClientAction": {
+        "type": "object",
+        "properties": {
+          "action_id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "kind": {
+            "type": "string",
+            "const": "start_sync"
+          },
+          "route": {
+            "type": "string",
+            "const": "/auto-sync"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "request_id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "params": {
+            "$ref": "#/components/schemas/AssistantSyncParams"
+          }
+        },
+        "required": [
+          "action_id",
+          "kind",
+          "route",
+          "expires_at",
+          "request_id",
+          "params"
+        ],
+        "additionalProperties": false
+      },
+      "AssistantChartPoint": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "value_fen": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "value_fen"
+        ],
+        "additionalProperties": false
+      },
+      "AssistantPeriod": {
+        "type": "object",
+        "properties": {
+          "start_month": {
+            "type": "string",
+            "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$"
+          },
+          "end_month": {
+            "type": "string",
+            "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$"
+          }
+        },
+        "required": [
+          "start_month",
+          "end_month"
+        ],
+        "additionalProperties": false
+      },
+      "AssistantChart": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "integer",
+            "const": 1
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "bar",
+              "donut",
+              "line"
+            ]
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "unit": {
+            "type": "string",
+            "const": "fen"
+          },
+          "metric": {
+            "type": "string",
+            "enum": [
+              "net_expense",
+              "gross_expense",
+              "income",
+              "refund",
+              "balance",
+              "expense_amount"
+            ]
+          },
+          "period": {
+            "$ref": "#/components/schemas/AssistantPeriod"
+          },
+          "points": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AssistantChartPoint"
+            },
+            "maxItems": 31
+          }
+        },
+        "required": [
+          "version",
+          "kind",
+          "title",
+          "unit",
+          "metric",
+          "period",
+          "points"
+        ],
+        "additionalProperties": false
+      },
+      "AssistantOption": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        },
+        "required": [
+          "id",
+          "label"
+        ],
+        "additionalProperties": false
+      },
+      "AssistantClarification": {
+        "type": "object",
+        "properties": {
+          "question_id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AssistantOption"
+            },
+            "maxItems": 12
+          }
+        },
+        "required": [
+          "question_id",
+          "options"
+        ],
+        "additionalProperties": false
+      },
+      "AssistantSource": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 60
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          }
+        },
+        "required": [
+          "id",
+          "label"
+        ],
+        "additionalProperties": false
+      },
+      "AssistantDegradation": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "message": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "additionalProperties": false
+      },
+      "AssistantMessage": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "answer",
+              "clarification",
+              "confirmation",
+              "notice"
+            ]
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 3600
+          },
+          "chart": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AssistantChart"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pending_action": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AssistantSyncPending"
+              },
+              {
+                "$ref": "#/components/schemas/AssistantRulePending"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "client_action": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AssistantClientAction"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "clarification": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AssistantClarification"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AssistantSource"
+            },
+            "maxItems": 3
+          },
+          "ledger_analysis": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AssistantLedgerAnalysis"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "text",
+          "chart",
+          "pending_action",
+          "client_action",
+          "clarification",
+          "sources"
+        ],
+        "additionalProperties": false
+      },
+      "AssistantReply": {
+        "type": "object",
+        "properties": {
+          "conversation_id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "request_id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "local",
+              "hybrid_public",
+              "cloud_public"
+            ]
+          },
+          "degradation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AssistantDegradation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "message": {
+            "$ref": "#/components/schemas/AssistantMessage"
+          }
+        },
+        "required": [
+          "conversation_id",
+          "request_id",
+          "revision",
+          "mode",
+          "degradation",
+          "message"
+        ],
+        "additionalProperties": false
+      },
+      "AssistantHistoryEntry": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "user",
+              "assistant"
+            ]
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 3600
+          },
+          "chart": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AssistantChart"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "local",
+              "hybrid_public",
+              "cloud_public"
+            ]
+          },
+          "degradation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AssistantDegradation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sources": {
+            "type": "array",
+            "maxItems": 3,
+            "items": {
+              "$ref": "#/components/schemas/AssistantSource"
+            }
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "ledger_analysis": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AssistantLedgerAnalysis"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "role",
+          "text",
+          "chart",
+          "mode",
+          "degradation",
+          "sources",
+          "created_at"
+        ],
+        "additionalProperties": false
+      },
+      "AssistantHistoryPage": {
+        "type": "object",
+        "properties": {
+          "conversation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AssistantConversation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "entries": {
+            "type": "array",
+            "maxItems": 120,
+            "items": {
+              "$ref": "#/components/schemas/AssistantHistoryEntry"
+            }
+          },
+          "next_before": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "conversation",
+          "entries",
+          "next_before"
+        ],
+        "additionalProperties": false
+      },
+      "AssistantHistoryResume": {
+        "type": "object",
+        "properties": {
+          "conversation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AssistantConversation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "conversation"
+        ],
+        "additionalProperties": false
+      },
+      "AssistantHistoryThread": {
+        "type": "object",
+        "properties": {
+          "conversation_id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "closed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "conversation_id",
+          "created_at",
+          "updated_at",
+          "closed_at"
+        ],
+        "additionalProperties": false
+      },
+      "AssistantHistoryList": {
+        "type": "object",
+        "properties": {
+          "threads": {
+            "type": "array",
+            "maxItems": 50,
+            "items": {
+              "$ref": "#/components/schemas/AssistantHistoryThread"
+            }
+          }
+        },
+        "required": [
+          "threads"
+        ],
+        "additionalProperties": false
+      },
+      "AssistantLedgerAnalysis": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "status",
+          "text"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "answered",
+              "unavailable"
+            ]
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 360
+          },
+          "code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "MODEL_TIMEOUT",
+              "MODEL_RATE_LIMITED",
+              "MODEL_UNAVAILABLE",
+              "MODEL_INVALID_RESPONSE",
+              "MODEL_AUTH_FAILED",
+              "MODEL_NOT_CONFIGURED",
+              "MODEL_DISABLED",
+              null
+            ]
+          }
+        }
+      },
+      "TransactionKeywordSearch": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "keyword": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "description": "商户、交易摘要或原平台订单号片段。只接受非空白文本。"
+          }
+        },
+        "required": [
+          "keyword"
+        ]
       }
     }
   }

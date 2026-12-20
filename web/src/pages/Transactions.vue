@@ -21,6 +21,7 @@ import {
   ListFilter,
   Pencil,
   ReceiptText,
+  Search,
   X,
 } from "@lucide/vue";
 import { api, ApiError } from "../api";
@@ -47,7 +48,7 @@ import {
   fromLocalInput,
   yuan,
 } from "../format";
-import { errorText, withCsrfRetry } from "../session";
+import { auth, errorText, withCsrfRetry } from "../session";
 import PlatformLogo from "../components/PlatformLogo.vue";
 import TransactionEvidence from "../components/TransactionEvidence.vue";
 import RuleSaveReceipt from "../components/RuleSaveReceipt.vue";
@@ -135,6 +136,12 @@ function readFilters(query: LocationQuery): Filters {
 }
 
 const filters = computed(() => readFilters(route.query));
+const searchText = ref("");
+const keyword = ref("");
+const searchInput = ref<HTMLInputElement | null>(null);
+const searchPending = computed(() => searchText.value.trim() !== keyword.value);
+let searchDelay: ReturnType<typeof setTimeout> | undefined;
+let listAbort: AbortController | undefined;
 const data = ref<TransactionPage | null>(null),
   loading = ref(false),
   exporting = ref<"csv" | "xlsx" | null>(null),
@@ -193,7 +200,7 @@ const advancedCount = computed(
 );
 const advancedOpen = ref(advancedCount.value > 0);
 const hasFilters = computed(
-  () => advancedCount.value > 0 || Boolean(filters.value.source),
+  () => advancedCount.value > 0 || Boolean(filters.value.source || keyword.value),
 );
 const editor = ref<HTMLDialogElement | null>(null);
 const scrollRegion = ref<HTMLElement | null>(null);
@@ -333,6 +340,8 @@ onMounted(() => {
 });
 onUnmounted(() => {
   listRequest++;
+  listAbort?.abort();
+  clearTimeout(searchDelay);
   conflictRequest++;
   stopEntrance();
   wideLedger.removeEventListener("change", onLayoutChange);
@@ -346,8 +355,45 @@ watch(
     if (route.path === "/transactions") load(true);
   },
 );
+watch(searchText, () => {
+  if (!searchPending.value && searchDelay === undefined) return;
+  clearTimeout(searchDelay);
+  listRequest++;
+  listAbort?.abort();
+  searchDelay = setTimeout(applySearch, searchText.value.trim() ? 180 : 0);
+}, { flush: "sync" });
+
+async function applySearch() {
+  clearTimeout(searchDelay);
+  searchDelay = undefined;
+  keyword.value = searchText.value.trim();
+  if (filters.value.page > 1) {
+    loading.value = true;
+    const failure = await navigateFilters({ ...filters.value, page: 1 }, true);
+    if (!failure) return;
+  }
+  if (route.path === "/transactions") await load(true);
+}
+
+function onSearchKey(event: KeyboardEvent) {
+  if (event.isComposing) return;
+  if (event.key === "Enter") {
+    event.preventDefault();
+    void applySearch();
+  } else if (event.key === "Escape" && searchText.value) {
+    event.preventDefault();
+    clearSearch();
+  }
+}
+
+function clearSearch() {
+  searchText.value = "";
+  searchInput.value?.focus();
+}
+
 async function load(selectFromResults = false) {
   const request = ++listRequest;
+  listAbort?.abort();
   stopEntrance();
   const { date_from, date_to, page } = filters.value;
   listFailed.value = false;
@@ -359,20 +405,30 @@ async function load(selectFromResults = false) {
   }
   loading.value = true;
   error.value = "";
+  const controller = new AbortController();
+  listAbort = controller;
+  const owner = auth.session?.user.id;
+  const generation = auth.generation;
+  const currentRequest = () => request === listRequest && !controller.signal.aborted &&
+    route.path === "/transactions" && auth.session?.user.id === owner && auth.generation === generation;
   const requestedQuery = {
     ...query.value,
     page,
     page_size: PAGE_SIZE,
   };
   try {
-    const result = await api.listTransactions({ query: requestedQuery });
-    if (request !== listRequest || route.path !== "/transactions") return;
+    const word = keyword.value;
+    const result = word ? await withCsrfRetry((token) => {
+      if (!currentRequest()) throw new DOMException("Stopped", "AbortError");
+      return api.searchTransactions({ body: { keyword: word }, query: requestedQuery }, token, controller.signal);
+    }) : await api.listTransactions({ query: requestedQuery }, undefined, controller.signal);
+    if (!currentRequest() || searchPending.value) return;
     const lastPage = Math.max(1, Math.ceil(result.total / PAGE_SIZE));
     if (page > lastPage) {
       await navigateFilters({ ...filters.value, page: lastPage }, true);
       return;
     }
-    const animateResults = firstResults || selectFromResults;
+    const animateResults = firstResults || (selectFromResults && !word);
     firstResults = false;
     data.value = result;
     if (!editMode.value && inlineMode.value) {
@@ -384,12 +440,13 @@ async function load(selectFromResults = false) {
     }
     if (animateResults) void replayEntrance();
   } catch (e) {
-    if (request === listRequest) {
+    if (currentRequest() && !searchPending.value) {
       data.value = null;
       listFailed.value = true;
       error.value = errorText(e);
     }
   } finally {
+    if (listAbort === controller) listAbort = undefined;
     if (request === listRequest) loading.value = false;
   }
 }
@@ -424,8 +481,13 @@ function changeFilter(
   const value = (event.target as HTMLInputElement | HTMLSelectElement).value;
   navigateFilters({ ...filters.value, [field]: value, page: 1 });
 }
-function clearFilters() {
-  navigateFilters(defaultFilters);
+async function clearFilters() {
+  const hadSearch = Boolean(searchText.value || keyword.value);
+  searchText.value = keyword.value = "";
+  clearTimeout(searchDelay);
+  searchDelay = undefined;
+  const failure = await navigateFilters(defaultFilters);
+  if (failure && hadSearch && route.path === "/transactions") await load(true);
 }
 function fillEditFrom(t: Transaction) {
   edit.occurred_at = toLocalInput(t.occurred_at);
@@ -644,7 +706,7 @@ async function save() {
   }
 }
 async function exportLedger(format: "csv" | "xlsx") {
-  if (exporting.value) return;
+  if (exporting.value || searchPending.value || loading.value) return;
   if (
     filters.value.date_from &&
     filters.value.date_to &&
@@ -657,13 +719,23 @@ async function exportLedger(format: "csv" | "xlsx") {
   error.value = "";
   let receivedCsv = false;
   try {
-    const csv = await api.exportTransactions({ query: query.value });
+    const word = keyword.value;
+    const filtersAtClick = query.value;
+    const owner = auth.session?.user.id;
+    const generation = auth.generation;
+    const currentExport = () => route.path === "/transactions" && auth.session?.user.id === owner && auth.generation === generation;
+    const csv = word ? await withCsrfRetry((token) => {
+      if (!currentExport()) throw new DOMException("Stopped", "AbortError");
+      return api.exportSearchedTransactions({ body: { keyword: word }, query: filtersAtClick }, token);
+    }) : await api.exportTransactions({ query: filtersAtClick });
+    if (!currentExport()) return;
     receivedCsv = true;
     let file = csv;
     if (format === "xlsx") {
       const { transactionWorkbook } = await import("../transactionWorkbook");
       file = await transactionWorkbook(csv);
     }
+    if (!currentExport()) return;
     download(file, `账单导出.${format}`);
     notify("当前筛选的全部账单已导出");
   } catch (e) {
@@ -681,7 +753,8 @@ async function exportLedger(format: "csv" | "xlsx") {
     <div class="ledger-heading-copy">
       <h1>全部账单</h1>
       <p role="status">
-        <template v-if="loading">正在更新账单…</template>
+        <template v-if="searchPending || (keyword && loading)">正在搜索账单…</template>
+        <template v-else-if="loading">正在更新账单…</template>
         <template v-else-if="data"
           >{{ hasFilters ? "符合筛选" : "已确认" }}
           {{ numberFormat.format(data.total) }} 笔</template
@@ -714,6 +787,15 @@ async function exportLedger(format: "csv" | "xlsx") {
           </button>
         </div>
         <div class="ledger-filter-actions">
+          <div class="ledger-search" role="search" aria-label="搜索全部账单">
+            <Search :size="16" aria-hidden="true" />
+            <input ref="searchInput" v-model="searchText" type="search" maxlength="120"
+              aria-label="搜索账单" placeholder="商户、摘要或订单号" autocomplete="off"
+              @keydown="onSearchKey" />
+            <button v-if="searchText" type="button" aria-label="清空搜索" @click="clearSearch">
+              <X :size="15" aria-hidden="true" />
+            </button>
+          </div>
           <button
             class="ledger-filter-toggle"
             type="button"
@@ -738,7 +820,7 @@ async function exportLedger(format: "csv" | "xlsx") {
           <button
             class="secondary-btn ledger-export"
             type="button"
-            :disabled="!!exporting || loading"
+            :disabled="!!exporting || loading || searchPending"
             aria-label="导出当前筛选"
             @click="exportLedger('csv')"
           >
@@ -747,7 +829,7 @@ async function exportLedger(format: "csv" | "xlsx") {
           <button
             class="secondary-btn ledger-export"
             type="button"
-            :disabled="!!exporting || loading"
+            :disabled="!!exporting || loading || searchPending"
             aria-label="将当前筛选导出为 Excel"
             @click="exportLedger('xlsx')"
           >

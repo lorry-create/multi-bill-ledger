@@ -106,6 +106,7 @@ def build_transactions_csv(
     account_id: str | None = None,
     flow_type=None,
     exclude_reconciled: bool = False,
+    keyword: str | None = None,
     max_rows: int = 50000,
 ) -> tuple[bytes, str]:
     """返回 (CSV 字节, 建议文件名)。行数超限报 422 而不是悄悄截断。"""
@@ -120,6 +121,7 @@ def build_transactions_csv(
         account_id=account_id,
         flow_type=flow_type,
         exclude_reconciled=exclude_reconciled,
+        keyword=keyword,
     )
     rec_index = reconciliation_service.confirmed_reconciliation_index(db, user_id)
 

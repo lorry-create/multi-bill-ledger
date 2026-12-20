@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { api, isDemo } from "../api";
+import { api, ApiError, isDemo } from "../api";
 import type { ClassificationRule, ResolvedCategory, Source } from "../api";
 import { categories, sources } from "../format";
 import { auth, errorText, withCsrfRetry } from "../session";
-import { ArrowRight, Plus, Sparkles, X } from "@lucide/vue";
+import { Plus, Sparkles, Trash2, X } from "@lucide/vue";
 import PlatformLogo from "../components/PlatformLogo.vue";
 import RuleSuggestionsDialog from "../components/RuleSuggestionsDialog.vue";
 import { notify } from "../motion";
@@ -22,10 +22,12 @@ const resolvedCategories = Object.entries(categories).filter(([k]) => k !== "pen
 const sourceOptions = Object.entries(sources) as [Source, string][];
 const rules = ref<ClassificationRule[]>([]),
   error = ref(""),
+  listError = ref(""),
   loading = ref(true),
   saving = ref("");
 const showSuggestions = ref(false);
 const suggestionButton = ref<HTMLButtonElement>();
+const ruleHeading = ref<HTMLElement>();
 let suggestionTrigger: HTMLElement | null = null;
 let listVersion = 0;
 
@@ -122,25 +124,26 @@ async function submitCreate() {
 }
 async function load() {
   const userId = auth.session?.user.id;
+  const generation = auth.generation;
   const request = ++listVersion;
   loading.value = true;
   try {
     const result = await api.listRules({});
-    if (request !== listVersion || userId !== auth.session?.user.id) return false;
+    if (request !== listVersion || userId !== auth.session?.user.id || generation !== auth.generation) return false;
     rules.value = result.items;
-    error.value = "";
+    listError.value = "";
     return true;
   } catch (e) {
-    if (request === listVersion && userId === auth.session?.user.id) error.value = errorText(e);
+    if (request === listVersion && userId === auth.session?.user.id && generation === auth.generation) listError.value = errorText(e);
     return false;
   } finally {
     if (request === listVersion) loading.value = false;
   }
 }
-watch(() => auth.session?.user.id, (userId) => {
+watch(() => [auth.session?.user.id, auth.generation] as const, ([userId]) => {
   listVersion++;
   rules.value = [];
-  error.value = "";
+  error.value = listError.value = saving.value = "";
   void closeSuggestions(false);
   if (userId) void load();
 }, { flush: "sync" });
@@ -159,7 +162,9 @@ async function change(
   rule: ClassificationRule,
   patch: { enabled?: boolean; category?: ResolvedCategory },
 ) {
+  if (saving.value) return;
   saving.value = rule.id;
+  error.value = "";
   try {
     await withCsrfRetry((token) =>
       api.patchRule(
@@ -179,28 +184,74 @@ async function change(
     saving.value = "";
   }
 }
+
+async function remove(rule: ClassificationRule) {
+  const owner = auth.session?.user.id;
+  const generation = auth.generation;
+  if (!owner || saving.value || !window.confirm(
+    `删除${sources[rule.source]}商户「${rule.merchant_normalized}」的分类规则？已入账账单会保留原分类。`,
+  )) return;
+
+  const isCurrent = () => auth.session?.user.id === owner && auth.generation === generation && route.path === "/rules";
+  saving.value = rule.id;
+  error.value = "";
+  try {
+    await withCsrfRetry(token => {
+      if (!isCurrent()) throw new DOMException("Session changed", "AbortError");
+      return api.deleteRule({ path: { id: rule.id }, query: { expected_version: rule.version } }, token);
+    });
+    if (!isCurrent()) return;
+    listVersion++;
+    loading.value = false;
+    const position = rules.value.findIndex(item => item.id === rule.id);
+    rules.value = rules.value.filter(item => item.id !== rule.id);
+    notify("分类规则已删除");
+    if (ruleFromReceipt.value === rule.id) {
+      const query = { ...route.query };
+      delete query.rule;
+      await router.replace({ query });
+    }
+    await nextTick();
+    if (!isCurrent()) return;
+    const next = rules.value[Math.min(position, rules.value.length - 1)];
+    const row = next && document.getElementById("classification-rule-" + next.id);
+    (row || ruleHeading.value)?.focus();
+  } catch (e) {
+    if (!isCurrent()) return;
+    if (e instanceof ApiError && (e.status === 404 || e.status === 409)) {
+      error.value = e.status === 404 ? "这条规则已不存在，正在更新列表。" : "规则已被修改，请核对最新内容后再删除。";
+      await load();
+    } else {
+      error.value = errorText(e);
+    }
+  } finally {
+    if (isCurrent()) saving.value = "";
+  }
+}
 </script>
 <template>
   <section class="rule-index">
-    <header class="page-head">
-      <div>
-        <h1>分类规则</h1>
-        <p>同一平台再次导入这个商户时，优先使用你选的类别。启用或停用只影响之后导入，不改历史账单。</p>
+    <header class="page-head rule-page-head">
+      <div class="rule-head-copy">
+        <div class="rule-title">
+          <h1 ref="ruleHeading" tabindex="-1">分类规则</h1>
+          <span v-if="!loading && !listError" class="rule-count">{{ rules.length }} 条规则</span>
+        </div>
+        <p>同一平台再次导入这个商户的账单时，优先使用你选的类别。历史账单保留原分类。</p>
       </div>
       <div class="rule-head-actions">
-        <span v-if="!loading && !error" class="rule-count">{{ rules.length }} 条规则</span>
-        <button v-if="!isDemo" ref="suggestionButton" type="button" class="secondary-btn" @click="openSuggestions">
+        <button v-if="!isDemo" ref="suggestionButton" type="button" class="secondary-btn" :disabled="!!saving" @click="openSuggestions">
           <Sparkles :size="16" /> 智能生成规则建议
         </button>
-        <button type="button" class="primary-btn" @click="openCreate">
+        <button type="button" class="primary-btn" :disabled="!!saving" @click="openCreate">
           <Plus :size="17" /> 新增规则
         </button>
       </div>
     </header>
-    <div v-if="error" class="alert error" role="alert">{{ error }}</div>
+    <div v-if="error || listError" class="alert error" role="alert">{{ error || listError }}</div>
     <div v-reveal class="index-body">
       <div v-if="loading" class="empty-state">正在读取规则…</div>
-      <div v-else-if="error" class="empty-state">
+      <div v-else-if="listError" class="empty-state">
         <strong>规则暂时没有加载出来</strong>
         <button type="button" class="text-btn" @click="load">重新加载</button>
       </div>
@@ -223,23 +274,21 @@ async function change(
           未找到该规则，可在下方查看现有规则。
         </p>
         <div class="index-head" aria-hidden="true">
-          <span>商户与平台</span><span>归入类别</span><span>启用</span>
+          <span>商户与平台</span><span>归入类别</span><span>启用</span><span>操作</span>
         </div>
         <ul class="rule-list">
           <li v-for="rule in rules" :key="rule.id" :id="'classification-rule-' + rule.id"
             class="rule-row" :class="{ 'is-linked': rule.id === ruleFromReceipt }" tabindex="-1">
-            <PlatformLogo :source="rule.source" :size="32" />
-            <div class="rule-name">
-              <strong>{{ rule.merchant_normalized }}</strong
-              ><small
-                >{{ sources[rule.source] }} ·
-                {{ rule.enabled ? "正在生效" : "已停用" }}</small
-              >
+            <div class="rule-merchant">
+              <PlatformLogo :source="rule.source" :size="32" />
+              <div class="rule-name">
+                <strong>{{ rule.merchant_normalized }}</strong>
+                <small>{{ sources[rule.source] }} · {{ rule.enabled ? "正在生效" : "已停用" }}</small>
+              </div>
             </div>
-            <ArrowRight :size="15" class="mapping-arrow" aria-hidden="true" />
             <select
               :value="rule.category"
-              :disabled="saving === rule.id"
+              :disabled="!!saving"
               :aria-label="`修改 ${rule.merchant_normalized} 的类别`"
               @change="
                 change(rule, {
@@ -254,22 +303,29 @@ async function change(
                 :value="key"
               >
                 {{ label }}
-              </option></select
-            ><label class="switch"
-              ><input
+              </option>
+            </select>
+            <label class="switch">
+              <input
                 type="checkbox"
                 :aria-label="`启用 ${rule.merchant_normalized} 的分类规则`"
                 :checked="rule.enabled"
-                :disabled="saving === rule.id"
+                :disabled="!!saving"
                 @change="
                   change(rule, {
                     enabled: ($event.target as HTMLInputElement).checked,
                   })
-                " /><span></span
-            ></label>
+                " />
+              <span></span>
+            </label>
+            <button class="rule-delete" type="button" :disabled="!!saving"
+              :aria-label="`删除 ${rule.merchant_normalized} 的分类规则（${sources[rule.source]}）`"
+              @click="remove(rule)">
+              <Trash2 :size="15" aria-hidden="true" /> 删除
+            </button>
           </li>
         </ul>
-        <footer class="rule-note">在账单中修正类别时，选择「记住该商户」即可添加规则。启用或停用仅影响后续导入。</footer>
+        <footer class="rule-note">在账单中修正类别时，可选择「记住该商户」添加规则。</footer>
       </template>
     </div>
   </section>
@@ -391,44 +447,85 @@ async function change(
   </div>
 </template>
 <style scoped>
-.rule-index { width: min(100%, 960px); margin: 0 auto; }
-.rule-index .page-head { align-items: baseline; gap: 12px; }
-.rule-count { flex: none; font-size: 12px; color: #54708b; }
-.index-body { border-block: 1px solid #cddceb; }
-.index-head, .rule-index .rule-row.is-linked { outline: 2px solid #5284c3; outline-offset: 2px; }
-.rule-row {
+.rule-index {
+  width: min(100%, 960px);
+  margin: 0 auto;
+  --rule-columns: minmax(0, 1fr) minmax(105px, 160px) 58px 74px;
+}
+.rule-index .rule-page-head {
   display: grid;
-  grid-template-columns: 32px minmax(0, 1fr) 18px minmax(90px, 160px) 46px;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  gap: 12px;
-  padding-inline: 12px;
+  gap: 16px 24px;
+  margin-bottom: 22px;
+}
+.rule-head-copy { min-width: 0; }
+.rule-title { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.rule-title h1 { margin: 0; }
+.rule-head-copy p { margin-top: 7px; line-height: 1.6; }
+.rule-count { font-size: 12px; color: #54708b; white-space: nowrap; }
+.index-body { border: 1px solid #d7e3ef; border-radius: 12px; background: #fff; }
+.rule-index .rule-row.is-linked { outline: 2px solid #5284c3; outline-offset: -2px; }
+.rule-index .rule-row:focus-visible { outline: 2px solid #326fca; outline-offset: -2px; }
+.index-head, .rule-index .rule-row {
+  display: grid;
+  grid-template-columns: var(--rule-columns);
+  align-items: center;
+  gap: 12px 16px;
+  padding-inline: 16px;
 }
 .index-head {
   padding-block: 11px;
   color: #59708a;
   font-size: 12px;
+  font-weight: 620;
   background: #eef4fa;
+  border-radius: 11px 11px 0 0;
 }
-.index-head span:first-child { grid-column: 1 / 4; }
-.index-head span:last-child { text-align: center; }
+.index-head span:nth-last-child(-n+2) { text-align: center; }
 .rule-index .rule-list { padding: 0; margin: 0; list-style: none; }
 .rule-index .rule-row { padding-block: 10px; border-top: 0; border-bottom: 1px solid #dfebf6; }
+.rule-merchant { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.rule-merchant > :first-child { flex: none; }
 .rule-index .rule-name { min-width: 0; }
 .rule-name strong { overflow-wrap: anywhere; }
 .rule-index .rule-name small { color: #526d86; }
-.rule-index .mapping-arrow { color: #7392b5; }
 .rule-index select { width: 100%; height: 44px; margin: 0; }
-.rule-index .switch { display: grid; position: relative; place-items: center; width: 44px; height: 44px; }
+.rule-index .switch { display: grid; position: relative; place-items: center; justify-self: center; width: 44px; height: 44px; }
 .rule-index .switch input:focus-visible + span { outline: 2px solid #326fca; outline-offset: 4px; }
-.rule-note { margin: 16px 12px; font-size: 12px; line-height: 1.7; color: #566f89; }
-@media (max-width: 550px) {
-  .index-head, .rule-index .rule-row { grid-template-columns: 28px minmax(0, 1fr) 82px 44px; gap: 7px; padding-inline: 2px; }
-  .index-head span:first-child { grid-column: 1 / 3; }
-  .rule-index .mapping-arrow { display: none; }
-  .rule-index select { padding-inline: 6px; }
-  .rule-index .page-head { align-items: start; flex-direction: column; }
+.rule-delete {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 0 7px;
+  min-height: 38px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  color: #a12626;
+  background: transparent;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
 }
-.rule-head-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.rule-delete:hover:not(:disabled) { background: #fff2f2; border-color: #f0d0d0; }
+.rule-delete:focus-visible { outline: 2px solid #a12626; outline-offset: 1px; }
+.rule-delete:disabled { opacity: 0.55; cursor: wait; }
+.rule-note { margin: 14px 16px; font-size: 12px; line-height: 1.6; color: #566f89; }
+.rule-head-actions { display: flex; align-items: center; gap: 10px; }
+.rule-head-actions button { white-space: nowrap; margin: 0; }
+@media (max-width: 720px) {
+  .rule-index .rule-page-head { grid-template-columns: minmax(0, 1fr); }
+  .rule-head-actions { flex-wrap: wrap; }
+}
+@media (max-width: 550px) {
+  .index-head { display: none; }
+  .rule-index .rule-row { grid-template-columns: minmax(0, 1fr) 44px auto; gap: 8px; padding: 12px; }
+  .rule-merchant { grid-column: 1 / -1; }
+  .rule-index select { padding-inline: 8px; }
+  .rule-delete { min-height: 44px; }
+  .rule-head-actions button { flex: 1 1 auto; }
+}
 .empty-actions {
   display: flex;
   flex-wrap: wrap;
